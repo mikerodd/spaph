@@ -90,3 +90,39 @@ jobs:
         with:
           name: spaph-windows-x86_64
           path: target/x86_64-pc-windows-msvc/release/spaph.exe
+
+  linux-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Install dependencies
+        run: |
+          sudo dpkg --add-architecture arm64
+          sudo apt-get update
+          sudo apt-get install -y \
+            gcc-aarch64-linux-gnu \
+            libasound2-dev:arm64 libjack-jackd2-dev:arm64 \
+            libxcb1-dev:arm64 libxcb-util-dev:arm64 \
+            libpipewire-0.3-dev:arm64 clang pkg-config
+      - name: Build
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          PKG_CONFIG_ALLOW_CROSS: "1"
+          PKG_CONFIG_PATH: /usr/lib/aarch64-linux-gnu/pkgconfig
+          BINDGEN_EXTRA_CLANG_ARGS: "--target=aarch64-linux-gnu -I/usr/aarch64-linux-gnu/include"
+        run: cargo build --release --target aarch64-unknown-linux-gnu --features spaph-audio/pipewire
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/aarch64-unknown-linux-gnu/release/spaph dist/
+          cd dist && tar czf ../spaph-linux-aarch64.tar.gz spaph
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spaph-linux-aarch64
+          path: spaph-linux-aarch64.tar.gz
