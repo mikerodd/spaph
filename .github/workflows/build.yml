@@ -92,30 +92,31 @@ jobs:
           path: target/x86_64-pc-windows-msvc/release/spaph.exe
 
   linux-arm64:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          platforms: linux/arm64
-      - name: Build in Debian Trixie (arm64) container
+          targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Install dependencies
         run: |
-          docker run --rm --platform linux/arm64 \
-            -v "${{ github.workspace }}:/src" \
-            rust:1.97-trixie bash -lc '
-              set -e
-              apt-get update
-              apt-get install -y --no-install-recommends \
-                build-essential pkg-config clang libclang-dev \
-                libasound2-dev libxcb1-dev libxcb-util-dev \
-                libjack-jackd2-dev libpipewire-0.3-dev ca-certificates
-              cd /src
-              export BINDGEN_EXTRA_CLANG_ARGS="-I$(clang -print-resource-dir)/include"
-              cargo build --release --target aarch64-unknown-linux-gnu --features spaph-audio/pipewire
-            '
+          sudo dpkg --add-architecture arm64
+          sudo apt-get update
+          sudo apt-get install -y \
+            gcc-aarch64-linux-gnu \
+            libasound2-dev:arm64 libjack-jackd2-dev:arm64 \
+            libxcb1-dev:arm64 libxcb-util-dev:arm64 \
+            libpipewire-0.3-dev:arm64 clang pkg-config
+      - name: Build
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          PKG_CONFIG_ALLOW_CROSS: "1"
+          PKG_CONFIG_PATH: /usr/lib/aarch64-linux-gnu/pkgconfig
+          BINDGEN_EXTRA_CLANG_ARGS: "--target=aarch64-linux-gnu -I/usr/aarch64-linux-gnu/include"
+        run: cargo build --release --target aarch64-unknown-linux-gnu --features spaph-audio/pipewire
       - name: Package
         run: |
           mkdir -p dist
