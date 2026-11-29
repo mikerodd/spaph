@@ -58,6 +58,8 @@ pub struct Lv2Instance {
     _bounded_feature: lv2_raw::LV2Feature,
     _options_uri: CString,
     _options_feature: lv2_raw::LV2Feature,
+    _instance_access_uri: CString,
+    _instance_access_feature: lv2_raw::LV2Feature,
     _world: World,
     active: Option<lilv::instance::ActiveInstance>,
     sample_rate: f64,
@@ -177,12 +179,19 @@ impl Lv2Instance {
             data: std::ptr::null_mut(),
         };
 
-        let features = [&feature, &bounded_feature, &options_feature];
+        let instance_access_uri = CString::new("http://lv2plug.in/ns/ext/instance-access").unwrap();
+        let instance_access_feature = lv2_raw::LV2Feature {
+            uri: instance_access_uri.as_ptr(),
+            data: std::ptr::null_mut(),
+        };
+
+        let features = [&feature, &bounded_feature, &options_feature, &instance_access_feature];
         // Check required features
         let provided = [
             "http://lv2plug.in/ns/ext/urid#map",
             "http://lv2plug.in/ns/ext/buf-size#boundedBlockLength",
             "http://lv2plug.in/ns/ext/options#options",
+            "http://lv2plug.in/ns/ext/instance-access",
         ];
         let mut missing = Vec::new();
         for f in plugin.required_features() {
@@ -238,6 +247,8 @@ impl Lv2Instance {
             _bounded_feature: bounded_feature,
             _options_uri: options_uri,
             _options_feature: options_feature,
+            _instance_access_uri: instance_access_uri,
+            _instance_access_feature: instance_access_feature,
             _world: world,
             active: Some(active),
             sample_rate,
