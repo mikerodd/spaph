@@ -1750,7 +1750,11 @@ fn main() {
     }
 
     init_logging(cfg.log_level.as_deref().unwrap_or("none"));
-    tracing::debug!("config loaded: {:?}", config_path);
+    tracing::info!("config: {:?}", config_path);
+    tracing::info!(
+        "audio config: sample_rate={:?}, buffer_size={:?}, device_index={:?}, backend={:?}",
+        cfg.audio.sample_rate, cfg.audio.buffer_size, cfg.audio.device_index, cfg.audio.backend
+    );
     if let Err(e) = spaph_audio::set_backend(cfg.audio.backend.as_deref()) {
         eprintln!("error: {}", e);
         std::process::exit(1);
