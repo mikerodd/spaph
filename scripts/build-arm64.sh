@@ -11,8 +11,9 @@ for arg in "$@"; do
 done
 
 if [ "$CLEAN" = true ]; then
-  echo "==> Cleaning previous build..."
-  rm -rf target/aarch64-unknown-linux-gnu
+  echo "==> Cleaning previous build (inside container)..."
+  docker run --rm --platform linux/amd64 -v "$PWD:/src" rust:1.97 \
+    bash -lc 'rm -rf /src/target/aarch64-unknown-linux-gnu /src/spaph-arm64'
 fi
 
 echo "==> Building spaph for aarch64 (Debian Trixie container)..."
@@ -34,6 +35,7 @@ export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
 export PKG_CONFIG_ALLOW_CROSS=1
 export PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig
 cargo build --release --target aarch64-unknown-linux-gnu --features spaph-audio/pipewire
+chown -R 1000:1000 /src/target/aarch64-unknown-linux-gnu 2>/dev/null || true
 '
 
 echo "==> Verifying binary..."
@@ -42,5 +44,6 @@ MAX_GLIBC=$(aarch64-linux-gnu-strings target/aarch64-unknown-linux-gnu/release/s
 echo "Max glibc requirement: $MAX_GLIBC"
 
 cp target/aarch64-unknown-linux-gnu/release/spaph spaph-arm64
+chown 1000:1000 spaph-arm64 2>/dev/null || true
 echo "==> Done: spaph-arm64"
 echo "Deploy with: scp spaph-arm64 root@<zynthian-ip>:/tmp/"
