@@ -3,10 +3,23 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+CLEAN=false
+for arg in "$@"; do
+  case "$arg" in
+    --clean) CLEAN=true ;;
+  esac
+done
+
+if [ "$CLEAN" = true ]; then
+  echo "==> Cleaning previous build..."
+  rm -rf target/aarch64-unknown-linux-gnu
+fi
+
 echo "==> Building spaph for aarch64 (Debian Trixie container)..."
 docker run --rm --platform linux/amd64 -v "$PWD:/src" rust:1.97 bash -lc '
 set -e
 export PATH="/usr/local/cargo/bin:$PATH"
+export CARGO_TERM_COLOR=always
 export BINDGEN_EXTRA_CLANG_ARGS="--target=aarch64-linux-gnu -I/usr/include/aarch64-linux-gnu -I/usr/include"
 dpkg --add-architecture arm64
 apt-get update >/dev/null
