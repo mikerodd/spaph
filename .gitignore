@@ -5,3 +5,5 @@
 .#*
 #*
 .cargo/config.toml
+spaph-arm64
+*-arm64
