@@ -10,6 +10,9 @@ spaph-types = { workspace = true }
 spaph-plugin = { workspace = true }
 spaph-vst2 = { workspace = true }
 spaph-vst3 = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+spaph-lv2 = { path = "../spaph-lv2" }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }

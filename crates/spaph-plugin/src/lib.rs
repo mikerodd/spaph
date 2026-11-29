@@ -1,6 +1,7 @@
 //! Common plugin abstraction used by all format-specific host crates.
 
-use spaph_types::{MidiEvent, PluginFormat, Result, SpaphError};
+use spaph_types::{MidiEvent, Result, SpaphError};
+pub use spaph_types::PluginFormat;
 use std::path::Path;
 
 #[derive(Debug, Clone)]
@@ -98,10 +99,14 @@ pub trait PluginFactory: Send + Sync {
 }
 
 pub fn format_from_path(path: &Path) -> Option<PluginFormat> {
+    if path.file_name().and_then(|n| n.to_str()) == Some("manifest.ttl") {
+        return Some(PluginFormat::Lv2);
+    }
     let ext = path.extension()?.to_str()?.to_lowercase();
     match ext.as_str() {
         "dll" | "so" | "vst" => Some(PluginFormat::Vst2),
         "vst3" => Some(PluginFormat::Vst3),
+        "lv2" => Some(PluginFormat::Lv2),
         _ => None,
     }
 }

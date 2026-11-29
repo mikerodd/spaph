@@ -1,0 +1,15 @@
+[package]
+name = "spaph-lv2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+spaph-plugin = { path = "../spaph-plugin" }
+spaph-types = { path = "../spaph-types" }
+lilv = "0.3"
+lv2_raw = "0.3"
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }

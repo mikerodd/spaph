@@ -22,7 +22,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libxcb1-dev libx11-dev pkg-config
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libxcb1-dev libx11-dev pkg-config liblilv-dev lv2-dev
       - name: Build
         run: cargo build --release
       - name: Test
@@ -48,7 +48,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libpipewire-0.3-dev libxcb1-dev libx11-dev clang pkg-config
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libpipewire-0.3-dev libxcb1-dev libx11-dev clang pkg-config liblilv-dev lv2-dev
       - name: Build
         run: cargo build --release --features spaph-audio/pipewire
       - name: Test
@@ -123,7 +123,8 @@ jobs:
             gcc-aarch64-linux-gnu \
             libasound2-dev:arm64 libjack-jackd2-dev:arm64 \
             libxcb1-dev:arm64 libxcb-util-dev:arm64 \
-            libpipewire-0.3-dev:arm64 clang pkg-config
+            libpipewire-0.3-dev:arm64 clang pkg-config \
+            liblilv-dev:arm64 lv2-dev:arm64
       - name: Build
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc

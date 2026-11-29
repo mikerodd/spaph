@@ -23,6 +23,7 @@ pub type Result<T> = std::result::Result<T, SpaphError>;
 pub enum PluginFormat {
     Vst2,
     Vst3,
+    Lv2,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
