@@ -4,7 +4,7 @@ use spaph_plugin::{PluginFactory, PluginInfo as SpaphPluginInfo, PluginInstance,
 use spaph_types::{PluginFormat, Result, SpaphError};
 use spaph_vst2::Vst2Factory;
 use spaph_vst3::Vst3Factory;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "lv2"))]
 use spaph_lv2::Lv2Factory;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -81,11 +81,11 @@ impl PluginManager {
             PluginFormat::Vst2 => Some(Box::new(Vst2Factory)),
             PluginFormat::Vst3 => Some(Box::new(Vst3Factory)),
             PluginFormat::Lv2 => {
-                #[cfg(target_os = "linux")]
+                #[cfg(all(target_os = "linux", feature = "lv2"))]
                 {
                     Some(Box::new(Lv2Factory))
                 }
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(all(target_os = "linux", feature = "lv2")))]
                 {
                     None
                 }

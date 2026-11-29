@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+lv2 = ["spaph-core/lv2"]
+
 [[bin]]
 name = "spaph"
 path = "src/main.rs"
