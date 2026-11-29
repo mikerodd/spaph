@@ -1717,12 +1717,21 @@ unsafe extern "system" fn report_crash(
     1
 }
 
+/// Build number injected at compile time by `build.rs` (from the GitHub workflow).
+/// `None` for local builds.
+const BUILD_NUMBER: Option<&str> = option_env!("SPAPH_BUILD_NUMBER");
+
 fn main() {
     #[cfg(windows)]
     unsafe {
         winapi::um::errhandlingapi::SetUnhandledExceptionFilter(Some(report_crash));
     }
     let _ = CONSOLE_THREAD.set(std::thread::current().id());
+    // Startup banner (also shown for --help).
+    match BUILD_NUMBER {
+        Some(n) => eprintln!("Simple Portable Audio Plugin Host - Build {}", n),
+        None => eprintln!("Simple Portable Audio Plugin Host - Debug build"),
+    }
     let cli = Cli::parse();
     let (config_path, mut cfg) = load_startup_config(&cli);
     let _ = CONFIG_DIR.set(config_path.as_deref().and_then(|p| p.parent()).map(Path::to_path_buf));

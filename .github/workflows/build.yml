@@ -1,5 +1,8 @@
 name: Build
 
+env:
+  SPAPH_BUILD_NUMBER: ${{ github.run_number }}
+
 on:
   push:
     branches: [main]
