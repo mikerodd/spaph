@@ -188,6 +188,25 @@ impl Lv2Instance {
         };
 
         let features = [&feature, &bounded_feature, &options_feature];
+        // Check required features
+        let provided = [
+            "http://lv2plug.in/ns/ext/urid#map",
+            "http://lv2plug.in/ns/ext/buf-size#boundedBlockLength",
+            "http://lv2plug.in/ns/ext/options#options",
+        ];
+        let mut missing = Vec::new();
+        for f in plugin.required_features() {
+            let uri = f.as_uri().unwrap_or("").to_string();
+            if !provided.contains(&uri.as_str()) {
+                missing.push(uri);
+            }
+        }
+        if !missing.is_empty() {
+            return Err(SpaphError::Plugin(format!(
+                "LV2 plugin requires unsupported features: {}",
+                missing.join(", ")
+            )));
+        }
         let instance = unsafe {
             plugin.instantiate(sample_rate, features.into_iter())
         }
