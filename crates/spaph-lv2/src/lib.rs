@@ -47,36 +47,26 @@ extern "C" fn urid_map(handle: *mut std::ffi::c_void, uri: *const c_char) -> u32
     }
 }
 
-#[repr(C)]
-struct Lv2OptionsOption {
-    context: i32,
-    subject: u32,
-    key: u32,
-    size: usize,
-    type_: u32,
-    value: *const std::ffi::c_void,
-}
-
 unsafe impl Send for Lv2Instance {}
 
 pub struct Lv2Instance {
     info: PluginInfo,
-    urid_map: lv2_raw::LV2UridMap,
-    feature_uri: CString,
-    feature: lv2_raw::LV2Feature,
-    bounded_uri: CString,
-    bounded_feature: lv2_raw::LV2Feature,
-    options_uri: CString,
-    options_feature: lv2_raw::LV2Feature,
-    world: World,
+    _urid_map: lv2_raw::LV2UridMap,
+    _feature_uri: CString,
+    _feature: lv2_raw::LV2Feature,
+    _bounded_uri: CString,
+    _bounded_feature: lv2_raw::LV2Feature,
+    _options_uri: CString,
+    _options_feature: lv2_raw::LV2Feature,
+    _world: World,
     active: Option<lilv::instance::ActiveInstance>,
     sample_rate: f64,
-    block_size: usize,
+    _block_size: usize,
     audio_inputs: Vec<usize>,
     audio_outputs: Vec<usize>,
     control_ports: Vec<usize>,
     port_buffers: Vec<Vec<f32>>,
-    control_param_index: Vec<Option<usize>>,
+    _control_param_index: Vec<Option<usize>>,
 }
 
 impl Lv2Instance {
@@ -110,7 +100,7 @@ impl Lv2Instance {
         let audio_port_class = world.new_uri("http://lv2plug.in/ns/lv2core#AudioPort");
         let control_port_class = world.new_uri("http://lv2plug.in/ns/lv2core#ControlPort");
         let input_class = world.new_uri("http://lv2plug.in/ns/lv2core#InputPort");
-        let output_class = world.new_uri("http://lv2plug.in/ns/lv2core#OutputPort");
+        let _output_class = world.new_uri("http://lv2plug.in/ns/lv2core#OutputPort");
 
         let mut audio_inputs = Vec::new();
         let mut audio_outputs = Vec::new();
@@ -168,21 +158,21 @@ impl Lv2Instance {
             map: urid_map,
         };
         let feature_uri = CString::new("http://lv2plug.in/ns/ext/urid#map").unwrap();
-        let mut feature = lv2_raw::LV2Feature {
+        let feature = lv2_raw::LV2Feature {
             uri: feature_uri.as_ptr(),
             data: &mut urid_map_struct as *mut _ as *mut std::ffi::c_void,
         };
 
         // buf-size boundedBlockLength
         let bounded_uri = CString::new("http://lv2plug.in/ns/ext/buf-size#boundedBlockLength").unwrap();
-        let mut bounded_feature = lv2_raw::LV2Feature {
+        let bounded_feature = lv2_raw::LV2Feature {
             uri: bounded_uri.as_ptr(),
             data: std::ptr::null_mut(),
         };
 
         // options feature (empty)
         let options_uri = CString::new("http://lv2plug.in/ns/ext/options#options").unwrap();
-        let mut options_feature = lv2_raw::LV2Feature {
+        let options_feature = lv2_raw::LV2Feature {
             uri: options_uri.as_ptr(),
             data: std::ptr::null_mut(),
         };
@@ -241,22 +231,22 @@ impl Lv2Instance {
 
         Ok(Lv2Instance {
             info,
-            urid_map: urid_map_struct,
-            feature_uri,
-            feature,
-            bounded_uri,
-            bounded_feature,
-            options_uri,
-            options_feature,
-            world,
+            _urid_map: urid_map_struct,
+            _feature_uri: feature_uri,
+            _feature: feature,
+            _bounded_uri: bounded_uri,
+            _bounded_feature: bounded_feature,
+            _options_uri: options_uri,
+            _options_feature: options_feature,
+            _world: world,
             active: Some(active),
             sample_rate,
-            block_size,
+            _block_size: block_size,
             audio_inputs,
             audio_outputs,
             control_ports,
             port_buffers,
-            control_param_index,
+            _control_param_index: control_param_index,
         })
     }
 }
