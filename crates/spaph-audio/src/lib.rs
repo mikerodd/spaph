@@ -605,10 +605,6 @@ pub fn start_stream() -> Result<()> {
     let open = |config: &cpal::StreamConfig| open_stream(&device, sample_format, config, render.clone());
     let prefer_default = USE_DEFAULT_BUFFER.load(std::sync::atomic::Ordering::Relaxed);
     let stream = if prefer_default {
-        tracing::info!(
-            "audio stream: {} Hz, {} channels, {:?} samples, device default buffer",
-            sample_rate, channels, sample_format
-        );
         open(&default_config).map_err(|e| SpaphError::Audio(e.to_string()))?
     } else {
         match open(&fixed_config) {
