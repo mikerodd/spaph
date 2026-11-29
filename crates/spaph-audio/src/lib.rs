@@ -350,8 +350,40 @@ static STREAM: Mutex<Option<StreamSlot>> = Mutex::new(None);
 /// Renders one block of interleaved f32 samples.
 type Render = Arc<dyn Fn(&mut [f32]) + Send + Sync>;
 
-fn stream_error(e: cpal::Error) {
-    tracing::error!("audio stream error: {}", e);
+static STREAM_RESTART_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static STREAM_RETRY_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+static USE_DEFAULT_BUFFER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn request_stream_restart() {
+    use std::sync::atomic::Ordering;
+    if STREAM_RESTART_PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let retries = STREAM_RETRY_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+        if retries > 3 {
+            tracing::error!(
+                "audio stream failed repeatedly ({} attempts); giving up",
+                retries
+            );
+            STREAM_RESTART_PENDING.store(false, Ordering::SeqCst);
+            return;
+        }
+        tracing::warn!("restarting audio stream (attempt {})", retries);
+        // After a reset, prefer the device's default buffer size.
+        USE_DEFAULT_BUFFER.store(true, Ordering::SeqCst);
+        stop_stream();
+        if let Err(e) = start_stream() {
+            tracing::error!("audio stream restart failed: {}", e);
+        } else {
+            STREAM_RETRY_COUNT.store(0, Ordering::SeqCst);
+        }
+        STREAM_RESTART_PENDING.store(false, Ordering::SeqCst);
+    });
 }
 
 /// Open an output stream whose samples have type `T`. The f32 block from `render` is
@@ -375,7 +407,10 @@ where
                 *out = T::from_sample(*sample);
             }
         },
-        stream_error,
+        |e| {
+            tracing::error!("audio stream error: {}", e);
+            request_stream_restart();
+        },
         None,
     )
 }
@@ -388,9 +423,17 @@ fn open_stream(
 ) -> Result<cpal::Stream> {
     let result = match format {
         cpal::SampleFormat::F32 => open_stream_typed::<f32>(device, config, render),
-        cpal::SampleFormat::I32 => open_stream_typed::<i32>(device, config, render),
+        cpal::SampleFormat::F64 => open_stream_typed::<f64>(device, config, render),
+        cpal::SampleFormat::I8 => open_stream_typed::<i8>(device, config, render),
         cpal::SampleFormat::I16 => open_stream_typed::<i16>(device, config, render),
+        cpal::SampleFormat::I24 => open_stream_typed::<cpal::I24>(device, config, render),
+        cpal::SampleFormat::I32 => open_stream_typed::<i32>(device, config, render),
+        cpal::SampleFormat::I64 => open_stream_typed::<i64>(device, config, render),
+        cpal::SampleFormat::U8 => open_stream_typed::<u8>(device, config, render),
         cpal::SampleFormat::U16 => open_stream_typed::<u16>(device, config, render),
+        cpal::SampleFormat::U24 => open_stream_typed::<cpal::U24>(device, config, render),
+        cpal::SampleFormat::U32 => open_stream_typed::<u32>(device, config, render),
+        cpal::SampleFormat::U64 => open_stream_typed::<u64>(device, config, render),
         other => return Err(SpaphError::Audio(format!("unsupported sample format {:?}", other))),
     };
     result.map_err(|e| SpaphError::Audio(e.to_string()))
@@ -560,17 +603,23 @@ pub fn start_stream() -> Result<()> {
     };
 
     let open = |config: &cpal::StreamConfig| open_stream(&device, sample_format, config, render.clone());
-    let stream = match open(&fixed_config) {
-        Ok(s) => {
-            tracing::info!(
-                "audio stream: {} Hz, {} channels, {:?} samples, buffer {} frames",
-                sample_rate, channels, sample_format, buffer_size
-            );
-            s
-        }
-        Err(e) => {
-            tracing::warn!("fixed buffer {} not accepted ({}); using device default buffer", buffer_size, e);
-            open(&default_config).map_err(|e| SpaphError::Audio(e.to_string()))?
+    let prefer_default = USE_DEFAULT_BUFFER.load(std::sync::atomic::Ordering::Relaxed);
+    let stream = if prefer_default {
+        tracing::info!("using device default buffer size");
+        open(&default_config).map_err(|e| SpaphError::Audio(e.to_string()))?
+    } else {
+        match open(&fixed_config) {
+            Ok(s) => {
+                tracing::info!(
+                    "audio stream: {} Hz, {} channels, {:?} samples, buffer {} frames",
+                    sample_rate, channels, sample_format, buffer_size
+                );
+                s
+            }
+            Err(e) => {
+                tracing::warn!("fixed buffer {} not accepted ({}); using device default buffer", buffer_size, e);
+                open(&default_config).map_err(|e| SpaphError::Audio(e.to_string()))?
+            }
         }
     };
     stream.play().map_err(|e| SpaphError::Audio(e.to_string()))?;
