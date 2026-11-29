@@ -4,8 +4,8 @@ GPLv3 CLI host for VST2/VST3 audio plugins, with OSC remote control and per-plug
 
 ## Build requirements
 
-- Rust (edition 2024) via rustup
-- Linux: `libasound2-dev`, `libxcb1-dev` (required); `libjack-jackd2-dev` (optional, for JACK); `libpipewire-0.3-dev` + `clang` (optional, for native PipeWire backend)
+- Rust (edition 2024, 1.95+ recommended for LV2 support) via rustup
+- Linux: `libasound2-dev`, `libxcb1-dev` (required); `libjack-jackd2-dev` (optional, for JACK); `libpipewire-0.3-dev` + `clang` (optional, for native PipeWire backend); `liblilv-dev`, `lv2-dev` (optional, for LV2 plugin support)
 - Windows: WASAPI is built in; optional ASIO needs the Steinberg ASIO SDK
 - macOS: CoreAudio (future)
 
@@ -21,6 +21,11 @@ cargo build --release --features spaph-audio/pipewire
 ```
 (requires `libpipewire-0.3-dev` and `clang`).
 
+LV2 plugin support (Linux, optional):
+```sh
+cargo build --release --features lv2
+```
+(requires `liblilv-dev`, `lv2-dev`, and Rust 1.95+).
 ASIO (Windows, optional, manual build):
 ```sh
 cargo build --release --features spaph-audio/asio
