@@ -7,7 +7,7 @@ license.workspace = true
 
 [features]
 default = []
-lv2 = ["dep:spaph-lv2"]
+lv2 = ["dep:spaph-lv2", "spaph-lv2/ui"]
 
 [dependencies]
 spaph-types = { workspace = true }

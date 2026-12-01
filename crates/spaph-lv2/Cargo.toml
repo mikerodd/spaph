@@ -5,11 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+ui = []
+
 [dependencies]
 spaph-plugin = { path = "../spaph-plugin" }
 spaph-types = { path = "../spaph-types" }
 lilv = "0.3"
-lv2_raw = "0.3"
+lv2_raw = { version = "0.3", features = ["sys"] }
+lv2-sys = "2.0"
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }

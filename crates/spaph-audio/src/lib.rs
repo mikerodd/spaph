@@ -114,6 +114,7 @@ pub fn attach(
     to_output: bool,
 ) -> Result<()> {
     let active = active_list();
+
     let mut guard = active.lock().unwrap();
     if let Some(node) = guard.iter_mut().find(|p| p.id == id) {
         if to_output {
@@ -489,6 +490,8 @@ pub fn start_stream() -> Result<()> {
             Ok(g) => g,
             Err(_) => return,
         };
+        // keep lock for the whole block? no, drop after use
+
         let links = match LINKS.try_lock() {
             Ok(g) => g,
             Err(_) => return,
