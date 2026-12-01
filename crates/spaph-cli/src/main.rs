@@ -94,6 +94,7 @@ static IN_OSC: AtomicBool = AtomicBool::new(false);
 static CMD_ERROR: AtomicBool = AtomicBool::new(false);
 /// Directory of the config file; relative `load` paths are resolved from it.
 static CONFIG_DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+static CONFIG: std::sync::OnceLock<Config> = std::sync::OnceLock::new();
 /// Current `load` nesting depth.
 static LOAD_DEPTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Maximum `load` nesting depth; deeper loads are refused with an error.
@@ -169,9 +170,32 @@ fn resolve_device_arg(token: &str) -> std::result::Result<usize, String> {
     match_device(token, &names)
 }
 
-fn load_plugin(path: &PathBuf, alias: Option<&str>) -> Result<()> {
+fn load_plugin(path: &PathBuf, class_id: Option<&str>, alias: Option<&str>) -> Result<()> {
+    // Allow loading by name from the scanned index.
+    let (path, class_id) = if !path.exists() && path.components().count() == 1 {
+        let text = std::fs::read_to_string(plugin_index_path()).unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let mut found: Option<(PathBuf, Option<String>)> = None;
+        if let Some(entries) = v.get("entries").and_then(|e| e.as_array()) {
+            for e in entries {
+                let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                if name.eq_ignore_ascii_case(&path.to_string_lossy()) {
+                    let p = PathBuf::from(e.get("path").and_then(|x| x.as_str()).unwrap_or(""));
+                    let cid = e.get("class_id").and_then(|x| x.as_str()).map(|s| s.to_string());
+                    found = Some((p, cid));
+                    break;
+                }
+            }
+        }
+        match found {
+            Some((p, c)) => (p, c.or(class_id.map(|s| s.to_string()))),
+            None => (path.clone(), class_id.map(|s| s.to_string())),
+        }
+    } else {
+        (path.clone(), class_id.map(|s| s.to_string()))
+    };
     tracing::info!("load: calling plugin loader for {}", path.display());
-    let id = manager().lock().unwrap().load_as(path, alias)?;
+    let id = manager().lock().unwrap().load_as_with_class(&path, alias, class_id.as_deref())?;
     tracing::info!("load: plugin registered as #{}", id);
     let mgr = manager().lock().unwrap();
     let summary = mgr.list().into_iter().find(|s| s.id == id).unwrap();
@@ -185,11 +209,190 @@ fn load_plugin(path: &PathBuf, alias: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+fn plugin_index_path() -> PathBuf {
+    if let Some(dir) = CONFIG_DIR.get().and_then(|d| d.clone()) { dir.join("plugin-index.json") } else { PathBuf::from("plugin-index.json") }
+}
+
+fn scan_plugins() -> Result<()> {
+    let cfg = CONFIG.get().cloned().unwrap_or_default();
+    if cfg.plugin_dirs.is_empty() {
+        eprintln!("warning: no plugin_dirs configured in spaph.json; nothing to scan");
+        return Ok(());
+    }
+    let mut entries = Vec::new();
+    for root in &cfg.plugin_dirs {
+        if !root.exists() { continue; }
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            let rd = match std::fs::read_dir(&dir) { Ok(r) => r, Err(_) => continue };
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    if p.extension().map(|e| e == "vst3").unwrap_or(false) {
+                        let bundle = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                        let classes = spaph_vst3::list_classes(&p).unwrap_or_default();
+                        if classes.is_empty() {
+                            entries.push(serde_json::json!({"name": bundle, "format": "VST3", "path": p.display().to_string(), "bundle_name": bundle}));
+                        } else {
+                            for (name, cid) in classes {
+                                entries.push(serde_json::json!({"name": name, "format": "VST3", "path": p.display().to_string(), "class_id": cid, "bundle_name": bundle}));
+                            }
+                        }
+                        continue;
+                    }
+                    if p.extension().map(|e| e == "lv2").unwrap_or(false) {
+                        let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                        entries.push(serde_json::json!({"name": name, "format": "LV2", "path": p.display().to_string()}));
+                        continue;
+                    }
+                    stack.push(p);
+                } else {
+                    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                    if ext == "so" || ext == "dll" || ext == "vst" {
+                        let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                        entries.push(serde_json::json!({"name": name, "format": "VST2", "path": p.display().to_string()}));
+                    }
+                }
+            }
+        }
+    }
+    let index = serde_json::json!({"version": 1, "entries": entries});
+    std::fs::write(plugin_index_path(), serde_json::to_string_pretty(&index).unwrap()).map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
+    println!("Scanned {} plugins -> {}", entries.len(), plugin_index_path().display());
+    Ok(())
+}
+
+fn list_available(pattern: Option<&str>) -> Result<()> {
+    let path = plugin_index_path();
+    let text = std::fs::read_to_string(&path).map_err(|e| spaph_types::SpaphError::Plugin(format!("no index (run 'plugin scan'): {}", e)))?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
+    if let Some(entries) = v.get("entries").and_then(|e| e.as_array()) {
+        let filtered: Vec<&serde_json::Value> = entries.iter().filter(|e| {
+            match pattern {
+                None => true,
+                Some(p) => {
+                    let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                    let bundle = e.get("bundle_name").and_then(|x| x.as_str()).unwrap_or("");
+                    let lower = p.to_lowercase();
+                    name.to_lowercase().contains(&lower) || bundle.to_lowercase().contains(&lower)
+                }
+            }
+        }).collect();
+        println!("{} matching plugins:", filtered.len());
+        for e in filtered {
+            let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("?");
+            let fmt = e.get("format").and_then(|x| x.as_str()).unwrap_or("?");
+            let path = e.get("path").and_then(|x| x.as_str()).unwrap_or("?");
+            println!("  [{}] {}  {}", fmt, name, path);
+        }
+    }
+    Ok(())
+}
+
+fn fav_file_path() -> PathBuf {
+    if let Some(dir) = CONFIG_DIR.get().and_then(|d| d.clone()) { dir.join("plugin-favorites.json") } else { PathBuf::from("plugin-favorites.json") }
+}
+
+fn load_favs() -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(fav_file_path()).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    v.get("favorites").and_then(|x| x.as_array()).cloned().unwrap_or_default()
+}
+
+fn save_favs(favs: &[serde_json::Value]) -> Result<()> {
+    let index = serde_json::json!({"version": 1, "favorites": favs});
+    std::fs::write(fav_file_path(), serde_json::to_string_pretty(&index).unwrap()).map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
+    Ok(())
+}
+
+fn resolve_plugin_ref(token: &str) -> Result<(String, Option<String>, String)> {
+    // returns (path, class_id, name)
+    let (path_str, class_id) = match token.split_once(',') {
+        Some((p, c)) => (p.to_string(), Some(c.to_string())),
+        None => (token.to_string(), None),
+    };
+    if std::path::Path::new(&path_str).exists() || path_str.contains('/') {
+        let name = std::path::Path::new(&path_str).file_stem().and_then(|s| s.to_str()).unwrap_or(&path_str).to_string();
+        return Ok((path_str, class_id, name));
+    }
+    // search index by name
+    let text = std::fs::read_to_string(plugin_index_path()).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    if let Some(entries) = v.get("entries").and_then(|e| e.as_array()) {
+        for e in entries {
+            let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            if name.eq_ignore_ascii_case(&path_str) {
+                let path = e.get("path").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let cid = e.get("class_id").and_then(|x| x.as_str()).map(|s| s.to_string()).or(class_id);
+                return Ok((path, cid, name.to_string()));
+            }
+        }
+    }
+    Err(spaph_types::SpaphError::Plugin(format!("plugin not found: {}", token)))
+}
+
+fn fav_add(token: &str) -> Result<()> {
+    let (path, class_id, name) = resolve_plugin_ref(token)?;
+    let mut favs = load_favs();
+    // dedup
+    let exists = favs.iter().any(|f| {
+        f.get("path").and_then(|x| x.as_str()) == Some(&path) &&
+        f.get("class_id").and_then(|x| x.as_str()) == class_id.as_deref()
+    });
+    if !exists {
+        favs.push(serde_json::json!({"path": path, "class_id": class_id, "name": name}));
+        save_favs(&favs)?;
+        println!("Added favorite: {}", name);
+    } else {
+        println!("Already a favorite: {}", name);
+    }
+    Ok(())
+}
+
+fn fav_remove(token: &str) -> Result<()> {
+    let (path, class_id, _) = resolve_plugin_ref(token).unwrap_or((token.to_string(), None, token.to_string()));
+    let mut favs = load_favs();
+    let before = favs.len();
+    favs.retain(|f| {
+        !(f.get("path").and_then(|x| x.as_str()) == Some(&path) &&
+          f.get("class_id").and_then(|x| x.as_str()) == class_id.as_deref())
+    });
+    save_favs(&favs)?;
+    println!("Removed {} favorite(s)", before - favs.len());
+    Ok(())
+}
+
+fn fav_list() -> Result<()> {
+    let favs = load_favs();
+    if favs.is_empty() {
+        println!("(no favorites)");
+    } else {
+        println!("{} favorites:", favs.len());
+        for f in favs {
+            let name = f.get("name").and_then(|x| x.as_str()).unwrap_or("?");
+            let path = f.get("path").and_then(|x| x.as_str()).unwrap_or("?");
+            let cid = f.get("class_id").and_then(|x| x.as_str()).unwrap_or("");
+            if cid.is_empty() {
+                println!("  {}  {}", name, path);
+            } else {
+                println!("  {}  {}  ({})", name, path, cid);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn print_help() {
     println!("spaph - Simple Portable Audio Plugins Host");
     println!("Commands:");
     println!("  help                          Show this help");
     println!("  plugin load <path> [as <name>] Load a plugin and display its interface; optional alias");
+    println!("  plugin fav add <name-or-path>   Add a plugin to favorites");
+    println!("  plugin fav remove <name-or-path> Remove a plugin from favorites");
+    println!("  plugin list fav                 List favorite plugins");
+    println!("  plugin scan                    Scan plugin_dirs and build plugin-index.json");
+    println!("  plugin available [pattern]     List available plugins from the index");
+    println!("  plugin classes <path>          List the plugin classes contained in a VST3 bundle");
     println!("  plugin list                   List loaded plugins");
     println!("  plugin unload <id|all>        Unload a plugin by id or alias, or all plugins (also disconnects MIDI and audio)");
     println!("  plugin show <id>              Open plugin editor window (VST2 and VST3); prompt stays usable");
@@ -830,16 +1033,71 @@ fn run_line(line: &str) -> bool {
                             _ => None,
                         };
                         match alias {
-                            None => cmd_err!("usage: plugin load <path> [as <name>]"),
+                            None => cmd_err!("usage: plugin load <path>[,<class>] [as <name>]"),
                             Some(alias) => {
-                                let path = PathBuf::from(&parts[2]);
-                                if let Err(e) = load_plugin(&path, alias) {
+                                let raw = parts[2].as_str();
+                                let (path_str, class_id) = match raw.split_once(',') {
+                                    Some((p, c)) => (p, Some(c.to_string())),
+                                    None => (raw, None),
+                                };
+                                let path = PathBuf::from(path_str);
+                                if let Err(e) = load_plugin(&path, class_id.as_deref(), alias) {
                                     cmd_err!("error: {}", e);
                                 }
                             }
                         }
                     }
+                    "classes" => {
+                        if parts.len() < 3 {
+                            cmd_err!("usage: plugin classes <path>");
+                        } else {
+                            let path = PathBuf::from(&parts[2]);
+                            match spaph_vst3::list_classes(&path) {
+                                Ok(classes) => {
+                                    println!("{} classes:", classes.len());
+                                    for (name, cid) in classes {
+                                        println!("  {}  ({})", name, cid);
+                                    }
+                                }
+                                Err(e) => cmd_err!("error: {}", e),
+                            }
+                        }
+                    }
+                    "scan" => {
+                        if let Err(e) = scan_plugins() { cmd_err!("error: {}", e); }
+                    }
+                    "available" => {
+                        let pattern = parts.get(2).map(|s| s.as_str());
+                        if let Err(e) = list_available(pattern) { cmd_err!("error: {}", e); }
+                    }
+                    "fav" => {
+                        if parts.len() < 3 {
+                            cmd_err!("usage: plugin fav <add|remove|list> ...");
+                        } else {
+                            match parts[2].as_str() {
+                                "add" => {
+                                    if parts.len() < 4 { cmd_err!("usage: plugin fav add <name-or-path>"); }
+                                    else if let Err(e) = fav_add(&parts[3]) { cmd_err!("error: {}", e); }
+                                }
+                                "remove" => {
+                                    if parts.len() < 4 { cmd_err!("usage: plugin fav remove <name-or-path>"); }
+                                    else if let Err(e) = fav_remove(&parts[3]) { cmd_err!("error: {}", e); }
+                                }
+                                "list" => {
+                                    if let Err(e) = fav_list() { cmd_err!("error: {}", e); }
+                                }
+                                _ => cmd_err!("usage: plugin fav <add|remove|list>"),
+                            }
+                        }
+                    }
                     "list" => {
+                        let sub = parts.get(2).map(|s| s.as_str()).unwrap_or("loaded");
+                        let pattern = parts.get(3).map(|s| s.as_str());
+                        if sub == "fav" || sub == "favourite" || sub == "favorite" {
+                            if let Err(e) = fav_list() { cmd_err!("error: {}", e); }
+                        } else if sub == "available" || sub == "avail" {
+                            if let Err(e) = list_available(pattern) { cmd_err!("error: {}", e); }
+                        } else {
                         let mgr = manager().lock().unwrap();
                         let list = mgr.list();
                         // snapshot midi connections and audio armed status
@@ -868,6 +1126,7 @@ fn run_line(line: &str) -> bool {
                                 let input_str = p.input_from.map(|s| format!(" | input: #{}", s)).unwrap_or_default();
                                 println!("  #{}{} {} ({:?}) - {} params{} | midi: {} | audio: {}", p.id, alias_str, p.name, p.format, p.num_params, input_str, midi_str, audio_str);
                             }
+                        }
                         }
                     }
                     "connect" => {
@@ -1735,6 +1994,7 @@ fn main() {
     let cli = Cli::parse();
     let (config_path, mut cfg) = load_startup_config(&cli);
     let _ = CONFIG_DIR.set(config_path.as_deref().and_then(|p| p.parent()).map(Path::to_path_buf));
+    let _ = CONFIG.set(cfg.clone());
 
     let overrides = Overrides {
         sample_rate: cli.sample_rate,

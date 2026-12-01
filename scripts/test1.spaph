@@ -1,0 +1,7 @@
+plugin unload all
+plugin load "/usr/lib/vst/amsynth_vst.so" as amsynth
+plugin load "/usr/lib/vst3/Surge XT.vst3" as surge
+midi connect 1 amsynth
+midi connect 1 surge
+audio connect amsynth  0
+audio connect surge 0

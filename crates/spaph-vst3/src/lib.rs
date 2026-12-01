@@ -1,6 +1,9 @@
 //! VST3 host support for spaph, built on the `vst3-host` crate.
 
-use spaph_plugin::{EditorSession, ParamInfo, PluginFactory, PluginInfo as SpaphPluginInfo, PluginInstance as SpaphPluginInstance};
+use spaph_plugin::{
+    EditorSession, ParamInfo, PluginFactory, PluginInfo as SpaphPluginInfo,
+    PluginInstance as SpaphPluginInstance,
+};
 use spaph_types::{MidiEvent, PluginFormat, Result, SpaphError};
 use std::path::Path;
 use vst3_host::plugin::Plugin as Vst3Plugin;
@@ -42,8 +45,29 @@ impl PluginFactory for Vst3Factory {
         }
     }
     fn load(&self, path: &Path) -> Result<Box<dyn SpaphPluginInstance>> {
-        let plugin = simple::load_plugin_with_settings(path, LOAD_SAMPLE_RATE, LOAD_BLOCK_SIZE)
-            .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        self.load_with_class(path, None)
+    }
+
+    fn load_with_class(
+        &self,
+        path: &Path,
+        class_id: Option<&str>,
+    ) -> Result<Box<dyn SpaphPluginInstance>> {
+        let plugin = match class_id {
+            Some(cid) => {
+                let mut host = vst3_host::Vst3Host::builder()
+                    .sample_rate(LOAD_SAMPLE_RATE)
+                    .block_size(LOAD_BLOCK_SIZE)
+                    .input_channels(2)
+                    .output_channels(2)
+                    .build()
+                    .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+                host.load_plugin_class(path, cid)
+                    .map_err(|e| SpaphError::Plugin(e.to_string()))?
+            }
+            None => simple::load_plugin_with_settings(path, LOAD_SAMPLE_RATE, LOAD_BLOCK_SIZE)
+                .map_err(|e| SpaphError::Plugin(e.to_string()))?,
+        };
         let vi = plugin.info().clone();
         // `vi.audio_inputs` / `audio_outputs` count buses, not channels. Use the channel count
         // of the main (first active) bus instead, falling back to the bus counts.
@@ -54,7 +78,9 @@ impl PluginFactory for Vst3Factory {
             ),
             Err(_) => (vi.audio_inputs, vi.audio_outputs),
         };
-        let params = plugin.get_parameters().map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        let params = plugin
+            .get_parameters()
+            .map_err(|e| SpaphError::Plugin(e.to_string()))?;
         let param_infos: Vec<ParamInfo> = params
             .iter()
             .map(|p| ParamInfo {
@@ -69,13 +95,21 @@ impl PluginFactory for Vst3Factory {
         let mut preset_names = Vec::new();
         let mut presets_map = Vec::new();
         if let Ok(units) = plugin.get_units() {
-            tracing::debug!("VST3 units: {} -> {:?}", units.len(), units.iter().map(|u| u.programs.len()).collect::<Vec<_>>());
+            tracing::debug!(
+                "VST3 units: {} -> {:?}",
+                units.len(),
+                units.iter().map(|u| u.programs.len()).collect::<Vec<_>>()
+            );
             for unit in &units {
                 tracing::debug!("  unit {} programs: {}", unit.id, unit.programs.len());
             }
             for unit in units {
                 for (idx, name) in unit.programs.into_iter().enumerate() {
-                    preset_names.push(if name.is_empty() { format!("Preset {}", preset_names.len() + 1) } else { name });
+                    preset_names.push(if name.is_empty() {
+                        format!("Preset {}", preset_names.len() + 1)
+                    } else {
+                        name
+                    });
                     presets_map.push((unit.id, idx as i32));
                 }
             }
@@ -168,8 +202,10 @@ impl EditorSession for Vst3Session {
         // windows such as login dialogs) can receive input and paint.
         #[cfg(target_os = "windows")]
         unsafe {
-            use winapi::um::winuser::{PeekMessageW, TranslateMessage, DispatchMessageW, PM_REMOVE};
             use winapi::um::winuser::MSG;
+            use winapi::um::winuser::{
+                DispatchMessageW, PM_REMOVE, PeekMessageW, TranslateMessage,
+            };
             let mut msg: MSG = std::mem::zeroed();
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                 TranslateMessage(&msg);
@@ -182,6 +218,52 @@ impl EditorSession for Vst3Session {
     fn close(mut self: Box<Self>) {
         self.window.close();
     }
+}
+
+/// List the audio classes declared by a VST3 bundle (name, class id).
+pub fn list_classes(path: &Path) -> Result<Vec<(String, String)>> {
+    // Prefer the validated reader; fall back to raw JSON parse (some bundles have
+    // compatibility mappings that fail validation but still declare usable classes).
+    if let Ok(Some(info)) = vst3_host::discovery::read_module_info(path) {
+        return Ok(info
+            .classes
+            .into_iter()
+            .filter(|c| c.category.contains("Audio"))
+            .map(|c| (c.name, c.class_id))
+            .collect());
+    }
+    let candidates = [
+        path.join("Contents/Resources/moduleinfo.json"),
+        path.join("Contents/moduleinfo.json"),
+    ];
+    for p in candidates {
+        if let Ok(text) = std::fs::read_to_string(&p) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(classes) = v.get("Classes").and_then(|x| x.as_array()) {
+                    let mut out = Vec::new();
+                    for c in classes {
+                        let cat = c.get("Category").and_then(|x| x.as_str()).unwrap_or("");
+                        if !cat.contains("Audio") {
+                            continue;
+                        }
+                        let name = c
+                            .get("Name")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let cid = c
+                            .get("CID")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        out.push((name, cid));
+                    }
+                    return Ok(out);
+                }
+            }
+        }
+    }
+    Ok(vec![])
 }
 
 impl SpaphPluginInstance for Vst3Instance {
@@ -200,13 +282,22 @@ impl SpaphPluginInstance for Vst3Instance {
         let _ = self.plugin.lock().unwrap().start_processing();
     }
     fn activate(&mut self) -> Result<()> {
-        self.plugin.lock().unwrap().start_processing().map_err(|e| SpaphError::Plugin(e.to_string()))
+        self.plugin
+            .lock()
+            .unwrap()
+            .start_processing()
+            .map_err(|e| SpaphError::Plugin(e.to_string()))
     }
     fn deactivate(&mut self) {
         let _ = self.plugin.lock().unwrap().stop_processing();
     }
     fn process(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]], num_frames: usize) {
-        let mut bufs = vst3_host::audio::AudioBuffers::new(inputs.len(), outputs.len(), num_frames, self.sample_rate);
+        let mut bufs = vst3_host::audio::AudioBuffers::new(
+            inputs.len(),
+            outputs.len(),
+            num_frames,
+            self.sample_rate,
+        );
         for (i, ch) in bufs.inputs.iter_mut().enumerate() {
             match inputs.get(i) {
                 Some(src) => {
@@ -226,11 +317,13 @@ impl SpaphPluginInstance for Vst3Instance {
                 }
             }
         }
-    }    fn handle_midi(&mut self, event: &MidiEvent) {
+    }
+    fn handle_midi(&mut self, event: &MidiEvent) {
         if let Some(me) = vst3_host::midi::MidiEvent::from_midi_bytes(&event.data) {
             let _ = self.plugin.lock().unwrap().send_live_midi_event(me);
         }
-    }    fn preset_name(&self, index: usize) -> Option<String> {
+    }
+    fn preset_name(&self, index: usize) -> Option<String> {
         self.info.presets.get(index).cloned()
     }
     fn select_preset(&mut self, index: usize) -> Result<()> {
@@ -238,17 +331,33 @@ impl SpaphPluginInstance for Vst3Instance {
             return Err(SpaphError::Plugin("preset index out of range".into()));
         }
         let (unit_id, prog_idx) = self.presets_map[index];
-        self.plugin.lock().unwrap().select_program(unit_id, prog_idx).map_err(|e| SpaphError::Plugin(e.to_string()))
+        self.plugin
+            .lock()
+            .unwrap()
+            .select_program(unit_id, prog_idx)
+            .map_err(|e| SpaphError::Plugin(e.to_string()))
     }
     fn load_preset_file(&mut self, path: &Path) -> Result<()> {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
         if ext == "vstpreset" {
-            self.plugin.lock().unwrap().load_vstpreset(path).map_err(|e| SpaphError::Plugin(e.to_string()))
+            self.plugin
+                .lock()
+                .unwrap()
+                .load_vstpreset(path)
+                .map_err(|e| SpaphError::Plugin(e.to_string()))
         } else if ext == "fxp" || ext == "fxb" {
             Err(SpaphError::Plugin(".fxp/.fxb is VST2 format and cannot be loaded into a VST3 plugin via host state API".into()))
         } else {
             let data = std::fs::read(path).map_err(|e| SpaphError::Plugin(e.to_string()))?;
-            self.plugin.lock().unwrap().load_state(&data).map_err(|e| SpaphError::Plugin(e.to_string()))
+            self.plugin
+                .lock()
+                .unwrap()
+                .load_state(&data)
+                .map_err(|e| SpaphError::Plugin(e.to_string()))
         }
     }
 
@@ -259,31 +368,52 @@ impl SpaphPluginInstance for Vst3Instance {
     fn open_editor_session(&mut self) -> Result<Box<dyn EditorSession>> {
         use vst3_host::window::PluginWindow;
         let mut window = PluginWindow::new(self.plugin.clone());
-        window.open().map_err(|e| SpaphError::Plugin(e.to_string()))?;
-        Ok(Box::new(Vst3Session { window, plugin: self.plugin.clone() }))
+        window
+            .open()
+            .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        Ok(Box::new(Vst3Session {
+            window,
+            plugin: self.plugin.clone(),
+        }))
     }
 
     fn save_preset_file(&self, path: &Path) -> Result<()> {
-        self.plugin.lock().unwrap().save_vstpreset(path).map_err(|e| SpaphError::Plugin(e.to_string()))
+        self.plugin
+            .lock()
+            .unwrap()
+            .save_vstpreset(path)
+            .map_err(|e| SpaphError::Plugin(e.to_string()))
     }
 
     fn get_param(&self, index: u32) -> f64 {
-        self.plugin.lock().unwrap().get_parameter(index).unwrap_or(0.0)
+        self.plugin
+            .lock()
+            .unwrap()
+            .get_parameter(index)
+            .unwrap_or(0.0)
     }
     fn set_param(&mut self, index: u32, value: f64) {
         let _ = self.plugin.lock().unwrap().set_parameter(index, value);
     }
     fn save_state(&self) -> Result<Vec<u8>> {
-        self.plugin.lock().unwrap().save_state().map_err(|e| SpaphError::Plugin(e.to_string()))
+        self.plugin
+            .lock()
+            .unwrap()
+            .save_state()
+            .map_err(|e| SpaphError::Plugin(e.to_string()))
     }
     fn load_state(&mut self, data: &[u8]) -> Result<()> {
-        self.plugin.lock().unwrap().load_state(data).map_err(|e| SpaphError::Plugin(e.to_string()))
+        self.plugin
+            .lock()
+            .unwrap()
+            .load_state(data)
+            .map_err(|e| SpaphError::Plugin(e.to_string()))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{main_bus_channels, keep_active, SILENCE_FLOOR};
+    use super::{SILENCE_FLOOR, keep_active, main_bus_channels};
 
     #[test]
     fn zero_input_sample_becomes_inaudible_floor() {
@@ -303,7 +433,10 @@ mod tests {
     use vst3_host::audio::AudioBusConfig;
 
     fn bus(channel_count: usize, active: bool) -> AudioBusConfig {
-        AudioBusConfig { channel_count, active }
+        AudioBusConfig {
+            channel_count,
+            active,
+        }
     }
 
     #[test]

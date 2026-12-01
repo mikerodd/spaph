@@ -130,11 +130,16 @@ pub fn decode(bytes: &[u8]) -> Result<Fxp, String> {
             return Err(format!(
                 "unsupported preset kind '{}' (only regular programs are supported)",
                 String::from_utf8_lossy(m)
-            ))
+            ));
         }
     };
 
-    Ok(Fxp { fx_id, fx_version, name, body })
+    Ok(Fxp {
+        fx_id,
+        fx_version,
+        name,
+        body,
+    })
 }
 
 fn be_u32(bytes: &[u8], at: usize) -> u32 {
@@ -160,7 +165,12 @@ mod tests {
     use super::*;
 
     fn params(values: Vec<f32>) -> Fxp {
-        Fxp { fx_id: 0x5678_1234, fx_version: 3, name: "Init".into(), body: Body::Params(values) }
+        Fxp {
+            fx_id: 0x5678_1234,
+            fx_version: 3,
+            name: "Init".into(),
+            body: Body::Params(values),
+        }
     }
 
     #[test]
@@ -196,13 +206,23 @@ mod tests {
         expected.extend_from_slice(&name);
         expected.extend_from_slice(&0.5f32.to_be_bytes());
 
-        let p = Fxp { fx_id: 7, fx_version: 2, name: "Abc".into(), body: Body::Params(vec![0.5]) };
+        let p = Fxp {
+            fx_id: 7,
+            fx_version: 2,
+            name: "Abc".into(),
+            body: Body::Params(vec![0.5]),
+        };
         assert_eq!(encode(&p), expected);
     }
 
     #[test]
     fn chunk_bytes_match_sdk_layout() {
-        let p = Fxp { fx_id: 9, fx_version: 0, name: String::new(), body: Body::Chunk(vec![1, 2]) };
+        let p = Fxp {
+            fx_id: 9,
+            fx_version: 0,
+            name: String::new(),
+            body: Body::Chunk(vec![1, 2]),
+        };
         let bytes = encode(&p);
         assert_eq!(&bytes[0..4], b"CcnK");
         assert_eq!(be_u32(&bytes, 4) as usize, bytes.len() - 8);
@@ -215,7 +235,10 @@ mod tests {
     #[test]
     fn long_name_is_truncated_and_nul_terminated() {
         let p = params(vec![]);
-        let p = Fxp { name: "x".repeat(60), ..p };
+        let p = Fxp {
+            name: "x".repeat(60),
+            ..p
+        };
         let back = decode(&encode(&p)).unwrap();
         assert_eq!(back.name.len(), NAME_LEN - 1);
     }
@@ -235,7 +258,11 @@ mod tests {
     #[test]
     fn rejects_truncated_file() {
         let bytes = encode(&params(vec![0.1, 0.2]));
-        assert!(decode(&bytes[..bytes.len() - 1]).unwrap_err().contains("size mismatch"));
+        assert!(
+            decode(&bytes[..bytes.len() - 1])
+                .unwrap_err()
+                .contains("size mismatch")
+        );
     }
 
     #[test]
@@ -247,7 +274,12 @@ mod tests {
 
     #[test]
     fn rejects_chunk_size_mismatch() {
-        let p = Fxp { fx_id: 1, fx_version: 1, name: String::new(), body: Body::Chunk(vec![1, 2, 3]) };
+        let p = Fxp {
+            fx_id: 1,
+            fx_version: 1,
+            name: String::new(),
+            body: Body::Chunk(vec![1, 2, 3]),
+        };
         let mut bytes = encode(&p);
         bytes[56..60].copy_from_slice(&9u32.to_be_bytes());
         assert!(decode(&bytes).unwrap_err().contains("chunk size mismatch"));
@@ -257,6 +289,10 @@ mod tests {
     fn rejects_bank_files() {
         let mut bytes = encode(&params(vec![0.1]));
         bytes[8..12].copy_from_slice(b"FxBk");
-        assert!(decode(&bytes).unwrap_err().contains("unsupported preset kind"));
+        assert!(
+            decode(&bytes)
+                .unwrap_err()
+                .contains("unsupported preset kind")
+        );
     }
 }

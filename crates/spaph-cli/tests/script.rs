@@ -6,7 +6,9 @@ use std::process::{Command, Stdio};
 
 fn spaph() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_spaph"));
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     c
 }
 
@@ -21,11 +23,20 @@ fn scratch(name: &str) -> PathBuf {
 #[test]
 fn failing_script_line_exits_nonzero_with_location() {
     let dir = scratch("fail");
-    std::fs::write(dir.join("s.spaph"), "# comment\nplugin load /no/such/plugin.so\nplugin list\n").unwrap();
+    std::fs::write(
+        dir.join("s.spaph"),
+        "# comment\nplugin load /no/such/plugin.so\nplugin list\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -44,7 +55,12 @@ fn unknown_command_in_script_stops_the_program() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -61,13 +77,21 @@ fn quit_in_script_ends_script_but_not_program() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
     assert_eq!(out.status.code(), Some(0));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(!err.contains("frobnicate"), "second script line must not run: {err}");
+    assert!(
+        !err.contains("frobnicate"),
+        "second script line must not run: {err}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -78,7 +102,12 @@ fn midi_listen_in_script_is_skipped_with_warning() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -122,7 +151,12 @@ fn connect_audio_with_unknown_plugin_id_reports_error_without_panic() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -140,7 +174,12 @@ fn midi_disconnect_targeted_unknown_reports_error() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -157,7 +196,12 @@ fn audio_disconnect_unknown_reports_error() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -174,7 +218,12 @@ fn midi_disconnect_all_in_script_ok() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -190,7 +239,12 @@ fn plugin_show_unknown_id_reports_error_without_panic() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -208,7 +262,12 @@ fn plugin_show_without_id_prints_usage() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -225,7 +284,12 @@ fn plugin_preset_save_unknown_id_reports_error_without_panic() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -240,17 +304,29 @@ fn plugin_preset_save_unknown_id_reports_error_without_panic() {
 #[test]
 fn unknown_audio_backend_in_config_exits_with_message() {
     let dir = scratch("badbackend");
-    std::fs::write(dir.join("c.json"), r#"{ "audio": { "backend": "no-such-backend" } }"#).unwrap();
+    std::fs::write(
+        dir.join("c.json"),
+        r#"{ "audio": { "backend": "no-such-backend" } }"#,
+    )
+    .unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!err.contains("panicked"), "must not panic: {err}");
     assert_eq!(out.status.code(), Some(1));
-    assert!(err.contains("unknown audio backend 'no-such-backend'"), "{err}");
+    assert!(
+        err.contains("unknown audio backend 'no-such-backend'"),
+        "{err}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -261,7 +337,12 @@ fn plugin_hide_unknown_id_reports_error_without_panic() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -279,7 +360,12 @@ fn plugin_unload_all_with_no_plugins_succeeds() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -298,13 +384,21 @@ fn plugin_unload_without_id_prints_usage() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("usage: plugin unload <plugin_id|all>"), "{err}");
+    assert!(
+        err.contains("usage: plugin unload <plugin_id|all>"),
+        "{err}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -316,11 +410,21 @@ fn load_runs_nested_script() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("master volume set to 0.5"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -337,11 +441,21 @@ fn load_resolves_path_from_config_dir_not_working_dir() {
 
     let out = spaph()
         .current_dir(&elsewhere)
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stdout).contains("master volume set to 0.6"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -354,7 +468,12 @@ fn load_failing_line_stops_parent_script() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -362,7 +481,10 @@ fn load_failing_line_stops_parent_script() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("unknown command: frobnicate"), "{err}");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("master volume set to 0.9"), "parent must stop: {text}");
+    assert!(
+        !text.contains("master volume set to 0.9"),
+        "parent must stop: {text}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -373,7 +495,12 @@ fn load_missing_file_reports_error_without_panic() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -391,7 +518,12 @@ fn load_without_path_prints_usage() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -408,7 +540,12 @@ fn load_recursion_is_limited_to_a_fixed_depth() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "self.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
@@ -426,14 +563,27 @@ fn quit_in_loaded_script_ends_only_that_script() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("0.3"), "child must stop at quit: {text}");
-    assert!(text.contains("master volume set to 0.2"), "parent must continue: {text}");
+    assert!(
+        text.contains("master volume set to 0.2"),
+        "parent must continue: {text}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -447,11 +597,21 @@ fn script_flag_is_restored_after_load() {
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stderr).contains("interactive only"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -463,7 +623,12 @@ fn run_load_with_params(name: &str, child: &str, call: &str) -> (Option<i32>, St
     std::fs::write(dir.join("s.spaph"), format!("load child.spaph {}\n", call)).unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -476,7 +641,8 @@ fn run_load_with_params(name: &str, child: &str, call: &str) -> (Option<i32>, St
 
 #[test]
 fn load_passes_parameter_to_script() {
-    let (code, text, err) = run_load_with_params("parampass", "# param level\nmaster $level\n", "level=0.4");
+    let (code, text, err) =
+        run_load_with_params("parampass", "# param level\nmaster $level\n", "level=0.4");
     assert_eq!(code, Some(0), "{err}");
     assert!(text.contains("master volume set to 0.4"), "{text}");
 }
@@ -502,12 +668,19 @@ fn load_missing_required_parameter_stops_before_running() {
     );
     assert_eq!(code, Some(1));
     assert!(err.contains("missing required parameter 'level'"), "{err}");
-    assert!(!text.contains("0.9"), "no command may run when binding fails: {text}");
+    assert!(
+        !text.contains("0.9"),
+        "no command may run when binding fails: {text}"
+    );
 }
 
 #[test]
 fn load_undeclared_parameter_is_rejected() {
-    let (code, _, err) = run_load_with_params("paramtypo", "# param level\nmaster $level\n", "level=0.4 lvl=1");
+    let (code, _, err) = run_load_with_params(
+        "paramtypo",
+        "# param level\nmaster $level\n",
+        "level=0.4 lvl=1",
+    );
     assert_eq!(code, Some(1));
     assert!(err.contains("unknown parameter 'lvl'"), "{err}");
 }
@@ -520,8 +693,14 @@ fn load_undeclared_reference_in_script_is_rejected_at_load() {
         "level=0.4",
     );
     assert_eq!(code, Some(1));
-    assert!(err.contains("line 3") && err.contains("unknown parameter '$lvl'"), "{err}");
-    assert!(!text.contains("master volume set to 0.4"), "no command may run: {text}");
+    assert!(
+        err.contains("line 3") && err.contains("unknown parameter '$lvl'"),
+        "{err}"
+    );
+    assert!(
+        !text.contains("master volume set to 0.4"),
+        "no command may run: {text}"
+    );
 }
 
 #[test]
@@ -533,14 +712,19 @@ fn load_parameters_to_script_without_headers_is_rejected() {
 
 #[test]
 fn load_duplicate_parameter_is_rejected() {
-    let (code, _, err) = run_load_with_params("paramdup", "# param level\nmaster $level\n", "level=0.1 level=0.2");
+    let (code, _, err) = run_load_with_params(
+        "paramdup",
+        "# param level\nmaster $level\n",
+        "level=0.1 level=0.2",
+    );
     assert_eq!(code, Some(1));
     assert!(err.contains("given twice"), "{err}");
 }
 
 #[test]
 fn load_optional_parameter_takes_its_default() {
-    let (code, text, err) = run_load_with_params("paramdef", "# param level=0.3\nmaster $level\n", "");
+    let (code, text, err) =
+        run_load_with_params("paramdef", "# param level=0.3\nmaster $level\n", "");
     assert_eq!(code, Some(0), "{err}");
     assert!(text.contains("master volume set to 0.3"), "{text}");
 }
@@ -565,7 +749,12 @@ fn two_instances_of_one_script_get_their_own_alias() {
     .unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
@@ -581,7 +770,12 @@ fn run_script_text(name: &str, text: &str) -> (Option<i32>, String, String) {
     std::fs::write(dir.join("s.spaph"), text).unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
     let out = spaph()
-        .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", "0"])
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -611,7 +805,10 @@ fn plugin_load_alias_all_is_reserved() {
 fn plugin_load_as_without_name_prints_usage() {
     let (code, _, err) = run_script_text("alias3", "plugin load /no/such.so as\n");
     assert_eq!(code, Some(1));
-    assert!(err.contains("usage: plugin load <path> [as <name>]"), "{err}");
+    assert!(
+        err.contains("usage: plugin load <path> [as <name>]"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -641,7 +838,10 @@ fn numeric_id_still_reports_not_found_not_alias_error() {
 fn plugin_connect_without_both_ids_prints_usage() {
     let (code, _, err) = run_script_text("connu", "plugin connect 1\n");
     assert_eq!(code, Some(1));
-    assert!(err.contains("usage: plugin connect <source> <target>"), "{err}");
+    assert!(
+        err.contains("usage: plugin connect <source> <target>"),
+        "{err}"
+    );
 }
 
 #[test]

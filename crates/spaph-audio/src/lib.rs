@@ -21,7 +21,9 @@ pub fn get_master_gain() -> f32 {
 
 fn ensure_pulse_prop() {
     if std::env::var("PULSE_PROP").is_err() {
-        unsafe { std::env::set_var("PULSE_PROP", "application.name=spaph"); }
+        unsafe {
+            std::env::set_var("PULSE_PROP", "application.name=spaph");
+        }
     }
 }
 
@@ -33,11 +35,21 @@ pub fn set_sample_rate(v: u32) {
     *SAMPLE_RATE.lock().unwrap() = v;
     spaph_backing::set_output_rate(v);
 }
-pub fn get_sample_rate() -> u32 { *SAMPLE_RATE.lock().unwrap() }
-pub fn set_buffer_size(v: usize) { *BUFFER_SIZE.lock().unwrap() = if v == 0 { 512 } else { v }; }
-pub fn get_buffer_size() -> usize { *BUFFER_SIZE.lock().unwrap() }
-pub fn set_device_index(v: Option<usize>) { *DEVICE_INDEX.lock().unwrap() = v; }
-pub fn get_device_index() -> Option<usize> { *DEVICE_INDEX.lock().unwrap() }
+pub fn get_sample_rate() -> u32 {
+    *SAMPLE_RATE.lock().unwrap()
+}
+pub fn set_buffer_size(v: usize) {
+    *BUFFER_SIZE.lock().unwrap() = if v == 0 { 512 } else { v };
+}
+pub fn get_buffer_size() -> usize {
+    *BUFFER_SIZE.lock().unwrap()
+}
+pub fn set_device_index(v: Option<usize>) {
+    *DEVICE_INDEX.lock().unwrap() = v;
+}
+pub fn get_device_index() -> Option<usize> {
+    *DEVICE_INDEX.lock().unwrap()
+}
 
 /// A plugin in the audio graph.
 ///
@@ -61,12 +73,20 @@ static ACTIVE: OnceLock<Arc<Mutex<Vec<ActivePlugin>>>> = OnceLock::new();
 static LINKS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 
 fn active_list() -> Arc<Mutex<Vec<ActivePlugin>>> {
-    ACTIVE.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone()
+    ACTIVE
+        .get_or_init(|| Arc::new(Mutex::new(Vec::new())))
+        .clone()
 }
 
 /// Ids of the plugins mixed to the output device (armed with `audio connect`).
 pub fn active_ids() -> Vec<u32> {
-    active_list().lock().unwrap().iter().filter(|p| p.to_output).map(|p| p.id).collect()
+    active_list()
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|p| p.to_output)
+        .map(|p| p.id)
+        .collect()
 }
 
 /// Which nodes must stay in the graph: armed nodes, and every node that is an end of a link.
@@ -129,12 +149,25 @@ pub fn attach(
         let info = inst.info();
         (info.num_inputs as usize, info.num_outputs as usize)
     };
-    guard.push(ActivePlugin { id, instance, gain, midi_queue, num_inputs, num_outputs, to_output });
+    guard.push(ActivePlugin {
+        id,
+        instance,
+        gain,
+        midi_queue,
+        num_inputs,
+        num_outputs,
+        to_output,
+    });
     Ok(())
 }
 
 /// Mix plugin `id` to the output device (`audio connect`). Adds it if needed.
-pub fn arm(id: u32, instance: Arc<Mutex<Box<dyn PluginInstance>>>, gain: Arc<Mutex<f32>>, midi_queue: Arc<Mutex<Vec<MidiEvent>>>) -> Result<()> {
+pub fn arm(
+    id: u32,
+    instance: Arc<Mutex<Box<dyn PluginInstance>>>,
+    gain: Arc<Mutex<f32>>,
+    midi_queue: Arc<Mutex<Vec<MidiEvent>>>,
+) -> Result<()> {
     attach(id, instance, gain, midi_queue, true)
 }
 
@@ -142,7 +175,12 @@ pub fn arm(id: u32, instance: Arc<Mutex<Box<dyn PluginInstance>>>, gain: Arc<Mut
 /// part of a link keeps processing, so the chain keeps working.
 pub fn disarm(id: u32) -> Result<()> {
     let links = LINKS.lock().unwrap().clone();
-    if let Some(node) = active_list().lock().unwrap().iter_mut().find(|p| p.id == id) {
+    if let Some(node) = active_list()
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .find(|p| p.id == id)
+    {
         node.to_output = false;
     }
     prune(&links);
@@ -169,14 +207,23 @@ pub fn detach(id: u32) {
     let removed = {
         let active = active_list();
         let mut guard = active.lock().unwrap();
-        guard.iter().position(|p| p.id == id).map(|pos| guard.remove(pos))
+        guard
+            .iter()
+            .position(|p| p.id == id)
+            .map(|pos| guard.remove(pos))
     };
     if let Some(ap) = removed {
         if let Ok(mut inst) = ap.instance.lock() {
             inst.deactivate();
         }
     }
-    let links: Vec<(u32, u32)> = LINKS.lock().unwrap().iter().copied().filter(|(t, s)| *t != id && *s != id).collect();
+    let links: Vec<(u32, u32)> = LINKS
+        .lock()
+        .unwrap()
+        .iter()
+        .copied()
+        .filter(|(t, s)| *t != id && *s != id)
+        .collect();
     set_links(&links);
 }
 
@@ -194,7 +241,9 @@ pub fn disarm_all() {
 /// Lock a plugin instance for one audio block. A plugin that is busy (for example during
 /// `plugin show`) is waited for, not skipped: a skipped block would output silence, and any
 /// effect downstream of it would lose its input and its tail.
-fn lock_instance(m: &Mutex<Box<dyn PluginInstance>>) -> std::sync::MutexGuard<'_, Box<dyn PluginInstance>> {
+fn lock_instance(
+    m: &Mutex<Box<dyn PluginInstance>>,
+) -> std::sync::MutexGuard<'_, Box<dyn PluginInstance>> {
     match m.try_lock() {
         Ok(g) => g,
         Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
@@ -282,11 +331,17 @@ pub mod midi_stats {
     static NOTE_OFF: AtomicU64 = AtomicU64::new(0);
 
     /// A MIDI message arrived from an input port (before channel filtering).
-    pub fn on_received() { RECEIVED.fetch_add(1, Relaxed); }
+    pub fn on_received() {
+        RECEIVED.fetch_add(1, Relaxed);
+    }
     /// A message was rejected by the channel filter.
-    pub fn on_filtered() { FILTERED.fetch_add(1, Relaxed); }
+    pub fn on_filtered() {
+        FILTERED.fetch_add(1, Relaxed);
+    }
     /// A message was placed in a plugin's queue.
-    pub fn on_queued() { QUEUED.fetch_add(1, Relaxed); }
+    pub fn on_queued() {
+        QUEUED.fetch_add(1, Relaxed);
+    }
     /// Messages were handed to a plugin during an audio block; note-on and note-off are
     /// counted separately so a stuck note shows up as more note-ons than note-offs.
     pub fn on_delivered(events: &[super::MidiEvent]) {
@@ -295,14 +350,20 @@ pub mod midi_stats {
             let status = ev.data.first().copied().unwrap_or(0);
             let velocity = ev.data.get(2).copied().unwrap_or(0);
             match status & 0xF0 {
-                0x90 if velocity > 0 => { NOTE_ON.fetch_add(1, Relaxed); }
-                0x90 | 0x80 => { NOTE_OFF.fetch_add(1, Relaxed); }
+                0x90 if velocity > 0 => {
+                    NOTE_ON.fetch_add(1, Relaxed);
+                }
+                0x90 | 0x80 => {
+                    NOTE_OFF.fetch_add(1, Relaxed);
+                }
                 _ => {}
             }
         }
     }
     /// An audio block found a plugin busy; its queued events were kept for the next block.
-    pub fn on_deferred() { DEFERRED.fetch_add(1, Relaxed); }
+    pub fn on_deferred() {
+        DEFERRED.fetch_add(1, Relaxed);
+    }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Snapshot {
@@ -328,7 +389,9 @@ pub mod midi_stats {
     }
 
     pub fn reset() {
-        for c in [&RECEIVED, &FILTERED, &QUEUED, &DELIVERED, &DEFERRED, &NOTE_ON, &NOTE_OFF] {
+        for c in [
+            &RECEIVED, &FILTERED, &QUEUED, &DELIVERED, &DEFERRED, &NOTE_ON, &NOTE_OFF,
+        ] {
             c.store(0, Relaxed);
         }
     }
@@ -352,8 +415,7 @@ type Render = Arc<dyn Fn(&mut [f32]) + Send + Sync>;
 
 static STREAM_RESTART_PENDING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-static STREAM_RETRY_COUNT: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+static STREAM_RETRY_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static USE_DEFAULT_BUFFER: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -434,7 +496,12 @@ fn open_stream(
         cpal::SampleFormat::U24 => open_stream_typed::<cpal::U24>(device, config, render),
         cpal::SampleFormat::U32 => open_stream_typed::<u32>(device, config, render),
         cpal::SampleFormat::U64 => open_stream_typed::<u64>(device, config, render),
-        other => return Err(SpaphError::Audio(format!("unsupported sample format {:?}", other))),
+        other => {
+            return Err(SpaphError::Audio(format!(
+                "unsupported sample format {:?}",
+                other
+            )));
+        }
     };
     result.map_err(|e| SpaphError::Audio(e.to_string()))
 }
@@ -452,13 +519,20 @@ pub fn start_stream() -> Result<()> {
     let host = current_host()?;
     let device_index = get_device_index();
     let device = match device_index {
-        Some(i) => host.output_devices().map_err(|e| SpaphError::Audio(e.to_string()))?.nth(i)
+        Some(i) => host
+            .output_devices()
+            .map_err(|e| SpaphError::Audio(e.to_string()))?
+            .nth(i)
             .ok_or_else(|| SpaphError::Audio(format!("no audio device at index {}", i)))?,
-        None => host.default_output_device().ok_or_else(|| SpaphError::Audio("no default output device".into()))?,
+        None => host
+            .default_output_device()
+            .ok_or_else(|| SpaphError::Audio("no default output device".into()))?,
     };
     let sample_rate = get_sample_rate();
     let buffer_size = get_buffer_size();
-    let default_cfg = device.default_output_config().map_err(|e| SpaphError::Audio(e.to_string()))?;
+    let default_cfg = device
+        .default_output_config()
+        .map_err(|e| SpaphError::Audio(e.to_string()))?;
     let channels = default_cfg.channels() as usize;
     let sample_format = default_cfg.sample_format();
 
@@ -481,7 +555,11 @@ pub fn start_stream() -> Result<()> {
     // Only armed nodes are mixed to the device.
     let render = move |data: &mut [f32]| {
         data.fill(0.0);
-        let frames = if channels_c > 0 { data.len() / channels_c } else { 0 };
+        let frames = if channels_c > 0 {
+            data.len() / channels_c
+        } else {
+            0
+        };
         if frames == 0 {
             return;
         }
@@ -527,7 +605,8 @@ pub fn start_stream() -> Result<()> {
                 }
             }
             {
-                let mut dst: Vec<&mut [f32]> = ins.iter_mut().take(nt).map(|b| &mut b[..frames]).collect();
+                let mut dst: Vec<&mut [f32]> =
+                    ins.iter_mut().take(nt).map(|b| &mut b[..frames]).collect();
                 match sources[idx] {
                     Some(sidx) => {
                         let src: Vec<&[f32]> = outs[sidx]
@@ -569,7 +648,8 @@ pub fn start_stream() -> Result<()> {
                 inst.handle_midi_events(&events);
             }
             let in_refs: Vec<&[f32]> = ins.iter().take(nt).map(|b| &b[..frames]).collect();
-            let mut out_refs: Vec<&mut [f32]> = outs[idx].iter_mut().map(|b| &mut b[..frames]).collect();
+            let mut out_refs: Vec<&mut [f32]> =
+                outs[idx].iter_mut().map(|b| &mut b[..frames]).collect();
             inst.process(&in_refs, &mut out_refs, frames);
             drop(inst);
 
@@ -602,7 +682,8 @@ pub fn start_stream() -> Result<()> {
         buffer_size: cpal::BufferSize::Default,
     };
 
-    let open = |config: &cpal::StreamConfig| open_stream(&device, sample_format, config, render.clone());
+    let open =
+        |config: &cpal::StreamConfig| open_stream(&device, sample_format, config, render.clone());
     let prefer_default = USE_DEFAULT_BUFFER.load(std::sync::atomic::Ordering::Relaxed);
     let stream = if prefer_default {
         open(&default_config).map_err(|e| SpaphError::Audio(e.to_string()))?
@@ -611,17 +692,26 @@ pub fn start_stream() -> Result<()> {
             Ok(s) => {
                 tracing::info!(
                     "audio stream: {} Hz, {} channels, {:?} samples, buffer {} frames",
-                    sample_rate, channels, sample_format, buffer_size
+                    sample_rate,
+                    channels,
+                    sample_format,
+                    buffer_size
                 );
                 s
             }
             Err(e) => {
-                tracing::warn!("fixed buffer {} not accepted ({}); using device default buffer", buffer_size, e);
+                tracing::warn!(
+                    "fixed buffer {} not accepted ({}); using device default buffer",
+                    buffer_size,
+                    e
+                );
                 open(&default_config).map_err(|e| SpaphError::Audio(e.to_string()))?
             }
         }
     };
-    stream.play().map_err(|e| SpaphError::Audio(e.to_string()))?;
+    stream
+        .play()
+        .map_err(|e| SpaphError::Audio(e.to_string()))?;
     *slot = Some(StreamSlot(stream));
     Ok(())
 }
@@ -651,14 +741,28 @@ pub fn set_output_device(index: Option<usize>) -> Result<()> {
     Ok(())
 }
 
-pub fn ensure_engine(sample_rate: Option<u32>, buffer_size: Option<u32>, device_index: Option<usize>) -> Result<()> {
-    if let Some(v) = sample_rate { set_sample_rate(v); }
-    if let Some(v) = buffer_size { set_buffer_size(v as usize); }
-    if device_index.is_some() { set_device_index(device_index); }
+pub fn ensure_engine(
+    sample_rate: Option<u32>,
+    buffer_size: Option<u32>,
+    device_index: Option<usize>,
+) -> Result<()> {
+    if let Some(v) = sample_rate {
+        set_sample_rate(v);
+    }
+    if let Some(v) = buffer_size {
+        set_buffer_size(v as usize);
+    }
+    if device_index.is_some() {
+        set_device_index(device_index);
+    }
     Ok(())
 }
 
-pub fn start_stream_with(sample_rate: Option<u32>, buffer_size: Option<u32>, device_index: Option<usize>) -> Result<()> {
+pub fn start_stream_with(
+    sample_rate: Option<u32>,
+    buffer_size: Option<u32>,
+    device_index: Option<usize>,
+) -> Result<()> {
     ensure_engine(sample_rate, buffer_size, device_index)?;
     start_stream()
 }
@@ -719,7 +823,8 @@ pub fn set_backend(name: Option<&str>) -> Result<()> {
                 .into_iter()
                 .find(|id| id.name().eq_ignore_ascii_case(wanted))
                 .ok_or_else(|| {
-                    let names: Vec<&str> = cpal::available_hosts().iter().map(|id| id.name()).collect();
+                    let names: Vec<&str> =
+                        cpal::available_hosts().iter().map(|id| id.name()).collect();
                     SpaphError::Audio(format!(
                         "unknown audio backend '{}' (compiled in: {})",
                         wanted,
@@ -776,8 +881,13 @@ mod tests {
 
     #[test]
     fn unknown_backend_is_rejected_with_available_list() {
-        let err = set_backend(Some("no-such-backend")).unwrap_err().to_string();
-        assert!(err.contains("unknown audio backend 'no-such-backend'"), "{err}");
+        let err = set_backend(Some("no-such-backend"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("unknown audio backend 'no-such-backend'"),
+            "{err}"
+        );
         assert!(err.contains("compiled in:"), "{err}");
     }
 
@@ -832,13 +942,21 @@ mod tests {
 
     struct NullPlugin;
     impl PluginInstance for NullPlugin {
-        fn info(&self) -> &spaph_plugin::PluginInfo { unimplemented!() }
+        fn info(&self) -> &spaph_plugin::PluginInfo {
+            unimplemented!()
+        }
         fn set_sample_rate(&mut self, _sr: f64) {}
         fn process(&mut self, _i: &[&[f32]], _o: &mut [&mut [f32]], _n: usize) {}
-        fn get_param(&self, _index: u32) -> f64 { 0.0 }
+        fn get_param(&self, _index: u32) -> f64 {
+            0.0
+        }
         fn set_param(&mut self, _index: u32, _value: f64) {}
-        fn save_state(&self) -> spaph_types::Result<Vec<u8>> { Ok(vec![]) }
-        fn load_state(&mut self, _data: &[u8]) -> spaph_types::Result<()> { Ok(()) }
+        fn save_state(&self) -> spaph_types::Result<Vec<u8>> {
+            Ok(vec![])
+        }
+        fn load_state(&mut self, _data: &[u8]) -> spaph_types::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]
@@ -866,7 +984,11 @@ mod tests {
         let (l, r) = ([1.0f32], [1.0f32]);
         let mut m = [0.0f32; 1];
         route_channels(&[&l, &r], &mut [&mut m]);
-        assert!((m[0] - std::f32::consts::FRAC_1_SQRT_2 * 2.0).abs() < 1e-6, "{}", m[0]);
+        assert!(
+            (m[0] - std::f32::consts::FRAC_1_SQRT_2 * 2.0).abs() < 1e-6,
+            "{}",
+            m[0]
+        );
     }
 
     #[test]
@@ -902,7 +1024,10 @@ mod tests {
         midi_stats::on_received();
         midi_stats::on_filtered();
         midi_stats::on_queued();
-        let ev = |data: &[u8]| MidiEvent { timestamp: 0, data: data.to_vec() };
+        let ev = |data: &[u8]| MidiEvent {
+            timestamp: 0,
+            data: data.to_vec(),
+        };
         midi_stats::on_delivered(&[
             ev(&[0x90, 60, 100]), // note on
             ev(&[0x90, 60, 0]),   // note on with velocity 0 is a note off
@@ -913,7 +1038,13 @@ mod tests {
         assert_eq!(
             s,
             midi_stats::Snapshot {
-                received: 2, filtered: 1, queued: 1, delivered: 3, deferred: 1, note_on: 1, note_off: 2,
+                received: 2,
+                filtered: 1,
+                queued: 1,
+                delivered: 3,
+                deferred: 1,
+                note_on: 1,
+                note_off: 2,
             }
         );
         midi_stats::reset();

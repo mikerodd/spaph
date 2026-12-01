@@ -8,7 +8,7 @@ mod decode;
 
 use std::collections::VecDeque;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -120,7 +120,9 @@ pub fn resolve(dir: &Path, name: &str) -> Result<PathBuf> {
         && !rel.is_absolute()
         && rel.components().all(|c| matches!(c, Component::Normal(_)));
     if !plain {
-        return Err(SpaphError::Audio(format!("invalid backing file name: {name:?}")));
+        return Err(SpaphError::Audio(format!(
+            "invalid backing file name: {name:?}"
+        )));
     }
     Ok(dir.join(rel))
 }
@@ -294,18 +296,16 @@ fn run(mut source: decode::Source, rx: Receiver<Command>) {
     loop {
         loop {
             match rx.try_recv() {
-                Ok(Command::Seek(secs)) => {
-                    match source.seek(secs) {
-                        Ok(()) => {
-                            let mut buffer = s.buffer.lock().unwrap();
-                            buffer.clear();
-                            let rate = s.out_rate.load(Relaxed) as f64;
-                            s.position.store((secs * rate) as u64, Relaxed);
-                            s.end_of_stream.store(false, Relaxed);
-                        }
-                        Err(e) => tracing::error!("backing seek failed: {e}"),
+                Ok(Command::Seek(secs)) => match source.seek(secs) {
+                    Ok(()) => {
+                        let mut buffer = s.buffer.lock().unwrap();
+                        buffer.clear();
+                        let rate = s.out_rate.load(Relaxed) as f64;
+                        s.position.store((secs * rate) as u64, Relaxed);
+                        s.end_of_stream.store(false, Relaxed);
                     }
-                }
+                    Err(e) => tracing::error!("backing seek failed: {e}"),
+                },
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
@@ -333,15 +333,32 @@ mod tests {
     #[test]
     fn plain_names_resolve_inside_the_folder() {
         let dir = Path::new("/music/backing");
-        assert_eq!(resolve(dir, "tenessee.flac").unwrap(), dir.join("tenessee.flac"));
-        assert_eq!(resolve(dir, "\"we are family.flac\"").unwrap(), dir.join("we are family.flac"));
-        assert_eq!(resolve(dir, "sub/a.flac").unwrap(), dir.join("sub").join("a.flac"));
+        assert_eq!(
+            resolve(dir, "tenessee.flac").unwrap(),
+            dir.join("tenessee.flac")
+        );
+        assert_eq!(
+            resolve(dir, "\"we are family.flac\"").unwrap(),
+            dir.join("we are family.flac")
+        );
+        assert_eq!(
+            resolve(dir, "sub/a.flac").unwrap(),
+            dir.join("sub").join("a.flac")
+        );
     }
 
     #[test]
     fn names_that_leave_the_folder_are_rejected() {
         let dir = Path::new("/music/backing");
-        for bad in ["", "   ", "../x.flac", "a/../../x.flac", "/etc/passwd", "C:x.flac", "a\0b.flac"] {
+        for bad in [
+            "",
+            "   ",
+            "../x.flac",
+            "a/../../x.flac",
+            "/etc/passwd",
+            "C:x.flac",
+            "a\0b.flac",
+        ] {
             assert!(resolve(dir, bad).is_err(), "{bad:?} should be rejected");
         }
     }

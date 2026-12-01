@@ -1,0 +1,8 @@
+# param midi_port=1
+# param midi_channel=
+# param plugin_name= amsynth
+# param audio_out = 1
+
+plugin load "/usr/lib/vst/amsynth_vst.so" as $plugin_name
+midi connect $midi_port $plugin_name $midi_channel
+audio connect $plugin_name $audio_out

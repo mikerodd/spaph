@@ -2,7 +2,10 @@
 
 #![allow(deprecated)]
 
-use spaph_plugin::{EditorSession, ParamInfo, PluginFactory, PluginInfo as SpaphPluginInfo, PluginInstance as SpaphPluginInstance};
+use spaph_plugin::{
+    EditorSession, ParamInfo, PluginFactory, PluginInfo as SpaphPluginInfo,
+    PluginInstance as SpaphPluginInstance,
+};
 use spaph_types::{MidiEvent, PluginFormat, Result, SpaphError};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -11,8 +14,8 @@ mod editor;
 mod fxp;
 
 use fxp::{Body, Fxp};
-use vst::host::{Host, PluginLoader};
 use vst::editor::Editor;
+use vst::host::{Host, PluginLoader};
 use vst::plugin::{Info as VstInfo, Plugin, PluginParameters};
 
 pub struct Vst2Host {
@@ -27,9 +30,15 @@ impl Host for Vst2Host {
 /// Input pointers for a VST2 `processReplacing` call: at least `declared` channels and never
 /// fewer than two, each either the caller's channel or `silent` when the caller has none.
 /// The result is never empty, so the plugin always gets valid pointers.
-pub fn pad_input_pointers(given: &[*const f32], declared: usize, silent: *const f32) -> Vec<*const f32> {
+pub fn pad_input_pointers(
+    given: &[*const f32],
+    declared: usize,
+    silent: *const f32,
+) -> Vec<*const f32> {
     let count = given.len().max(declared).max(2);
-    (0..count).map(|i| given.get(i).copied().unwrap_or(silent)).collect()
+    (0..count)
+        .map(|i| given.get(i).copied().unwrap_or(silent))
+        .collect()
 }
 
 pub struct Vst2Factory;
@@ -47,11 +56,15 @@ impl PluginFactory for Vst2Factory {
         // Load steps are traced at info level: if the plugin crashes the process, the last
         // step printed shows where it died.
         tracing::info!("vst2 load: loading library {}", path.display());
-        let host = Arc::new(Mutex::new(Vst2Host { block_size: std::sync::Mutex::new(512) }));
+        let host = Arc::new(Mutex::new(Vst2Host {
+            block_size: std::sync::Mutex::new(512),
+        }));
         let mut loader = PluginLoader::load(path, host.clone())
             .map_err(|e| SpaphError::Plugin(e.to_string()))?;
         tracing::info!("vst2 load: library loaded, creating instance");
-        let mut inst = loader.instance().map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        let mut inst = loader
+            .instance()
+            .map_err(|e| SpaphError::Plugin(e.to_string()))?;
         tracing::info!("vst2 load: instance created, calling effOpen");
         // effOpen (`init`) must come before the editor rect is queried: some plugins (e.g. DPF
         // based, such as MVerb) report a 0x0 rect until they are opened. It is called once
@@ -63,9 +76,18 @@ impl PluginFactory for Vst2Factory {
         // so keep the editor for the lifetime of the plugin.
         let editor = inst.get_editor().filter(|e| e.size() != (0, 0));
         let has_gui = editor.is_some();
-        tracing::info!("vst2 load: editor {}", if has_gui { "present" } else { "absent" });
+        tracing::info!(
+            "vst2 load: editor {}",
+            if has_gui { "present" } else { "absent" }
+        );
         let vst_info: VstInfo = inst.get_info();
-        tracing::info!("vst2 load: info '{}' {} inputs, {} outputs, {} params", vst_info.name, vst_info.inputs, vst_info.outputs, vst_info.parameters);
+        tracing::info!(
+            "vst2 load: info '{}' {} inputs, {} outputs, {} params",
+            vst_info.name,
+            vst_info.inputs,
+            vst_info.outputs,
+            vst_info.parameters
+        );
         let params = inst.get_parameter_object();
         let num = vst_info.parameters.max(0) as u32;
         // Parameter names and values are NOT read here: querying every parameter during load
@@ -73,7 +95,13 @@ impl PluginFactory for Vst2Factory {
         // from `get_param`, both on demand.
         tracing::info!("vst2 load: {} parameters (read on demand)", num);
         let param_infos: Vec<ParamInfo> = (0..num)
-            .map(|i| ParamInfo { index: i, name: String::new(), default_value: 0.0, min: 0.0, max: 1.0 })
+            .map(|i| ParamInfo {
+                index: i,
+                name: String::new(),
+                default_value: 0.0,
+                min: 0.0,
+                max: 1.0,
+            })
             .collect();
         let num_presets = vst_info.presets.max(0) as usize;
         tracing::info!("vst2 load: reading {} presets", num_presets);
@@ -83,7 +111,11 @@ impl PluginFactory for Vst2Factory {
             tracing::debug!("vst2 load: preset {} select", i);
             params.change_preset(i as i32);
             let name = params.get_current_preset_name();
-            preset_names.push(if name.is_empty() { format!("Preset {}", i + 1) } else { name });
+            preset_names.push(if name.is_empty() {
+                format!("Preset {}", i + 1)
+            } else {
+                name
+            });
         }
         params.change_preset(orig);
         tracing::info!("vst2 load: presets read, building plugin info");
@@ -218,7 +250,10 @@ impl SpaphPluginInstance for Vst2Instance {
         if FIRST.swap(false, std::sync::atomic::Ordering::Relaxed) {
             tracing::info!(
                 "vst2 process: first block for '{}' ({} frames, {} in, {} out)",
-                self.info.name, num_frames, input_ptrs.len(), output_ptrs.len()
+                self.info.name,
+                num_frames,
+                input_ptrs.len(),
+                output_ptrs.len()
             );
         }
         vst::set_realtime_thread(true);
@@ -243,7 +278,11 @@ impl SpaphPluginInstance for Vst2Instance {
                 flags: 0,
                 note_length: 0,
                 note_offset: 0,
-                midi_data: [ev.data[0], *ev.data.get(1).unwrap_or(&0), *ev.data.get(2).unwrap_or(&0)],
+                midi_data: [
+                    ev.data[0],
+                    *ev.data.get(1).unwrap_or(&0),
+                    *ev.data.get(2).unwrap_or(&0),
+                ],
                 _midi_reserved: 0,
                 detune: 0,
                 note_off_velocity: 0,
@@ -290,9 +329,15 @@ impl SpaphPluginInstance for Vst2Instance {
     }
 
     fn load_preset_file(&mut self, path: &std::path::Path) -> Result<()> {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
         if ext == "fxb" {
-            return Err(SpaphError::Plugin("VST2 bank files (.fxb) are not supported yet; use .fxp".into()));
+            return Err(SpaphError::Plugin(
+                "VST2 bank files (.fxb) are not supported yet; use .fxp".into(),
+            ));
         }
         let data = std::fs::read(path).map_err(|e| SpaphError::Plugin(e.to_string()))?;
         self.load_state(&data)
@@ -313,10 +358,11 @@ impl SpaphPluginInstance for Vst2Instance {
             .take()
             .ok_or_else(|| SpaphError::Plugin("editor is already open".into()))?;
         let (width, height) = editor.0.size();
-        let attached = editor::open_window(&self.info.name, width, height).and_then(|mut window| {
-            editor::attach(editor.0.as_mut(), window.as_mut())?;
-            Ok(window)
-        });
+        let attached =
+            editor::open_window(&self.info.name, width, height).and_then(|mut window| {
+                editor::attach(editor.0.as_mut(), window.as_mut())?;
+                Ok(window)
+            });
         match attached {
             Ok(window) => Ok(Box::new(Vst2Session {
                 editor: Some(editor),

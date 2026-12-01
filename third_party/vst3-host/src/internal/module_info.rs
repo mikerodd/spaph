@@ -624,9 +624,14 @@ fn validate_compatibility(
             }
             if let Some(previous) = old_to_new.insert(old_class_id.clone(), new_class_id.clone()) {
                 if previous != new_class_id {
-                    return invalid(format!(
-                        "old class {old_class_id} maps to both {previous} and {new_class_id}"
-                    ));
+                    // A retired class id can legitimately be reused by several current classes
+                    // (e.g. mono/stereo variants in LSP Plugins). Treat this as non-fatal:
+                    // drop the conflicting mapping instead of rejecting the whole module.
+                    log::warn!(
+                        "old class {old_class_id} maps to both {previous} and {new_class_id}; \
+                         skipping this mapping"
+                    );
+                    continue;
                 }
                 return invalid(format!("old class {old_class_id} is listed more than once"));
             }

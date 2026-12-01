@@ -1,0 +1,5 @@
+# Strum GS-2 on its own: start from a clean state, load the plugin, route MIDI 0 and audio 0.
+plugin unload all
+plugin load "c:\program files\vstplugins\strum GS-2.dll" as strum
+midi connect 0 strum
+audio connect strum 0

@@ -1,6 +1,8 @@
 //! Core host engine for spaph: plugin manager and command dispatch.
 
-use spaph_plugin::{PluginFactory, PluginInfo as SpaphPluginInfo, PluginInstance, format_from_path};
+use spaph_plugin::{
+    PluginFactory, PluginInfo as SpaphPluginInfo, PluginInstance, format_from_path,
+};
 use spaph_types::{PluginFormat, Result, SpaphError};
 use spaph_vst2::Vst2Factory;
 use spaph_vst3::Vst3Factory;
@@ -26,8 +28,13 @@ pub struct PluginSummary {
 /// `_` or `-`), not starting with a digit (so it cannot be mistaken for an id), and not the
 /// keyword `all`. Matching is case-sensitive.
 pub fn validate_alias(alias: &str) -> Result<()> {
-    let first_ok = alias.chars().next().map_or(false, |c| c.is_ascii_alphabetic() || c == '_');
-    let rest_ok = alias.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    let first_ok = alias
+        .chars()
+        .next()
+        .map_or(false, |c| c.is_ascii_alphabetic() || c == '_');
+    let rest_ok = alias
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     if !first_ok || !rest_ok {
         return Err(SpaphError::Plugin(format!(
             "invalid alias '{}': use letters, digits, '_' or '-', starting with a letter or '_'",
@@ -88,6 +95,15 @@ impl PluginManager {
     /// Load a plugin, optionally giving it an alias usable in place of its id.
     /// The alias is validated and checked for uniqueness before the plugin is loaded.
     pub fn load_as(&mut self, path: &Path, alias: Option<&str>) -> Result<u32> {
+        self.load_as_with_class(path, alias, None)
+    }
+
+    pub fn load_as_with_class(
+        &mut self,
+        path: &Path,
+        alias: Option<&str>,
+        class_id: Option<&str>,
+    ) -> Result<u32> {
         if let Some(a) = alias {
             validate_alias(a)?;
             if self.plugins.iter().any(|p| p.alias.as_deref() == Some(a)) {
@@ -99,7 +115,7 @@ impl PluginManager {
         if !factory.can_load(path) {
             // still attempt
         }
-        let instance = factory.load(path)?;
+        let instance = factory.load_with_class(path, class_id)?;
         let info = instance.info().clone();
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         self.plugins.push(LoadedPlugin {
@@ -143,13 +159,20 @@ impl PluginManager {
         if self.position_of(source).is_none() {
             return Err(SpaphError::Plugin(format!("no plugin with id {}", source)));
         }
-        let dst = self.position_of(target)
+        let dst = self
+            .position_of(target)
             .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", target)))?;
         if source == target {
-            return Err(SpaphError::Plugin(format!("plugin {} cannot feed itself", source)));
+            return Err(SpaphError::Plugin(format!(
+                "plugin {} cannot feed itself",
+                source
+            )));
         }
         if self.plugins[dst].info.num_inputs == 0 {
-            return Err(SpaphError::Plugin(format!("plugin {} has no audio inputs", target)));
+            return Err(SpaphError::Plugin(format!(
+                "plugin {} has no audio inputs",
+                target
+            )));
         }
         // Walk upstream from the source: a link makes `target` a source of itself if the chain
         // already reaches it. Each plugin has one source, so the walk is a simple list.
@@ -158,7 +181,8 @@ impl PluginManager {
         while let Some(id) = cur {
             if id == target {
                 return Err(SpaphError::Plugin(format!(
-                    "connecting {} to {} would create a cycle", source, target
+                    "connecting {} to {} would create a cycle",
+                    source, target
                 )));
             }
             steps += 1;
@@ -173,17 +197,22 @@ impl PluginManager {
 
     /// Remove the audio input link of `target`.
     pub fn disconnect(&mut self, target: u32) -> Result<()> {
-        let dst = self.position_of(target)
+        let dst = self
+            .position_of(target)
             .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", target)))?;
         if self.plugins[dst].input_from.take().is_none() {
-            return Err(SpaphError::Plugin(format!("plugin {} has no input connection", target)));
+            return Err(SpaphError::Plugin(format!(
+                "plugin {} has no input connection",
+                target
+            )));
         }
         Ok(())
     }
 
     /// The source feeding `id`, if any.
     pub fn input_source(&self, id: u32) -> Option<u32> {
-        self.position_of(id).and_then(|i| self.plugins[i].input_from)
+        self.position_of(id)
+            .and_then(|i| self.plugins[i].input_from)
     }
 
     /// All links as `(target, source)` pairs.
@@ -200,7 +229,10 @@ impl PluginManager {
         if let Ok(id) = token.parse::<u32>() {
             return Some(id);
         }
-        self.plugins.iter().find(|p| p.alias.as_deref() == Some(token)).map(|p| p.id)
+        self.plugins
+            .iter()
+            .find(|p| p.alias.as_deref() == Some(token))
+            .map(|p| p.id)
     }
 
     pub fn list(&self) -> Vec<PluginSummary> {
@@ -221,22 +253,40 @@ impl PluginManager {
             .collect()
     }
 
-    pub fn get_instance(&self, id: u32) -> Option<std::sync::Arc<std::sync::Mutex<Box<dyn PluginInstance>>>> {
-        self.plugins.iter().find(|p| p.id == id).map(|p| p.instance.clone())
+    pub fn get_instance(
+        &self,
+        id: u32,
+    ) -> Option<std::sync::Arc<std::sync::Mutex<Box<dyn PluginInstance>>>> {
+        self.plugins
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.instance.clone())
     }
 
-    pub fn get_midi_queue(&self, id: u32) -> Option<std::sync::Arc<std::sync::Mutex<Vec<spaph_types::MidiEvent>>>> {
-        self.plugins.iter().find(|p| p.id == id).map(|p| p.midi_queue.clone())
+    pub fn get_midi_queue(
+        &self,
+        id: u32,
+    ) -> Option<std::sync::Arc<std::sync::Mutex<Vec<spaph_types::MidiEvent>>>> {
+        self.plugins
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.midi_queue.clone())
     }
 
     pub fn list_presets(&self, id: u32) -> Result<Vec<String>> {
-        let p = self.plugins.iter().find(|p| p.id == id)
+        let p = self
+            .plugins
+            .iter()
+            .find(|p| p.id == id)
             .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
         Ok(p.info.presets.clone())
     }
 
     pub fn select_preset(&mut self, id: u32, index: usize) -> Result<()> {
-        let p = self.plugins.iter_mut().find(|p| p.id == id)
+        let p = self
+            .plugins
+            .iter_mut()
+            .find(|p| p.id == id)
             .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
         if index >= p.info.presets.len() {
             return Err(SpaphError::Plugin("preset index out of range".into()));
@@ -245,24 +295,41 @@ impl PluginManager {
     }
 
     pub fn get_gain(&self, id: u32) -> Result<f32> {
-        let p = self.plugins.iter().find(|p| p.id == id)
+        let p = self
+            .plugins
+            .iter()
+            .find(|p| p.id == id)
             .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
         Ok(*p.gain.lock().unwrap())
     }
 
     pub fn set_gain(&self, id: u32, value: f32) -> Result<()> {
-        let p = self.plugins.iter().find(|p| p.id == id)
+        let p = self
+            .plugins
+            .iter()
+            .find(|p| p.id == id)
             .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
         *p.gain.lock().unwrap() = value;
         Ok(())
     }
 
     pub fn get_gain_handle(&self, id: u32) -> Option<std::sync::Arc<std::sync::Mutex<f32>>> {
-        self.plugins.iter().find(|p| p.id == id).map(|p| p.gain.clone())
+        self.plugins
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.gain.clone())
     }
 
-    pub fn add_midi_connection(&mut self, id: u32, port: String, channel: Option<u8>) -> std::result::Result<(), String> {
-        let p = self.plugins.iter_mut().find(|p| p.id == id)
+    pub fn add_midi_connection(
+        &mut self,
+        id: u32,
+        port: String,
+        channel: Option<u8>,
+    ) -> std::result::Result<(), String> {
+        let p = self
+            .plugins
+            .iter_mut()
+            .find(|p| p.id == id)
             .ok_or_else(|| format!("no plugin with id {}", id))?;
         // reject a conflicting connection on the same port:
         // - an "all channels" connection conflicts with any other on that port
@@ -281,7 +348,8 @@ impl PluginManager {
 
     pub fn remove_midi_connection(&mut self, id: u32, port: &str, channel: Option<u8>) {
         if let Some(p) = self.plugins.iter_mut().find(|p| p.id == id) {
-            p.midi_connections.retain(|(pp, cc)| !(pp == port && *cc == channel));
+            p.midi_connections
+                .retain(|(pp, cc)| !(pp == port && *cc == channel));
         }
     }
 
@@ -292,7 +360,9 @@ impl PluginManager {
     }
 
     pub fn midi_connections(&self, id: u32) -> Vec<(String, Option<u8>)> {
-        self.plugins.iter().find(|p| p.id == id)
+        self.plugins
+            .iter()
+            .find(|p| p.id == id)
             .map(|p| p.midi_connections.clone())
             .unwrap_or_default()
     }
@@ -322,7 +392,10 @@ impl PluginManager {
     }
 
     pub fn audio_device_name(&self, id: u32) -> Option<String> {
-        self.plugins.iter().find(|p| p.id == id).and_then(|p| p.audio_device.clone())
+        self.plugins
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.audio_device.clone())
     }
 
     pub fn count(&self) -> usize {
@@ -417,7 +490,9 @@ mod tests {
             input_from: None,
             path: PathBuf::from("/mock"),
             info: mock_info(),
-            instance: std::sync::Arc::new(std::sync::Mutex::new(Box::new(MockPlugin { info: mock_info() }))),
+            instance: std::sync::Arc::new(std::sync::Mutex::new(Box::new(MockPlugin {
+                info: mock_info(),
+            }))),
             midi_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             gain: std::sync::Arc::new(std::sync::Mutex::new(1.0)),
             midi_connections: Vec::new(),
@@ -520,13 +595,19 @@ mod tests {
         mgr.unload(id).unwrap();
         assert_eq!(mgr.resolve("synth"), None);
         // The name is free again (a later load would not be a duplicate).
-        assert!(mgr.plugins.iter().all(|p| p.alias.as_deref() != Some("synth")));
+        assert!(
+            mgr.plugins
+                .iter()
+                .all(|p| p.alias.as_deref() != Some("synth"))
+        );
     }
 
     #[test]
     fn load_as_rejects_invalid_alias_before_loading() {
         let mut mgr = PluginManager::new();
-        let err = mgr.load_as(Path::new("/no/such.vst3"), Some("1bad")).unwrap_err();
+        let err = mgr
+            .load_as(Path::new("/no/such.vst3"), Some("1bad"))
+            .unwrap_err();
         assert!(err.to_string().contains("invalid alias"), "{err}");
     }
 
@@ -535,7 +616,9 @@ mod tests {
         let mut mgr = PluginManager::new();
         let id = insert_mock(&mut mgr);
         mgr.plugins[0].alias = Some("synth".into());
-        let err = mgr.load_as(Path::new("/no/such.vst3"), Some("synth")).unwrap_err();
+        let err = mgr
+            .load_as(Path::new("/no/such.vst3"), Some("synth"))
+            .unwrap_err();
         assert!(err.to_string().contains("already in use"), "{err}");
         assert_eq!(mgr.resolve("synth"), Some(id));
     }
@@ -568,7 +651,12 @@ mod tests {
     fn connect_rejects_unknown_plugins() {
         let mut mgr = PluginManager::new();
         let a = insert_mock(&mut mgr);
-        assert!(mgr.connect(999, a).unwrap_err().to_string().contains("no plugin with id 999"));
+        assert!(
+            mgr.connect(999, a)
+                .unwrap_err()
+                .to_string()
+                .contains("no plugin with id 999")
+        );
         assert!(mgr.connect(a, 999).is_err());
         assert!(mgr.links().is_empty());
     }

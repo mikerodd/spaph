@@ -3,7 +3,9 @@
 use std::fs::File;
 use std::path::Path;
 
-use rubato::{Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction};
+use rubato::{
+    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+};
 use spaph_types::{Result, SpaphError};
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
 use symphonia::core::codecs::{Decoder, DecoderOptions};
@@ -51,7 +53,12 @@ pub fn open(path: &Path, out_rate: u32) -> Result<Source> {
         hint.with_extension(ext);
     }
     let probed = symphonia::default::get_probe()
-        .format(&hint, stream, &FormatOptions::default(), &MetadataOptions::default())
+        .format(
+            &hint,
+            stream,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
         .map_err(audio_err)?;
     let format = probed.format;
     let track = format
@@ -88,7 +95,12 @@ pub fn open(path: &Path, out_rate: u32) -> Result<Source> {
         let ratio = out_rate as f64 / in_rate as f64;
         Some(SincFixedIn::<f32>::new(ratio, 1.0, parameters, CHUNK_FRAMES, 2).map_err(audio_err)?)
     };
-    tracing::info!("backing: {} ({} Hz -> {} Hz)", path.display(), in_rate, out_rate);
+    tracing::info!(
+        "backing: {} ({} Hz -> {} Hz)",
+        path.display(),
+        in_rate,
+        out_rate
+    );
 
     let skip = resampler_skip(resampler.as_ref());
     Ok(Source {
@@ -110,7 +122,13 @@ impl Source {
     pub fn seek(&mut self, secs: f64) -> Result<()> {
         let time = Time::from(secs.max(0.0));
         self.format
-            .seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track_id) })
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time,
+                    track_id: Some(self.track_id),
+                },
+            )
             .map_err(audio_err)?;
         self.decoder.reset();
         if let Some(resampler) = self.resampler.as_mut() {
@@ -147,7 +165,11 @@ impl Source {
 
     /// Resample the queued frames (all of them when `last`, otherwise one full chunk).
     fn process(&mut self, last: bool) -> Result<Vec<f32>> {
-        let take = if last { self.pending[0].len() } else { CHUNK_FRAMES };
+        let take = if last {
+            self.pending[0].len()
+        } else {
+            CHUNK_FRAMES
+        };
         let input: [Vec<f32>; 2] = [
             self.pending[0].drain(..take).collect(),
             self.pending[1].drain(..take).collect(),
@@ -188,7 +210,9 @@ impl Source {
         loop {
             let packet = match self.format.next_packet() {
                 Ok(p) => p,
-                Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                Err(SymphoniaError::IoError(e))
+                    if e.kind() == std::io::ErrorKind::UnexpectedEof =>
+                {
                     return Ok(false);
                 }
                 Err(SymphoniaError::ResetRequired) => {
@@ -212,7 +236,6 @@ impl Source {
             }
         }
     }
-
 }
 
 /// Split a decoded packet into the per-channel queues.
@@ -247,7 +270,9 @@ mod tests {
         bytes.extend_from_slice(b"data");
         bytes.extend_from_slice(&data_len.to_le_bytes());
         for n in 0..frames {
-            let s = (f32::sin(2.0 * std::f32::consts::PI * 440.0 * n as f32 / rate as f32) * 0.5 * 32767.0) as i16;
+            let s = (f32::sin(2.0 * std::f32::consts::PI * 440.0 * n as f32 / rate as f32)
+                * 0.5
+                * 32767.0) as i16;
             bytes.extend_from_slice(&s.to_le_bytes());
             bytes.extend_from_slice(&0i16.to_le_bytes());
         }
@@ -263,7 +288,8 @@ mod tests {
     }
 
     fn temp_wav(name: &str, rate: u32, frames: u32) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("spaph-backing-{}-{}.wav", std::process::id(), name));
+        let path =
+            std::env::temp_dir().join(format!("spaph-backing-{}-{}.wav", std::process::id(), name));
         write_wav(&path, rate, frames);
         path
     }
@@ -284,13 +310,17 @@ mod tests {
         let frames = drain(&mut source).len() / 2;
         let expected = 48000usize;
         let error = (frames as i64 - expected as i64).unsigned_abs() as usize;
-        assert!(error < expected / 100, "got {frames} frames, expected about {expected}");
+        assert!(
+            error < expected / 100,
+            "got {frames} frames, expected about {expected}"
+        );
         let _ = std::fs::remove_file(path);
     }
 
     #[test]
     fn mono_files_are_rejected() {
-        let path = std::env::temp_dir().join(format!("spaph-backing-{}-mono.wav", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("spaph-backing-{}-mono.wav", std::process::id()));
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"RIFF");
         bytes.extend_from_slice(&(36u32 + 8).to_le_bytes());

@@ -42,7 +42,12 @@ pub trait PluginInstance: Send {
     /// Name of parameter `index`. Read on demand, so the plugin is not queried for every
     /// parameter at load time (some plugins crash on that). The default uses `info()`.
     fn param_name(&self, index: u32) -> String {
-        self.info().params.iter().find(|p| p.index == index).map(|p| p.name.clone()).unwrap_or_default()
+        self.info()
+            .params
+            .iter()
+            .find(|p| p.index == index)
+            .map(|p| p.name.clone())
+            .unwrap_or_default()
     }
     fn set_sample_rate(&mut self, sr: f64);
     fn set_block_size(&mut self, _n: usize) {}
@@ -80,10 +85,14 @@ pub trait PluginInstance: Send {
         Err(SpaphError::Plugin("editor not supported".into()))
     }
     fn load_preset_file(&mut self, _path: &Path) -> Result<()> {
-        Err(SpaphError::Plugin("preset file loading not supported".into()))
+        Err(SpaphError::Plugin(
+            "preset file loading not supported".into(),
+        ))
     }
     fn save_preset_file(&self, _path: &Path) -> Result<()> {
-        Err(SpaphError::Plugin("preset file saving not supported".into()))
+        Err(SpaphError::Plugin(
+            "preset file saving not supported".into(),
+        ))
     }
     fn get_param(&self, index: u32) -> f64;
     fn set_param(&mut self, index: u32, value: f64);
@@ -95,6 +104,15 @@ pub trait PluginFactory: Send + Sync {
     fn format(&self) -> PluginFormat;
     fn can_load(&self, path: &Path) -> bool;
     fn load(&self, path: &Path) -> Result<Box<dyn PluginInstance>>;
+    /// Load a particular class from a bundle. The default ignores `class_id`.
+    fn load_with_class(
+        &self,
+        path: &Path,
+        class_id: Option<&str>,
+    ) -> Result<Box<dyn PluginInstance>> {
+        let _ = class_id;
+        self.load(path)
+    }
 }
 
 pub fn format_from_path(path: &Path) -> Option<PluginFormat> {
@@ -118,25 +136,45 @@ mod tests {
 
     #[test]
     fn format_from_path_vst2() {
-        assert_eq!(format_from_path(Path::new("foo.dll")), Some(PluginFormat::Vst2));
-        assert_eq!(format_from_path(Path::new("foo.so")), Some(PluginFormat::Vst2));
-        assert_eq!(format_from_path(Path::new("foo.vst")), Some(PluginFormat::Vst2));
+        assert_eq!(
+            format_from_path(Path::new("foo.dll")),
+            Some(PluginFormat::Vst2)
+        );
+        assert_eq!(
+            format_from_path(Path::new("foo.so")),
+            Some(PluginFormat::Vst2)
+        );
+        assert_eq!(
+            format_from_path(Path::new("foo.vst")),
+            Some(PluginFormat::Vst2)
+        );
     }
 
     #[test]
     fn format_from_path_vst3() {
-        assert_eq!(format_from_path(Path::new("foo.vst3")), Some(PluginFormat::Vst3));
+        assert_eq!(
+            format_from_path(Path::new("foo.vst3")),
+            Some(PluginFormat::Vst3)
+        );
     }
 
     struct Named(PluginInfo);
     impl PluginInstance for Named {
-        fn info(&self) -> &PluginInfo { &self.0 }
+        fn info(&self) -> &PluginInfo {
+            &self.0
+        }
         fn set_sample_rate(&mut self, _sr: f64) {}
         fn process(&mut self, _i: &[&[f32]], _o: &mut [&mut [f32]], _n: usize) {}
-        fn get_param(&self, _index: u32) -> f64 { 0.0 }
+        fn get_param(&self, _index: u32) -> f64 {
+            0.0
+        }
         fn set_param(&mut self, _index: u32, _value: f64) {}
-        fn save_state(&self) -> spaph_types::Result<Vec<u8>> { Ok(vec![]) }
-        fn load_state(&mut self, _data: &[u8]) -> spaph_types::Result<()> { Ok(()) }
+        fn save_state(&self) -> spaph_types::Result<Vec<u8>> {
+            Ok(vec![])
+        }
+        fn load_state(&mut self, _data: &[u8]) -> spaph_types::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]
@@ -148,7 +186,13 @@ mod tests {
             format: PluginFormat::Vst2,
             num_inputs: 2,
             num_outputs: 2,
-            params: vec![ParamInfo { index: 0, name: "Gain".into(), default_value: 0.0, min: 0.0, max: 1.0 }],
+            params: vec![ParamInfo {
+                index: 0,
+                name: "Gain".into(),
+                default_value: 0.0,
+                min: 0.0,
+                max: 1.0,
+            }],
             presets: vec![],
         };
         let p = Named(info);

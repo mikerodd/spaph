@@ -63,7 +63,9 @@ mod tests {
 
     #[test]
     fn command_serde_roundtrip() {
-        let cmd = Command::LoadPlugin { path: "/tmp/x.vst3".into() };
+        let cmd = Command::LoadPlugin {
+            path: "/tmp/x.vst3".into(),
+        };
         let json = serde_json::to_string(&cmd).unwrap();
         let back: Command = serde_json::from_str(&json).unwrap();
         match back {

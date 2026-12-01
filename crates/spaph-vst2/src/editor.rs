@@ -51,7 +51,9 @@ pub fn open_window(title: &str, width: i32, height: i32) -> Result<Box<dyn HostW
     #[allow(unreachable_code)]
     {
         let _ = (title, width, height);
-        Err(SpaphError::Plugin("VST2 editors are not supported on this platform".into()))
+        Err(SpaphError::Plugin(
+            "VST2 editors are not supported on this platform".into(),
+        ))
     }
 }
 
@@ -75,7 +77,10 @@ mod x11 {
     }
 
     fn intern(connection: &xcb::Connection, name: &[u8]) -> Result<xcb::x::Atom> {
-        let cookie = connection.send_request(&xcb::x::InternAtom { only_if_exists: false, name });
+        let cookie = connection.send_request(&xcb::x::InternAtom {
+            only_if_exists: false,
+            name,
+        });
         connection
             .wait_for_reply(cookie)
             .map(|reply| reply.atom())
@@ -110,7 +115,9 @@ mod x11 {
                     visual: screen.root_visual(),
                     value_list: &[
                         xcb::x::Cw::BackPixel(screen.white_pixel()),
-                        xcb::x::Cw::EventMask(xcb::x::EventMask::EXPOSURE | xcb::x::EventMask::KEY_PRESS),
+                        xcb::x::Cw::EventMask(
+                            xcb::x::EventMask::EXPOSURE | xcb::x::EventMask::KEY_PRESS,
+                        ),
                     ],
                 })
                 .map_err(fail("cannot create X11 window"))?;
@@ -136,7 +143,13 @@ mod x11 {
             connection.send_request(&xcb::x::MapWindow { window });
             connection.flush().map_err(fail("X11 flush failed"))?;
 
-            Ok(Self { connection, window, wm_protocols, wm_delete_window, closed: false })
+            Ok(Self {
+                connection,
+                window,
+                wm_protocols,
+                wm_delete_window,
+                closed: false,
+            })
         }
 
         fn is_delete_request(&self, event: &xcb::Event) -> bool {
@@ -183,7 +196,9 @@ mod x11 {
 
     impl Drop for X11Window {
         fn drop(&mut self) {
-            self.connection.send_request(&xcb::x::DestroyWindow { window: self.window });
+            self.connection.send_request(&xcb::x::DestroyWindow {
+                window: self.window,
+            });
             let _ = self.connection.flush();
         }
     }
@@ -198,9 +213,9 @@ mod win32 {
     use winapi::shared::windef::HWND;
     use winapi::um::libloaderapi::GetModuleHandleW;
     use winapi::um::winuser::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, IsWindow, LoadCursorW,
-        PeekMessageW, RegisterClassExW, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-        CW_USEDEFAULT, IDC_ARROW, MSG, PM_REMOVE, SW_SHOW, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+        CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
+        DispatchMessageW, IDC_ARROW, IsWindow, LoadCursorW, MSG, PM_REMOVE, PeekMessageW,
+        RegisterClassExW, SW_SHOW, ShowWindow, TranslateMessage, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -248,7 +263,9 @@ mod win32 {
                     null_mut(),
                 );
                 if hwnd.is_null() {
-                    return Err(SpaphError::Plugin("cannot create Win32 editor window".into()));
+                    return Err(SpaphError::Plugin(
+                        "cannot create Win32 editor window".into(),
+                    ));
                 }
                 ShowWindow(hwnd, SW_SHOW);
                 Ok(Self { hwnd })
@@ -299,7 +316,13 @@ mod tests {
 
     impl FakeEditor {
         fn new(accept: bool) -> Self {
-            Self { accept, opens: 0, idles: 0, closes: 0, parent: 0 }
+            Self {
+                accept,
+                opens: 0,
+                idles: 0,
+                closes: 0,
+                parent: 0,
+            }
         }
     }
 

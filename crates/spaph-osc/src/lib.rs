@@ -2,11 +2,15 @@
 
 use rosc::{OscPacket, OscType};
 use std::net::UdpSocket;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-pub fn run_server<F>(bind: &str, on_command: F, stop: Arc<AtomicBool>) -> Result<(), Box<dyn std::error::Error>>
+pub fn run_server<F>(
+    bind: &str,
+    on_command: F,
+    stop: Arc<AtomicBool>,
+) -> Result<(), Box<dyn std::error::Error>>
 where
     F: Fn(String) + Send + Sync + 'static,
 {
@@ -20,7 +24,9 @@ where
                     handle_packet(&packet, &on_command);
                 }
             }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut => {}
             Err(e) => {
                 tracing::warn!("OSC recv error: {}", e);
             }
@@ -40,9 +46,7 @@ pub fn extract_command(packet: &OscPacket) -> Option<String> {
             }
             None
         }
-        OscPacket::Bundle(bundle) => {
-            bundle.content.iter().find_map(extract_command)
-        }
+        OscPacket::Bundle(bundle) => bundle.content.iter().find_map(extract_command),
     }
 }
 
@@ -91,7 +95,10 @@ mod tests {
     #[test]
     fn extract_command_from_bundle() {
         let pkt = OscPacket::Bundle(rosc::OscBundle {
-            timetag: rosc::OscTime { seconds: 0, fractional: 1 },
+            timetag: rosc::OscTime {
+                seconds: 0,
+                fractional: 1,
+            },
             content: vec![OscPacket::Message(OscMessage {
                 addr: "/spaph/command".to_string(),
                 args: vec![OscType::String("quit".to_string())],

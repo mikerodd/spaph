@@ -21,7 +21,11 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 fn collect<R: std::io::Read + Send + 'static>(reader: R) -> Arc<Mutex<String>> {
@@ -49,7 +53,12 @@ impl Session {
     fn start(dir: &Path) -> Session {
         let port = free_port();
         let mut child = Command::new(env!("CARGO_BIN_EXE_spaph"))
-            .args(["--config", dir.join("c.json").to_str().unwrap(), "--osc-port", &port.to_string()])
+            .args([
+                "--config",
+                dir.join("c.json").to_str().unwrap(),
+                "--osc-port",
+                &port.to_string(),
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -58,11 +67,21 @@ impl Session {
         let stdin = child.stdin.take();
         let stdout = collect(child.stdout.take().unwrap());
         let stderr = collect(child.stderr.take().unwrap());
-        Session { child, stdin, stdout, stderr, port }
+        Session {
+            child,
+            stdin,
+            stdout,
+            stderr,
+            port,
+        }
     }
 
     fn output(&self) -> String {
-        format!("{}{}", self.stdout.lock().unwrap(), self.stderr.lock().unwrap())
+        format!(
+            "{}{}",
+            self.stdout.lock().unwrap(),
+            self.stderr.lock().unwrap()
+        )
     }
 
     /// Send `cmd` over OSC and resend until `needle` shows up in the program output.
@@ -79,7 +98,11 @@ impl Session {
             if self.output().contains(needle) {
                 return;
             }
-            assert!(start.elapsed() < TIMEOUT, "timed out waiting for {needle:?} after OSC {cmd:?}\n{}", self.output());
+            assert!(
+                start.elapsed() < TIMEOUT,
+                "timed out waiting for {needle:?} after OSC {cmd:?}\n{}",
+                self.output()
+            );
             sock.send_to(&packet, ("127.0.0.1", self.port)).unwrap();
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -92,7 +115,10 @@ impl Session {
             args: vec![OscType::String(cmd.to_string())],
         }))
         .unwrap();
-        UdpSocket::bind("127.0.0.1:0").unwrap().send_to(&packet, ("127.0.0.1", self.port)).unwrap();
+        UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .send_to(&packet, ("127.0.0.1", self.port))
+            .unwrap();
     }
 
     /// End the program through the console (`quit`) and return (exit code, stdout, stderr).
@@ -135,7 +161,11 @@ fn osc_plugin_show_runs_on_console_thread() {
     let dir = scratch("show");
     let s = Session::start(&dir);
     s.osc_expect("plugin show 99", "plugin 99 not found");
-    assert!(!s.output().contains("must be used from the console"), "{}", s.output());
+    assert!(
+        !s.output().contains("must be used from the console"),
+        "{}",
+        s.output()
+    );
     let _ = s.finish();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -147,7 +177,11 @@ fn osc_quit_is_ignored_and_does_not_end_program() {
     s.osc_expect("master 0.1", "master volume set to 0.1");
     s.osc_send("quit");
     s.osc_expect("master 0.4", "master volume set to 0.4");
-    assert!(s.output().contains("'quit' is ignored over OSC"), "{}", s.output());
+    assert!(
+        s.output().contains("'quit' is ignored over OSC"),
+        "{}",
+        s.output()
+    );
     let (code, _, _) = s.finish();
     assert_eq!(code, Some(0));
     let _ = std::fs::remove_dir_all(&dir);

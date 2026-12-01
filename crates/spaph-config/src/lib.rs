@@ -51,6 +51,9 @@ pub struct Config {
     pub script: Option<PathBuf>,
     /// Folder holding backing tracks for `backing load` (relative to the config file).
     pub backing_dir: Option<PathBuf>,
+    /// Directories scanned for plugins (VST2/VST3/LV2).
+    #[serde(default)]
+    pub plugin_dirs: Vec<PathBuf>,
 }
 
 /// Values given on the command line; `Some` overrides the config file.
@@ -92,7 +95,11 @@ pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
         path: path.to_path_buf(),
         source,
     })?;
-    let text = if text.trim().is_empty() { "{}" } else { text.as_str() };
+    let text = if text.trim().is_empty() {
+        "{}"
+    } else {
+        text.as_str()
+    };
     parse_config(text, path)
 }
 
@@ -112,7 +119,9 @@ pub fn find_default_config_any() -> Option<PathBuf> {
             }
         }
     }
-    std::env::current_dir().ok().and_then(|d| find_default_config(&d))
+    std::env::current_dir()
+        .ok()
+        .and_then(|d| find_default_config(&d))
 }
 
 /// Apply command-line overrides on top of the configuration.
@@ -211,7 +220,9 @@ fn is_param_name(s: &str) -> bool {
 pub fn parse_param_headers(text: &str) -> Result<Vec<ParamDecl>, String> {
     let mut decls: Vec<ParamDecl> = Vec::new();
     for (i, raw) in text.lines().enumerate() {
-        let Some(rest) = raw.trim().strip_prefix('#') else { continue };
+        let Some(rest) = raw.trim().strip_prefix('#') else {
+            continue;
+        };
         let spec = match rest.trim_start().strip_prefix("param") {
             Some(s) if s.is_empty() || s.starts_with(char::is_whitespace) => s.trim(),
             _ => continue,
@@ -230,7 +241,10 @@ pub fn parse_param_headers(text: &str) -> Result<Vec<ParamDecl>, String> {
         if decls.iter().any(|d| d.name == name) {
             return Err(err(format!("parameter '{}' declared twice", name)));
         }
-        decls.push(ParamDecl { name: name.to_string(), default });
+        decls.push(ParamDecl {
+            name: name.to_string(),
+            default,
+        });
     }
     Ok(decls)
 }
@@ -275,7 +289,10 @@ pub fn bind_params(decls: &[ParamDecl], given: &ParamValues) -> Result<ParamValu
 /// Quote a value so it stays one argument after `split_args`. Values without spaces or
 /// quotes are left bare; an empty value becomes nothing at all.
 fn quote_value(value: &str) -> Result<String, String> {
-    if !value.chars().any(|c| c.is_whitespace() || c == '\'' || c == '"') {
+    if !value
+        .chars()
+        .any(|c| c.is_whitespace() || c == '\'' || c == '"')
+    {
         Ok(value.to_string())
     } else if !value.contains('\'') {
         Ok(format!("'{}'", value))
@@ -399,7 +416,10 @@ mod tests {
     #[test]
     fn missing_file_error_names_the_path() {
         let err = load_config(Path::new("/definitely/not/here/spaph.json")).unwrap_err();
-        assert!(err.to_string().contains("/definitely/not/here/spaph.json"), "{err}");
+        assert!(
+            err.to_string().contains("/definitely/not/here/spaph.json"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -411,7 +431,10 @@ mod tests {
     #[test]
     fn audio_backend_cli_overrides_file() {
         let mut cfg = parse_config(r#"{ "audio": { "backend": "wasapi" } }"#, &origin()).unwrap();
-        let o = Overrides { backend: Some("asio".into()), ..Default::default() };
+        let o = Overrides {
+            backend: Some("asio".into()),
+            ..Default::default()
+        };
         apply_overrides(&mut cfg, &o).unwrap();
         assert_eq!(cfg.audio.backend.as_deref(), Some("asio"));
     }
@@ -453,7 +476,10 @@ mod tests {
     #[test]
     fn invalid_override_log_level_is_rejected() {
         let mut cfg = Config::default();
-        let o = Overrides { log_level: Some("loud".into()), ..Default::default() };
+        let o = Overrides {
+            log_level: Some("loud".into()),
+            ..Default::default()
+        };
         assert!(apply_overrides(&mut cfg, &o).is_err());
     }
 
@@ -464,8 +490,14 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                ScriptLine { line: 3, command: "load '/a b.so'".into() },
-                ScriptLine { line: 6, command: "list plugins".into() },
+                ScriptLine {
+                    line: 3,
+                    command: "load '/a b.so'".into()
+                },
+                ScriptLine {
+                    line: 6,
+                    command: "list plugins".into()
+                },
             ]
         );
     }
@@ -478,7 +510,10 @@ mod tests {
 
     #[test]
     fn script_path_relative_to_config_dir() {
-        let cfg = Config { script: Some(PathBuf::from("startup.spaph")), ..Default::default() };
+        let cfg = Config {
+            script: Some(PathBuf::from("startup.spaph")),
+            ..Default::default()
+        };
         let dir = PathBuf::from("/home/u/rig");
         assert_eq!(
             resolve_script(&cfg, Some(&dir)),
@@ -488,7 +523,10 @@ mod tests {
 
     #[test]
     fn script_absolute_path_unchanged() {
-        let cfg = Config { script: Some(PathBuf::from("/etc/spaph/s.spaph")), ..Default::default() };
+        let cfg = Config {
+            script: Some(PathBuf::from("/etc/spaph/s.spaph")),
+            ..Default::default()
+        };
         assert_eq!(
             resolve_script(&cfg, Some(Path::new("/home/u/rig"))),
             Some(PathBuf::from("/etc/spaph/s.spaph"))
@@ -506,12 +544,18 @@ mod tests {
         let _ = std::fs::remove_file(dir.join(DEFAULT_CONFIG_NAME));
         assert_eq!(find_default_config(&dir), None);
         std::fs::write(dir.join(DEFAULT_CONFIG_NAME), "{}").unwrap();
-        assert_eq!(find_default_config(&dir), Some(dir.join(DEFAULT_CONFIG_NAME)));
+        assert_eq!(
+            find_default_config(&dir),
+            Some(dir.join(DEFAULT_CONFIG_NAME))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn params(pairs: &[(&str, &str)]) -> ParamValues {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
@@ -521,30 +565,58 @@ mod tests {
         assert_eq!(
             decls,
             vec![
-                ParamDecl { name: "alias".into(), default: None },
-                ParamDecl { name: "device".into(), default: Some(String::new()) },
-                ParamDecl { name: "midi".into(), default: Some("3".into()) },
+                ParamDecl {
+                    name: "alias".into(),
+                    default: None
+                },
+                ParamDecl {
+                    name: "device".into(),
+                    default: Some(String::new())
+                },
+                ParamDecl {
+                    name: "midi".into(),
+                    default: Some("3".into())
+                },
             ]
         );
     }
 
     #[test]
     fn param_header_ignores_spaces_around_equals() {
-        let decls = parse_param_headers("# param plugin_name= amsynth\n# param midi =  2\n").unwrap();
+        let decls =
+            parse_param_headers("# param plugin_name= amsynth\n# param midi =  2\n").unwrap();
         assert_eq!(
             decls,
             vec![
-                ParamDecl { name: "plugin_name".into(), default: Some("amsynth".into()) },
-                ParamDecl { name: "midi".into(), default: Some("2".into()) },
+                ParamDecl {
+                    name: "plugin_name".into(),
+                    default: Some("amsynth".into())
+                },
+                ParamDecl {
+                    name: "midi".into(),
+                    default: Some("2".into())
+                },
             ]
         );
     }
 
     #[test]
     fn param_header_needs_a_name() {
-        assert!(parse_param_headers("# param\n").unwrap_err().contains("needs a name"));
-        assert!(parse_param_headers("# param 1x\n").unwrap_err().contains("invalid parameter name"));
-        assert!(parse_param_headers("# param a b\n").unwrap_err().contains("invalid parameter name"));
+        assert!(
+            parse_param_headers("# param\n")
+                .unwrap_err()
+                .contains("needs a name")
+        );
+        assert!(
+            parse_param_headers("# param 1x\n")
+                .unwrap_err()
+                .contains("invalid parameter name")
+        );
+        assert!(
+            parse_param_headers("# param a b\n")
+                .unwrap_err()
+                .contains("invalid parameter name")
+        );
     }
 
     #[test]
@@ -555,15 +627,26 @@ mod tests {
 
     #[test]
     fn plain_comments_are_not_param_headers() {
-        assert_eq!(parse_param_headers("# parameters are cool\n# note\n").unwrap(), vec![]);
+        assert_eq!(
+            parse_param_headers("# parameters are cool\n# note\n").unwrap(),
+            vec![]
+        );
     }
 
     #[test]
     fn param_args_split_on_first_equals() {
-        let tokens = vec!["alias=strum2".to_string(), "device=Scarlett Solo".to_string(), "x=a=b".to_string()];
+        let tokens = vec![
+            "alias=strum2".to_string(),
+            "device=Scarlett Solo".to_string(),
+            "x=a=b".to_string(),
+        ];
         assert_eq!(
             parse_param_args(&tokens).unwrap(),
-            params(&[("alias", "strum2"), ("device", "Scarlett Solo"), ("x", "a=b")])
+            params(&[
+                ("alias", "strum2"),
+                ("device", "Scarlett Solo"),
+                ("x", "a=b")
+            ])
         );
     }
 
@@ -578,7 +661,11 @@ mod tests {
     #[test]
     fn param_args_given_twice_is_rejected() {
         let tokens = vec!["a=1".to_string(), "a=2".to_string()];
-        assert!(parse_param_args(&tokens).unwrap_err().contains("given twice"));
+        assert!(
+            parse_param_args(&tokens)
+                .unwrap_err()
+                .contains("given twice")
+        );
     }
 
     #[test]
@@ -620,8 +707,12 @@ mod tests {
     #[test]
     fn substitute_empty_value_disappears() {
         let values = params(&[("midi", "")]);
-        assert_eq!(substitute_params("midi connect 0 strum $midi", &values).unwrap(), "midi connect 0 strum ");
-        let tokens = split_args_for_test(&substitute_params("midi connect 0 strum $midi", &values).unwrap());
+        assert_eq!(
+            substitute_params("midi connect 0 strum $midi", &values).unwrap(),
+            "midi connect 0 strum "
+        );
+        let tokens =
+            split_args_for_test(&substitute_params("midi connect 0 strum $midi", &values).unwrap());
         assert_eq!(tokens, vec!["midi", "connect", "0", "strum"]);
     }
 
@@ -653,20 +744,35 @@ mod tests {
 
     #[test]
     fn substitute_leaves_lone_dollar_alone() {
-        assert_eq!(substitute_params("cost $ 5 $1", &ParamValues::new()).unwrap(), "cost $ 5 $1");
+        assert_eq!(
+            substitute_params("cost $ 5 $1", &ParamValues::new()).unwrap(),
+            "cost $ 5 $1"
+        );
     }
 
     #[test]
     fn bind_script_without_headers_is_unchanged() {
         let lines = bind_script("master $x\n", &ParamValues::new()).unwrap();
-        assert_eq!(lines, vec![ScriptLine { line: 1, command: "master $x".into() }]);
+        assert_eq!(
+            lines,
+            vec![ScriptLine {
+                line: 1,
+                command: "master $x".into()
+            }]
+        );
     }
 
     #[test]
     fn bind_script_substitutes_each_line() {
         let text = "# param level\n\nmaster $level\n";
         let lines = bind_script(text, &params(&[("level", "0.5")])).unwrap();
-        assert_eq!(lines, vec![ScriptLine { line: 3, command: "master 0.5".into() }]);
+        assert_eq!(
+            lines,
+            vec![ScriptLine {
+                line: 3,
+                command: "master 0.5".into()
+            }]
+        );
     }
 
     #[test]
@@ -688,6 +794,16 @@ mod tests {
         let path = dir.join("c.json");
         std::fs::write(&path, r#"{ "osc": { "port": 9200 } }"#).unwrap();
         assert_eq!(load_config(&path).unwrap().osc.port, Some(9200));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plugin_dirs_roundtrip() {
+        let dir = tmp_dir("plugin_dirs");
+        let path = dir.join("c.json");
+        std::fs::write(&path, r#"{ "plugin_dirs": ["/usr/lib/vst3", "/opt/plugins"] }"#).unwrap();
+        let cfg = load_config(&path).unwrap();
+        assert_eq!(cfg.plugin_dirs, vec![PathBuf::from("/usr/lib/vst3"), PathBuf::from("/opt/plugins")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

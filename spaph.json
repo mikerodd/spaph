@@ -1,0 +1,10 @@
+{
+    "audio": { "sample_rate": 48000, "buffer_size": 128,  "backend": "pipewire" },
+    "osc": { "port": 9000 },
+    "log_level": "info",
+    "plugin_dirs": [
+	"/usr/lib/vst3",
+	"/opt/my-plugins",
+	"~/.vst3"
+    ]    
+}
