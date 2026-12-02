@@ -59,7 +59,7 @@ Packaged builds also include a launcher in the package root:
 
 The launchers `cd` to their own directory, so the portable `config/`, `state/`
 and `web/` layout works from any working directory. They start with
-`--log-level debug --web --web-port 8090`. Override those defaults with
+`--log-level info --web --web-port 8090`. Override those defaults with
 `SPAPH_LOG_LEVEL` and `SPAPH_WEB_PORT` (and `SPAPH_AUDIO_BACKEND` on Linux
 PipeWire). Extra arguments are forwarded to spaph; use the environment
 variables for settings the launcher already supplies.

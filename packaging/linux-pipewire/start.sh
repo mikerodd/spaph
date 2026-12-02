@@ -6,7 +6,7 @@ set -eu
 cd "$(dirname "$0")"
 
 exec ./spaph \
-  --log-level "${SPAPH_LOG_LEVEL:-debug}" \
+  --log-level "${SPAPH_LOG_LEVEL:-info}" \
   --web \
   --web-port "${SPAPH_WEB_PORT:-8090}" \
   --audio-backend "${SPAPH_AUDIO_BACKEND:-pipewire}" \
