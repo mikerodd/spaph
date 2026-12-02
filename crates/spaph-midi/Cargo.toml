@@ -15,4 +15,3 @@ spaph-types = { workspace = true }
 midir = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-anyhow = { workspace = true }

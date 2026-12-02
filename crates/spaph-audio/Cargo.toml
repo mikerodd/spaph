@@ -17,4 +17,3 @@ spaph-backing = { workspace = true }
 cpal = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-anyhow = { workspace = true }

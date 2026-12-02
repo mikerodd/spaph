@@ -851,7 +851,7 @@ mod tests {
 
     #[test]
     fn gain_unknown_errors() {
-        let mut mgr = PluginManager::new();
+        let mgr = PluginManager::new();
         assert!(mgr.get_gain(999).is_err());
         assert!(mgr.set_gain(999, 1.0).is_err());
     }
