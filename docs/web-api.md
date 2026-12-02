@@ -33,6 +33,10 @@ The web API does **not** expose filesystem paths. Plugins are identified by an o
 - Old indexes without `web_id` are handled by computing it on read.
 - The CLI keeps using paths/names; index/favorites files remain CLI-compatible.
 
+Plugin load and unload requests are run on the console thread, the same thread as CLI commands
+and editor windows. That keeps a plugin loaded from the web behaving like one loaded with
+`plugin load`, including a later `plugin show`.
+
 ## Endpoints
 
 ### Devices / defaults

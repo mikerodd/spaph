@@ -1873,6 +1873,55 @@ struct ConsoleMsg {
     from_osc: bool,
 }
 
+/// A closure queued for the console thread, used by the web server.
+#[cfg(feature = "web")]
+type ConsoleJob = Box<dyn FnOnce() + Send + 'static>;
+
+#[cfg(feature = "web")]
+struct ConsoleJobs {
+    tx: std::sync::mpsc::Sender<ConsoleJob>,
+    rx: Mutex<Option<std::sync::mpsc::Receiver<ConsoleJob>>>,
+}
+
+#[cfg(feature = "web")]
+fn console_jobs() -> &'static ConsoleJobs {
+    static JOBS: std::sync::OnceLock<ConsoleJobs> = std::sync::OnceLock::new();
+    JOBS.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        ConsoleJobs {
+            tx,
+            rx: Mutex::new(Some(rx)),
+        }
+    })
+}
+
+/// Run `f` on the console thread and wait for its result.
+///
+/// Plugin loading and editor windows are owned by the console thread. Web handlers run on
+/// Tokio worker threads, so they must hand these operations back to the console instead of
+/// loading an instance themselves: a plugin loaded on another thread can get the wrong GUI
+/// thread affinity, leaving its editor blank or freezing it.
+#[cfg(feature = "web")]
+pub(crate) fn run_on_console_thread<T, F>(f: F) -> std::result::Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    if on_console_thread() {
+        return Ok(f());
+    }
+    let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
+    console_jobs()
+        .tx
+        .send(Box::new(move || {
+            let _ = result_tx.send(f());
+        }))
+        .map_err(|_| "console thread is not running".to_string())?;
+    result_rx
+        .recv()
+        .map_err(|_| "console thread stopped before running the command".to_string())
+}
+
 /// True if `line` would end the program (`quit` / `exit` as its first word).
 fn is_quit_command(line: &str) -> bool {
     matches!(split_args(line).first().map(String::as_str), Some("quit") | Some("exit"))
@@ -1898,6 +1947,14 @@ fn run_shell(osc_port: u16) {
     // Console lines and OSC commands both end up on the console thread through this channel:
     // that thread owns the editor windows, so `plugin show/hide/unload` work from OSC too.
     let (msg_tx, msg_rx) = std::sync::mpsc::channel::<ConsoleMsg>();
+    // Web requests that need the console thread (plugin load/unload) wait here.
+    #[cfg(feature = "web")]
+    let job_rx = console_jobs()
+        .rx
+        .lock()
+        .unwrap()
+        .take()
+        .expect("console job receiver already taken");
     let osc_tx = msg_tx.clone();
     let handle = std::thread::spawn(move || {
         let on_command = move |cmd: String| {
@@ -1964,6 +2021,12 @@ fn run_shell(osc_port: u16) {
     // Wait for commands, but wake up regularly to service open editor windows. The prompt
     // itself runs on its own thread, so this loop never blocks the console.
     loop {
+        // Run web requests before waiting for the next console line, so a prompt sitting
+        // idle does not delay them.
+        #[cfg(feature = "web")]
+        while let Ok(job) = job_rx.try_recv() {
+            job();
+        }
         match msg_rx.recv_timeout(EDITOR_FRAME) {
             Ok(msg) if msg.from_osc => run_osc_line(&msg.text),
             Ok(msg) => {
@@ -1974,6 +2037,10 @@ fn run_shell(osc_port: u16) {
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        #[cfg(feature = "web")]
+        while let Ok(job) = job_rx.try_recv() {
+            job();
         }
         pump_editors();
     }
@@ -2145,10 +2212,6 @@ fn main() {
         std::process::exit(1);
     }
 
-    #[cfg(feature = "web")]
-    if cli.web {
-        web::spawn(cli.web_port);
-    }
     init_logging(cfg.log_level.as_deref().unwrap_or("none"));
     tracing::debug!("config loaded: {:?}", config_path);
     if let Err(e) = spaph_audio::set_backend(cfg.audio.backend.as_deref()) {
@@ -2179,6 +2242,12 @@ fn main() {
     // Eagerly create the audio stream so the node is always visible.
     if let Err(e) = spaph_audio::start_stream_with(cfg.audio.sample_rate, cfg.audio.buffer_size, cfg.audio.device_index) {
         eprintln!("audio stream error: {}", e);
+    }
+    #[cfg(feature = "web")]
+    if cli.web {
+        // Accept web requests only once the audio backend and stream are ready. Plugin
+        // load/unload is dispatched to the console thread started by `run_shell`.
+        web::spawn(cli.web_port);
     }
     run_shell(cfg.osc.port.unwrap_or(9000));
     shutdown(0);

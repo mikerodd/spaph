@@ -36,6 +36,19 @@ fn internal<E: ToString>(e: E) -> (StatusCode, Json<Value>) { err(StatusCode::IN
 fn bad_request<E: ToString>(e: E) -> (StatusCode, Json<Value>) { err(StatusCode::BAD_REQUEST, "BAD_REQUEST", e) }
 fn not_found<E: ToString>(e: E) -> (StatusCode, Json<Value>) { err(StatusCode::NOT_FOUND, "NOT_FOUND", e) }
 
+/// Run a fallible operation on the console thread from a Tokio worker.
+async fn on_console<T, F>(f: F) -> std::result::Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> std::result::Result<T, String> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(move || crate::run_on_console_thread(f)).await {
+        Ok(Ok(Ok(value))) => Ok(value),
+        Ok(Ok(Err(e))) | Ok(Err(e)) => Err(e),
+        Err(e) => Err(format!("console task failed: {}", e)),
+    }
+}
+
 fn loaded_plugin_json(p: &spaph_core::PluginSummary, mgr: &spaph_core::PluginManager, audio_armed_ids: &[u32]) -> Value {
     let midi = mgr.midi_connections(p.id).into_iter().map(|(port, ch)| json!({"port": port, "channel": ch})).collect::<Vec<_>>();
     let audio_armed = audio_armed_ids.contains(&p.id);
@@ -119,17 +132,34 @@ async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
     };
     let path = entry.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let class_id = entry.get("class_id").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let res = crate::load_plugin(&std::path::PathBuf::from(&path), class_id.as_deref(), req.alias.as_deref());
-    match res {
-        Ok(()) => {
-            let mgr = crate::manager().lock().unwrap();
-            let audio_armed = spaph_audio::active_ids();
-            let p = mgr.list().into_iter().last();
-            let Some(p) = p else { return ok(json!({"plugin": null})); };
-            let mut obj = loaded_plugin_json(&p, &mgr, &audio_armed);
-            // ensure exact plugin_id from request
-            if let Value::Object(ref mut m) = obj { m.insert("plugin_id".into(), Value::String(req.plugin_id.clone())); }
-            drop(mgr);
+    let requested_id = req.plugin_id.clone();
+    let alias = req.alias.clone();
+    // Load on the console thread, exactly like `plugin load`, so the instance and its later
+    // editor window share the thread they expect.
+    let result = on_console(move || {
+        crate::load_plugin(
+            &std::path::PathBuf::from(&path),
+            class_id.as_deref(),
+            alias.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        let mgr = crate::manager().lock().unwrap();
+        let audio_armed = spaph_audio::active_ids();
+        let p = mgr
+            .list()
+            .into_iter()
+            .last()
+            .ok_or_else(|| "loaded plugin was not registered".to_string())?;
+        let mut obj = loaded_plugin_json(&p, &mgr, &audio_armed);
+        // ensure exact plugin_id from request
+        if let Value::Object(ref mut m) = obj {
+            m.insert("plugin_id".into(), Value::String(requested_id));
+        }
+        Ok(obj)
+    })
+    .await;
+    match result {
+        Ok(obj) => {
             emit_event("plugin.loaded", obj.clone());
             ok(json!({"plugin": obj}))
         }
@@ -139,8 +169,9 @@ async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
 
 async fn unload_plugin(Path(id): Path<u32>) -> impl IntoResponse {
     // Use the same teardown path as `plugin unload`: stop its MIDI connection,
-    // detach it from the audio graph, drop its links, and then remove it.
-    match crate::unload_plugin(id) {
+    // detach it from the audio graph, drop its links, and then remove it. This also
+    // closes its editor on the console thread that owns the window.
+    match on_console(move || crate::unload_plugin(id)).await {
         Ok(()) => { emit_event("plugin.unloaded", json!({"id": id})); ok(json!({"id": id, "unloaded": true})) }
         Err(e) => not_found(e),
     }

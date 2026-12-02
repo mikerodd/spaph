@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 fn test_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -60,8 +61,14 @@ async fn spawn_web(dir: &PathBuf, port: u16) -> ChildGuard {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     let child = cmd.spawn().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(900));
-    ChildGuard(child)
+    // The server starts after audio initialization, which can take longer on some hosts.
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return ChildGuard(child);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("web server did not start on port {}", port);
 }
 
 #[tokio::test]
