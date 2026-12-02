@@ -23,16 +23,33 @@ if command -v cargo +1.97.1 >/dev/null 2>&1; then CARGO="cargo +1.97.1"; fi
 if [ "$CLEAN" = true ]; then
   echo "==> Cleaning previous build..."
   $CARGO clean
+  rm -rf dist/spaph-linux-x86_64-pipewire dist/spaph-linux-x86_64-pipewire-debug
 fi
 
 PROFILE=debug
 RELEASE_FLAG=""
+PACKAGE=spaph-linux-x86_64-pipewire-debug
 if [ "$RELEASE" = true ]; then
   PROFILE=release
   RELEASE_FLAG="--release"
+  PACKAGE=spaph-linux-x86_64-pipewire
 fi
 
 echo "==> Building spaph (native PipeWire)..."
-$CARGO build $RELEASE_FLAG --features spaph-audio/pipewire
+$CARGO build $RELEASE_FLAG --features web,spaph-audio/pipewire
 
-echo "==> Done: target/$PROFILE/spaph"
+OUT="dist/$PACKAGE"
+rm -rf "$OUT"
+mkdir -p "$OUT/config"
+cp "target/$PROFILE/spaph" "$OUT/"
+cp -R crates/spaph-cli/web "$OUT/web"
+cp config/spaph.linux.json "$OUT/config/spaph.json"
+cp packaging/linux-pipewire/start.sh "$OUT/start.sh"
+chmod +x "$OUT/start.sh"
+
+if [ "$RELEASE" = true ]; then
+  tar -C dist -czf "dist/$PACKAGE.tar.gz" "$PACKAGE"
+  echo "==> Done: dist/$PACKAGE.tar.gz"
+else
+  echo "==> Done: $OUT"
+fi

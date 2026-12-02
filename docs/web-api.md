@@ -1,0 +1,121 @@
+# Web API (MVP)
+
+Feature-gated: build/run with `--features web`.
+
+```bash
+cargo run -p spaph-cli --features web -- --web --web-port 8080
+```
+
+The web server runs in-process alongside the normal spaph CLI/REPL.
+
+## Contract
+
+All JSON HTTP responses use a consistent envelope:
+
+```json
+{ "ok": true, "data": ... }
+```
+
+```json
+{ "ok": false, "error": { "code": "BAD_REQUEST", "message": "..." } }
+```
+
+- Success: HTTP `2xx`
+- Error: HTTP `4xx/5xx` with `ok:false`, `error.code`, `error.message`
+- WebSocket `/api/events` messages: `{ "type": "...", "data": ... }`
+
+## Plugin identity
+
+The web API does **not** expose filesystem paths. Plugins are identified by an opaque, deterministic, web-only `plugin_id`.
+
+- `plugin_id` is generated during `plugin scan` and stored as `web_id` in `state/plugin-index.json`.
+- It is stable for the same plugin identity (`path + class_id` for VST3 multi-class bundles).
+- Old indexes without `web_id` are handled by computing it on read.
+- The CLI keeps using paths/names; index/favorites files remain CLI-compatible.
+
+## Endpoints
+
+### Devices / defaults
+
+| Method | Path | Request | `data` |
+|---|---|---|---|
+| GET | `/api/midi/inputs` | - | `["MIDI port", ...]` |
+| GET | `/api/audio/outputs` | - | `["Audio device", ...]` |
+| GET | `/api/defaults` | - | `{ "midi_input": string|null, "audio_output": string|null }` |
+| PUT | `/api/defaults` | `{ "midi_input": string|null, "audio_output": string|null }` | same defaults object |
+
+Defaults constraints:
+- Only `midi_input` and `audio_output` are accepted (unknown fields rejected).
+- `midi_input` is a MIDI port name. MIDI channel is assumed **all** for now.
+- Defaults apply on next plugin load; existing loaded plugins are not retroactively reconnected.
+
+### Plugins
+
+| Method | Path | Request | `data` |
+|---|---|---|---|
+| GET | `/api/plugins/available?q=&favorite=` | query params | available plugin array |
+| GET | `/api/plugins/loaded` | - | loaded plugin array |
+| POST | `/api/plugins/load` | `{ "plugin_id": "...", "alias"?: "..." }` | `{ "plugin": <loaded plugin> }` |
+| DELETE | `/api/plugins/{id}` | runtime instance id | `{ "id": number, "unloaded": true }` |
+
+Available plugin item:
+
+```json
+{
+  "plugin_id": "a1b2c3d4e5f60708",
+  "name": "ZamComp",
+  "format": "VST3",
+  "bundle_name": "ZamComp",
+  "class_id": null,
+  "favorite": false
+}
+```
+
+Loaded plugin item:
+
+```json
+{
+  "id": 1,
+  "plugin_id": "a1b2c3d4e5f60708",
+  "name": "ZamComp",
+  "alias": null,
+  "format": "VST3",
+  "audio_armed": true,
+  "audio_output": "Audio device name",
+  "midi_connections": [{ "port": "MIDI port", "channel": null }]
+}
+```
+
+Load behavior:
+- Resolves `plugin_id` server-side via plugin index; client never sends filesystem path.
+- Uses existing load path and auto-connects configured defaults.
+- If defaults are missing, load may succeed but `audio_armed`/connections reflect disconnected state.
+
+### Favorites
+
+| Method | Path | Request | `data` |
+|---|---|---|---|
+| GET | `/api/favorites` | - | `[{ "plugin_id": "...", "name": "..." }, ...]` |
+| POST | `/api/favorites` | `{ "plugin_id": "..." }` | `{ "favorite": { "plugin_id": "..." } }` |
+| DELETE | `/api/favorites/{plugin_id}` | path param | `{ "plugin_id": "...", "removed": true }` |
+
+Favorites are keyed by `plugin_id` (fallback to path+class_id for old entries). Stored in `state/plugin-favorites.json`.
+
+### Events
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/events` | WebSocket upgrade, broadcasts event messages |
+
+Current events: `plugin.loaded`, `plugin.unloaded`, `defaults.changed`.
+
+## CORS
+
+Local-dev permissive CORS is enabled (`Access-Control-Allow-Origin: *`, methods `GET,POST,PUT,DELETE,OPTIONS`).
+
+## Out of scope / caveats
+
+- No scan endpoint; scanning is performed by CLI (`plugin scan`).
+- No real-time device/favorites/scan change events beyond current events.
+- `/api/command` is not part of this client MVP contract.
+- Command output capture is not implemented for generic command execution.

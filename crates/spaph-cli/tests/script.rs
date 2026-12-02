@@ -806,7 +806,7 @@ fn plugin_load_as_without_name_prints_usage() {
     let (code, _, err) = run_script_text("alias3", "plugin load /no/such.so as\n");
     assert_eq!(code, Some(1));
     assert!(
-        err.contains("usage: plugin load <path> [as <name>]"),
+        err.contains("usage: plugin load <path>[,<class>] [as <name>]"),
         "{err}"
     );
 }

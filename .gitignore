@@ -7,3 +7,6 @@
 .cargo/config.toml
 spaph-arm64
 *-arm64
+/config/spaph.json
+/state/
+/dist/

@@ -1,0 +1,137 @@
+#![cfg(feature = "web")]
+
+use serde_json::{json, Value};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+fn test_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn setup_temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("spaph_web_{}_{}", name, std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write_config(dir: &PathBuf) {
+    let cfg = json!({
+        "plugin_dirs": [],
+        "defaults": {"midi_input": null, "audio_output": null}
+    });
+    let config_dir = dir.join("config");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(config_dir.join("settings.json"), serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+}
+
+fn write_index(dir: &PathBuf) {
+    let idx = json!({
+        "version": 1,
+        "entries": [
+            {"web_id": "1111111111111111", "name": "ZamComp", "format": "VST3", "path": "/usr/lib/vst3/ZamComp.vst3", "bundle_name": "ZamComp"},
+            {"web_id": "2222222222222222", "name": "Dexed", "format": "VST3", "path": "/usr/lib/vst3/Dexed.vst3", "class_id": "abc", "bundle_name": "Dexed"}
+        ]
+    });
+    let state_dir = dir.join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    fs::write(state_dir.join("plugin-index.json"), serde_json::to_string_pretty(&idx).unwrap()).unwrap();
+}
+
+struct ChildGuard(std::process::Child);
+impl Drop for ChildGuard {
+    fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+}
+
+fn web_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web")
+}
+
+async fn spawn_web(dir: &PathBuf, port: u16) -> ChildGuard {
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_spaph"));
+    cmd.current_dir(dir)
+        .arg("--config").arg(dir.join("config").join("settings.json"))
+        .arg("--web").arg("--web-port").arg(port.to_string())
+        .arg("--osc-port").arg((port + 1000).to_string())
+        .env("SPAPH_WEB_DIR", web_dir())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let child = cmd.spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    ChildGuard(child)
+}
+
+#[tokio::test]
+async fn defaults_and_available_contract() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("defaults");
+    write_config(&dir);
+    write_index(&dir);
+    let _child = spawn_web(&dir, 18190).await;
+    let client = reqwest::Client::new();
+
+    let v: Value = client.get("http://127.0.0.1:18190/api/defaults").send().await.unwrap().json().await.unwrap();
+    assert_eq!(v["ok"], true);
+    assert!(v["data"]["midi_input"].is_null());
+    assert!(v["data"]["audio_output"].is_null());
+
+    let v: Value = client.put("http://127.0.0.1:18190/api/defaults").json(&json!({"midi_input":"M1","audio_output":"A1"})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["midi_input"], "M1");
+    assert_eq!(v["data"]["audio_output"], "A1");
+
+    let v: Value = client.get("http://127.0.0.1:18190/api/plugins/available").send().await.unwrap().json().await.unwrap();
+    assert_eq!(v["ok"], true);
+    let arr = v["data"].as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert!(arr[0].get("path").is_none());
+    assert_eq!(arr[0]["plugin_id"], "1111111111111111");
+    assert_eq!(arr[0]["favorite"], false);
+}
+
+#[tokio::test]
+async fn favorites_by_plugin_id_contract() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("favs");
+    write_config(&dir);
+    write_index(&dir);
+    let _child = spawn_web(&dir, 18191).await;
+    let client = reqwest::Client::new();
+
+    let v: Value = client.post("http://127.0.0.1:18191/api/favorites").json(&json!({"plugin_id":"1111111111111111"})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["favorite"]["plugin_id"], "1111111111111111");
+
+    let v: Value = client.get("http://127.0.0.1:18191/api/plugins/available?favorite=1").send().await.unwrap().json().await.unwrap();
+    let arr = v["data"].as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["plugin_id"], "1111111111111111");
+    assert_eq!(arr[0]["favorite"], true);
+
+    let v: Value = client.delete("http://127.0.0.1:18191/api/favorites/1111111111111111").send().await.unwrap().json().await.unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["removed"], true);
+}
+
+#[tokio::test]
+async fn serves_web_client_static_files() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("static");
+    write_config(&dir);
+    write_index(&dir);
+    let _child = spawn_web(&dir, 18192).await;
+    let client = reqwest::Client::new();
+
+    let html = client.get("http://127.0.0.1:18192/").send().await.unwrap().text().await.unwrap();
+    assert!(html.contains("<title>spaph</title>"));
+    assert!(html.contains("alpine.min.js"));
+
+    let js = client.get("http://127.0.0.1:18192/app.js").send().await.unwrap().text().await.unwrap();
+    assert!(js.contains("spaphApp"));
+
+    let css = client.get("http://127.0.0.1:18192/style.css").send().await.unwrap().text().await.unwrap();
+    assert!(css.contains(".panel"));
+}

@@ -24,14 +24,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libjack-jackd2-dev libxcb1-dev libx11-dev pkg-config
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --features web
       - name: Test
-        run: cargo test --workspace
+        run: |
+          cargo test --workspace
+          cargo test -p spaph-cli --features web
       - name: Package
         run: |
-          mkdir -p dist
-          cp target/release/spaph dist/
-          cd dist && tar czf ../spaph-linux-x86_64.tar.gz spaph
+          mkdir -p dist/spaph-linux-x86_64/config
+          cp target/release/spaph dist/spaph-linux-x86_64/
+          cp -R crates/spaph-cli/web dist/spaph-linux-x86_64/web
+          cp config/spaph.linux.json dist/spaph-linux-x86_64/config/spaph.json
+          cp packaging/linux/start.sh dist/spaph-linux-x86_64/start.sh
+          chmod +x dist/spaph-linux-x86_64/start.sh
+          tar -C dist -czf spaph-linux-x86_64.tar.gz spaph-linux-x86_64
       - uses: actions/upload-artifact@v7
         with:
           name: spaph-linux-x86_64
@@ -50,14 +56,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libjack-jackd2-dev libpipewire-0.3-dev libxcb1-dev libx11-dev clang pkg-config
       - name: Build
-        run: cargo build --release --features spaph-audio/pipewire
+        run: cargo build --release --features web,spaph-audio/pipewire
       - name: Test
-        run: cargo test --workspace
+        run: |
+          cargo test --workspace
+          cargo test -p spaph-cli --features web
       - name: Package
         run: |
-          mkdir -p dist
-          cp target/release/spaph dist/
-          cd dist && tar czf ../spaph-linux-x86_64-pipewire.tar.gz spaph
+          mkdir -p dist/spaph-linux-x86_64-pipewire/config
+          cp target/release/spaph dist/spaph-linux-x86_64-pipewire/
+          cp -R crates/spaph-cli/web dist/spaph-linux-x86_64-pipewire/web
+          cp config/spaph.linux.json dist/spaph-linux-x86_64-pipewire/config/spaph.json
+          cp packaging/linux-pipewire/start.sh dist/spaph-linux-x86_64-pipewire/start.sh
+          chmod +x dist/spaph-linux-x86_64-pipewire/start.sh
+          tar -C dist -czf spaph-linux-x86_64-pipewire.tar.gz spaph-linux-x86_64-pipewire
       - uses: actions/upload-artifact@v7
         with:
           name: spaph-linux-x86_64-pipewire
@@ -84,15 +96,24 @@ jobs:
         shell: bash
         env:
           CPAL_ASIO_DIR: ${{ github.workspace }}/asio-sdk/ASIOSDK
-        run: cargo build --release --target x86_64-pc-windows-msvc --features spaph-audio/asio
+        run: cargo build --release --target x86_64-pc-windows-msvc --features web,spaph-audio/asio
       - name: Test
-        run: cargo test --workspace
-      # upload-artifact already zips the files it is given, so upload the exe directly
-      # (no inner zip). The result is a single spaph-windows-x86_64.zip containing spaph.exe.
+        run: |
+          cargo test --workspace
+          cargo test -p spaph-cli --features web --no-run
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist/spaph-windows-x86_64/config
+          cp target/x86_64-pc-windows-msvc/release/spaph.exe dist/spaph-windows-x86_64/
+          cp -R crates/spaph-cli/web dist/spaph-windows-x86_64/web
+          cp config/spaph.windows.json dist/spaph-windows-x86_64/config/spaph.json
+          cp packaging/windows/start.bat dist/spaph-windows-x86_64/start.bat
+          powershell -Command "Compress-Archive -Path 'dist/spaph-windows-x86_64' -DestinationPath 'spaph-windows-x86_64.zip' -Force"
       - uses: actions/upload-artifact@v7
         with:
           name: spaph-windows-x86_64
-          path: target/x86_64-pc-windows-msvc/release/spaph.exe
+          path: spaph-windows-x86_64.zip
 
   linux-arm64:
     runs-on: ubuntu-24.04
@@ -130,12 +151,16 @@ jobs:
           PKG_CONFIG_ALLOW_CROSS: "1"
           PKG_CONFIG_PATH: /usr/lib/aarch64-linux-gnu/pkgconfig
           BINDGEN_EXTRA_CLANG_ARGS: "--target=aarch64-linux-gnu -I/usr/aarch64-linux-gnu/include"
-        run: cargo build --release --target aarch64-unknown-linux-gnu --features spaph-audio/pipewire
+        run: cargo build --release --target aarch64-unknown-linux-gnu --features web,spaph-audio/pipewire
       - name: Package
         run: |
-          mkdir -p dist
-          cp target/aarch64-unknown-linux-gnu/release/spaph dist/
-          cd dist && tar czf ../spaph-linux-aarch64.tar.gz spaph
+          mkdir -p dist/spaph-linux-aarch64/config
+          cp target/aarch64-unknown-linux-gnu/release/spaph dist/spaph-linux-aarch64/
+          cp -R crates/spaph-cli/web dist/spaph-linux-aarch64/web
+          cp config/spaph.linux.json dist/spaph-linux-aarch64/config/spaph.json
+          cp packaging/linux-pipewire/start.sh dist/spaph-linux-aarch64/start.sh
+          chmod +x dist/spaph-linux-aarch64/start.sh
+          tar -C dist -czf spaph-linux-aarch64.tar.gz spaph-linux-aarch64
       - uses: actions/upload-artifact@v7
         with:
           name: spaph-linux-aarch64

@@ -436,9 +436,14 @@ impl<T: Host> PluginLoader<T> {
             Ok(PluginLoader {
                 main:
                     // Search the library for the VSTAPI entry point
+                    // VST 2.4 plugins export `VSTPluginMain`; older SDKs and many Linux
+                    // plugins (e.g. DPF/ZamPlugins) export `main` with the same signature.
                     match lib.get(b"VSTPluginMain") {
                         Ok(s) => *s,
-                        _ => return Err(PluginLoadError::NotAPlugin),
+                        _ => match lib.get(b"main") {
+                            Ok(s) => *s,
+                            _ => return Err(PluginLoadError::NotAPlugin),
+                        },
                     }
                 ,
                 lib: Arc::new(lib),

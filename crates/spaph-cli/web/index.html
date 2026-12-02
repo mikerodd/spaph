@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>spaph</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+  <script defer src="/vendor/alpine.min.js"></script>
+</head>
+<body x-data="spaphApp()" x-init="init()">
+  <header class="topbar">
+    <div>
+      <h1>spaph</h1>
+      <p class="sub">Simple Portable Audio Plugin Host</p>
+    </div>
+    <div class="status" x-text="loading ? 'Loading…' : 'Ready'"></div>
+  </header>
+
+  <template x-if="error"><div class="error global" x-text="error"></div></template>
+
+  <main class="grid">
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Defaults</h2>
+        <button class="btn" @click="refreshAll()" :disabled="loading">Refresh</button>
+      </div>
+      <label>MIDI input port
+        <select x-model="defaults.midi_input">
+          <option value="">(none)</option>
+          <template x-if="defaults.midi_input && !midiInputs.includes(defaults.midi_input)">
+            <option :value="defaults.midi_input" x-text="defaults.midi_input + ' (unavailable)'"></option>
+          </template>
+          <template x-for="(p, i) in midiInputs" :key="i"><option :value="p" x-text="p"></option></template>
+        </select>
+      </label>
+      <label>Audio output
+        <select x-model="defaults.audio_output">
+          <option value="">(none)</option>
+          <template x-if="defaults.audio_output && !audioOutputs.includes(defaults.audio_output)">
+            <option :value="defaults.audio_output" x-text="defaults.audio_output + ' (unavailable)'"></option>
+          </template>
+          <template x-for="(d, i) in audioOutputs" :key="i"><option :value="d" x-text="d"></option></template>
+        </select>
+      </label>
+      <div class="row">
+        <button class="btn primary" @click="saveDefaults()" :disabled="loading">Save defaults</button>
+        <span class="msg" x-text="defaultsMsg"></span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Loaded plugins</h2>
+        <span class="pill" x-text="loaded.length + ' loaded'"></span>
+      </div>
+      <template x-if="loaded.length === 0"><p class="empty">No plugins loaded.</p></template>
+      <div class="list">
+        <template x-for="p in loaded" :key="p.id">
+          <div class="card">
+            <div class="card-main">
+              <div class="title" x-text="p.name + (p.alias ? ' ('+p.alias+')' : '')"></div>
+              <div class="meta">
+                <span class="pill" x-text="p.format"></span>
+                <span class="pill" :class="p.audio_armed ? 'ok' : 'warn'" x-text="p.audio_armed ? 'armed' : 'not armed'"></span>
+                <span class="pill" x-text="'#' + p.id"></span>
+              </div>
+              <div class="small">Audio: <span x-text="p.audio_output || 'none'"></span></div>
+              <div class="small">MIDI: <span x-text="p.midi_connections.length ? p.midi_connections.map(m=>m.port + (m.channel? ' ch'+m.channel:' all')).join(', ') : 'none'"></span></div>
+            </div>
+            <div class="actions">
+              <button class="btn" @click="unloadPlugin(p)" :disabled="loading">Unload</button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </section>
+
+    <section class="panel wide">
+      <div class="panel-head">
+        <h2>Available plugins</h2>
+        <div class="row">
+          <input class="search" type="search" placeholder="Search plugins" x-model="q" @input.debounce.250ms="loadAvailable()">
+          <label class="check"><input type="checkbox" x-model="favoritesOnly" @change="loadAvailable()"> Favorites only</label>
+        </div>
+      </div>
+      <template x-if="!error && available.length === 0"><p class="empty">No plugins found. Run <code>plugin scan</code> in spaph CLI.</p></template>
+      <div class="list">
+        <template x-for="p in available" :key="p.plugin_id">
+          <div class="card">
+            <div class="card-main">
+              <div class="title" x-text="p.name"></div>
+              <div class="meta">
+                <span class="pill" x-text="p.format"></span>
+                <span class="pill" x-show="p.bundle_name && p.bundle_name !== p.name" x-text="p.bundle_name"></span>
+                <span class="pill ok" x-show="p.favorite">favorite</span>
+              </div>
+            </div>
+            <div class="actions">
+              <button class="btn" @click="toggleFavorite(p)" :disabled="loading" x-text="p.favorite ? 'Unfavorite' : 'Favorite'"></button>
+              <button class="btn primary" @click="loadPlugin(p)" :disabled="loading">Load</button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

@@ -11,35 +11,64 @@ GPLv3 CLI host for VST2/VST3 audio plugins, with OSC remote control and per-plug
 
 ## Build
 
+Web UI support is an optional feature:
+
 ```sh
-cargo build --release
+cargo build --release --features web
 ```
 
 Native PipeWire backend (optional):
 ```sh
-cargo build --release --features spaph-audio/pipewire
+cargo build --release --features web,spaph-audio/pipewire
 ```
 (requires `libpipewire-0.3-dev` and `clang`).
 
 ASIO (Windows, optional, manual build):
 ```sh
-cargo build --release --features spaph-audio/asio
+cargo build --release --features web,spaph-audio/asio
 ```
-(requires the Steinberg ASIO SDK; download from https://www.steinberg.net/asiosdk and set `ASIO_SDK_PATH`).
+(requires the Steinberg ASIO SDK; download from https://www.steinberg.net/asiosdk and set `CPAL_ASIO_DIR`).
 
 ## Run
 
 The audio stream starts at launch (silence when no plugin is connected), so the
 host appears as a node named `spaph` in PipeWire/Helvum immediately.
 
+Portable layout:
 
-```sh
-./target/release/spaph                 # uses ./spaph.json if present
-./target/release/spaph --config rig.json
+```text
+start.sh / start.bat
+spaph / spaph.exe
+config/spaph.json
+state/plugin-index.json
+state/plugin-favorites.json
+web/
 ```
 
+```sh
+./target/release/spaph                 # uses <exe>/config/spaph.json, then ./config/spaph.json
+./target/release/spaph --config rig.json
+./target/release/spaph --web --web-port 8080
+```
+
+Packaged builds also include a launcher in the package root:
+
+- `start.sh` on Linux
+- `start.sh` on Linux PipeWire, adding `--audio-backend pipewire`
+- `start.bat` on Windows
+
+The launchers `cd` to their own directory, so the portable `config/`, `state/`
+and `web/` layout works from any working directory. They start with
+`--log-level debug --web --web-port 8090`. Override those defaults with
+`SPAPH_LOG_LEVEL` and `SPAPH_WEB_PORT` (and `SPAPH_AUDIO_BACKEND` on Linux
+PipeWire). Extra arguments are forwarded to spaph; use the environment
+variables for settings the launcher already supplies.
+
 Command-line options override the configuration file:
-`--config`, `--sample-rate`, `--buffer-size`, `--audio-device`, `--audio-backend`, `--log-level`, `--osc-port`.
+`--config`, `--sample-rate`, `--buffer-size`, `--audio-device`, `--audio-backend`, `--log-level`, `--osc-port`, `--web`, `--web-port`.
+
+The web client files are served from `<exe>/web` by default. Set `SPAPH_WEB_DIR`
+to override that path, or set `web_dir` in `spaph.json` (relative to the config file).
 
 ## Audio backends
 
@@ -51,7 +80,7 @@ On Windows the default is WASAPI. Set `audio.backend` (or `--audio-backend asio`
 to use ASIO; it is reported as available only when a driver such as ASIO4ALL is
 installed. The name must match a backend listed by `backend list`.
 
-## Configuration file (`spaph.json`)
+## Configuration file (`config/spaph.json`)
 
 Every field is optional; unset fields use built-in defaults.
 
@@ -60,9 +89,21 @@ Every field is optional; unset fields use built-in defaults.
   "audio": { "sample_rate": 48000, "buffer_size": 256, "device_index": 0, "backend": "wasapi" },
   "osc": { "port": 9000 },
   "log_level": "info",
-  "script": "startup.spaph"
+  "script": "startup.spaph",
+  "web_dir": "../web",
+  "plugin_dirs": ["C:/Program Files/Common Files/VST3"]
 }
 ```
+
+The default config is looked up at `<exe>/config/spaph.json`, then
+`./config/spaph.json`. `--config` overrides it. Generated state
+(`plugin-index.json`, `plugin-favorites.json`) lives in `<exe>/state/`, or in
+`state/` next to the selected config directory. The directory must be writable.
+
+Sample configs are in `config/spaph.linux.json` and `config/spaph.windows.json`.
+Use forward slashes in Windows JSON paths or escape backslashes. A leading `~`
+in `plugin_dirs` is expanded to the user's home directory, so `~/.vst3` works
+without repeating the absolute path.
 
 Unknown keys are an error. Precedence: command line > file > default.
 

@@ -1,3 +1,6 @@
+#[cfg(feature = "web")]
+mod web;
+
 use clap::{Parser, ValueEnum};
 use spaph_config::{Config, Overrides, ScriptLine};
 use std::path::Path;
@@ -44,7 +47,7 @@ enum LogLevel {
 #[derive(Parser)]
 #[command(name = "spaph", version, about = "Simple Portable Audio Plugins Host")]
 struct Cli {
-    /// Configuration file (default: ./spaph.json if present)
+    /// Configuration file (default: <exe>/config/spaph.json, then ./config/spaph.json)
     #[arg(long)]
     config: Option<PathBuf>,
 
@@ -71,6 +74,14 @@ struct Cli {
     /// OSC port override
     #[arg(long)]
     osc_port: Option<u16>,
+
+    /// Start embedded web server
+    #[arg(long)]
+    web: bool,
+
+    /// Web server port
+    #[arg(long, default_value = "8080")]
+    web_port: u16,
 }
 
 impl LogLevel {
@@ -93,8 +104,45 @@ static IN_OSC: AtomicBool = AtomicBool::new(false);
 /// Set by `cmd_err!` when a command fails; checked after each script line.
 static CMD_ERROR: AtomicBool = AtomicBool::new(false);
 /// Directory of the config file; relative `load` paths are resolved from it.
-static CONFIG_DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-static CONFIG: std::sync::OnceLock<Config> = std::sync::OnceLock::new();
+pub(crate) static CONFIG_DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+/// Exact config file selected by `--config` or discovered at startup.
+pub(crate) static CONFIG_FILE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+pub(crate) fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub(crate) fn default_config_dir() -> PathBuf {
+    exe_dir().join(spaph_config::CONFIG_DIR_NAME)
+}
+
+pub(crate) fn config_dir() -> Option<PathBuf> {
+    CONFIG_DIR.get().and_then(|d| d.clone())
+}
+
+/// Runtime state is a `state/` directory next to the `config/` directory.
+pub(crate) fn state_dir() -> PathBuf {
+    config_dir()
+        .and_then(|d| d.parent().map(|p| p.join("state")))
+        .unwrap_or_else(|| exe_dir().join("state"))
+}
+
+#[cfg(feature = "web")]
+pub(crate) fn config_path() -> Option<PathBuf> {
+    CONFIG_FILE
+        .get()
+        .and_then(|p| p.clone())
+        .or_else(|| config_dir().map(|d| d.join(spaph_config::DEFAULT_CONFIG_NAME)))
+}
+pub(crate) static CONFIG: std::sync::OnceLock<std::sync::RwLock<Config>> = std::sync::OnceLock::new();
+
+pub(crate) fn config() -> &'static std::sync::RwLock<Config> {
+    CONFIG.get().expect("config initialized")
+}
 /// Current `load` nesting depth.
 static LOAD_DEPTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Maximum `load` nesting depth; deeper loads are refused with an error.
@@ -108,7 +156,7 @@ macro_rules! cmd_err {
     }};
 }
 
-fn split_args(line: &str) -> Vec<String> {
+pub(crate) fn split_args(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     // Quotes may be " or '; a quote is closed only by the same character that opened it,
@@ -170,7 +218,7 @@ fn resolve_device_arg(token: &str) -> std::result::Result<usize, String> {
     match_device(token, &names)
 }
 
-fn load_plugin(path: &PathBuf, class_id: Option<&str>, alias: Option<&str>) -> Result<()> {
+pub(crate) fn load_plugin(path: &PathBuf, class_id: Option<&str>, alias: Option<&str>) -> Result<()> {
     // Allow loading by name from the scanned index.
     let (path, class_id) = if !path.exists() && path.components().count() == 1 {
         let text = std::fs::read_to_string(plugin_index_path()).unwrap_or_default();
@@ -206,23 +254,86 @@ fn load_plugin(path: &PathBuf, class_id: Option<&str>, alias: Option<&str>) -> R
     println!("Inputs:  {}", summary.num_inputs);
     println!("Outputs: {}", summary.num_outputs);
     println!("Params:  {}", summary.num_params);
+    // Auto-connect defaults if configured.
+    if let Ok(cfg) = config().read() {
+        if let Some(port) = &cfg.defaults.midi_input {
+            midi_connect(port.clone(), id, None);
+            println!("  midi: connected to {}", port);
+        }
+        if let Some(dev) = &cfg.defaults.audio_output {
+            let devs = spaph_audio::list_devices().unwrap_or_default();
+            let idx = devs.iter().position(|d| d == dev);
+            let mgr = manager().lock().unwrap();
+            let inst = mgr.get_instance(id);
+            let q = mgr.get_midi_queue(id);
+            let gain = mgr.get_gain_handle(id);
+            drop(mgr);
+            if let (Some(inst), Some(q), Some(gain)) = (inst, q, gain) {
+                let _ = spaph_audio::set_output_device(idx);
+                if let Ok(_) = spaph_audio::arm(id, inst, gain, q) {
+                    let name = spaph_audio::device_name(idx).unwrap_or_else(|| dev.clone());
+                    manager().lock().unwrap().set_audio_device(id, name.clone());
+                    println!("  audio: connected to {}", name);
+                } else {
+                    eprintln!("warning: failed to arm audio for default device {}", dev);
+                }
+            }
+        }
+    }
     Ok(())
 }
 
-fn plugin_index_path() -> PathBuf {
-    if let Some(dir) = CONFIG_DIR.get().and_then(|d| d.clone()) { dir.join("plugin-index.json") } else { PathBuf::from("plugin-index.json") }
+pub(crate) fn plugin_index_path() -> PathBuf {
+    state_dir().join("plugin-index.json")
 }
 
-fn scan_plugins() -> Result<()> {
-    let cfg = CONFIG.get().cloned().unwrap_or_default();
+pub(crate) fn web_plugin_id(path: &str, class_id: Option<&str>) -> String {
+    // Stable, deterministic, web-only opaque id. Not security.
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in path.as_bytes().iter().chain(std::iter::once(&0u8)).chain(class_id.unwrap_or("").as_bytes()) {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{:016x}", h)
+}
+
+#[cfg(feature = "web")]
+pub(crate) fn ensure_web_ids(entries: &mut [serde_json::Value]) {
+    for e in entries {
+        let Some(obj) = e.as_object_mut() else { continue };
+        let has = obj.get("web_id").and_then(|v| v.as_str()).is_some();
+        if has { continue; }
+        let path = obj.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let class_id = obj.get("class_id").and_then(|v| v.as_str());
+        obj.insert("web_id".into(), serde_json::Value::String(web_plugin_id(path, class_id)));
+    }
+}
+
+#[cfg(feature = "web")]
+pub(crate) fn read_plugin_index() -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(plugin_index_path()).unwrap_or_default();
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let mut entries = v.get_mut("entries").and_then(|e| e.as_array_mut()).map(|a| std::mem::take(a)).unwrap_or_default();
+    ensure_web_ids(&mut entries);
+    entries
+}
+
+#[cfg(feature = "web")]
+pub(crate) fn find_index_entry_by_web_id(web_id: &str) -> Option<serde_json::Value> {
+    read_plugin_index().into_iter().find(|e| e.get("web_id").and_then(|v| v.as_str()) == Some(web_id))
+}
+
+pub(crate) fn scan_plugins() -> Result<()> {
+    let cfg = config().read().map(|c| c.clone()).unwrap_or_default();
     if cfg.plugin_dirs.is_empty() {
         eprintln!("warning: no plugin_dirs configured in spaph.json; nothing to scan");
         return Ok(());
     }
     let mut entries = Vec::new();
     for root in &cfg.plugin_dirs {
+        let root = spaph_config::expand_home(root);
         if !root.exists() { continue; }
-        let mut stack = vec![root.clone()];
+        let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
             let rd = match std::fs::read_dir(&dir) { Ok(r) => r, Err(_) => continue };
             for ent in rd.flatten() {
@@ -232,17 +343,20 @@ fn scan_plugins() -> Result<()> {
                         let bundle = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
                         let classes = spaph_vst3::list_classes(&p).unwrap_or_default();
                         if classes.is_empty() {
-                            entries.push(serde_json::json!({"name": bundle, "format": "VST3", "path": p.display().to_string(), "bundle_name": bundle}));
+                            let path = p.display().to_string();
+                            entries.push(serde_json::json!({"web_id": web_plugin_id(&path, None), "name": bundle, "format": "VST3", "path": path, "bundle_name": bundle}));
                         } else {
                             for (name, cid) in classes {
-                                entries.push(serde_json::json!({"name": name, "format": "VST3", "path": p.display().to_string(), "class_id": cid, "bundle_name": bundle}));
+                                let path = p.display().to_string();
+                                entries.push(serde_json::json!({"web_id": web_plugin_id(&path, Some(&cid)), "name": name, "format": "VST3", "path": path, "class_id": cid, "bundle_name": bundle}));
                             }
                         }
                         continue;
                     }
                     if p.extension().map(|e| e == "lv2").unwrap_or(false) {
                         let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-                        entries.push(serde_json::json!({"name": name, "format": "LV2", "path": p.display().to_string()}));
+                        let path = p.display().to_string();
+                        entries.push(serde_json::json!({"web_id": web_plugin_id(&path, None), "name": name, "format": "LV2", "path": path}));
                         continue;
                     }
                     stack.push(p);
@@ -250,13 +364,15 @@ fn scan_plugins() -> Result<()> {
                     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
                     if ext == "so" || ext == "dll" || ext == "vst" {
                         let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-                        entries.push(serde_json::json!({"name": name, "format": "VST2", "path": p.display().to_string()}));
+                        let path = p.display().to_string();
+                        entries.push(serde_json::json!({"web_id": web_plugin_id(&path, None), "name": name, "format": "VST2", "path": path}));
                     }
                 }
             }
         }
     }
     let index = serde_json::json!({"version": 1, "entries": entries});
+    std::fs::create_dir_all(state_dir()).map_err(|e| spaph_types::SpaphError::Plugin(format!("cannot create state directory {}: {}", state_dir().display(), e)))?;
     std::fs::write(plugin_index_path(), serde_json::to_string_pretty(&index).unwrap()).map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
     println!("Scanned {} plugins -> {}", entries.len(), plugin_index_path().display());
     Ok(())
@@ -289,21 +405,34 @@ fn list_available(pattern: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn fav_file_path() -> PathBuf {
-    if let Some(dir) = CONFIG_DIR.get().and_then(|d| d.clone()) { dir.join("plugin-favorites.json") } else { PathBuf::from("plugin-favorites.json") }
+pub(crate) fn fav_file_path() -> PathBuf {
+    state_dir().join("plugin-favorites.json")
 }
 
-fn load_favs() -> Vec<serde_json::Value> {
+pub(crate) fn load_favorites() -> Vec<serde_json::Value> {
     let text = std::fs::read_to_string(fav_file_path()).unwrap_or_default();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     v.get("favorites").and_then(|x| x.as_array()).cloned().unwrap_or_default()
 }
 
-fn save_favs(favs: &[serde_json::Value]) -> Result<()> {
+pub(crate) fn save_favorites(favs: &[serde_json::Value]) -> Result<()> {
     let index = serde_json::json!({"version": 1, "favorites": favs});
+    std::fs::create_dir_all(state_dir()).map_err(|e| spaph_types::SpaphError::Plugin(format!("cannot create state directory {}: {}", state_dir().display(), e)))?;
     std::fs::write(fav_file_path(), serde_json::to_string_pretty(&index).unwrap()).map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
     Ok(())
 }
+
+#[cfg(feature = "web")]
+pub(crate) fn save_config_defaults() -> std::result::Result<(), String> {
+    let Some(path) = config_path() else { return Err("no config file path".into()); };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
+    }
+    let cfg = config().read().map_err(|e| e.to_string())?.clone();
+    let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {}", path.display(), e))
+}
+
 
 fn resolve_plugin_ref(token: &str) -> Result<(String, Option<String>, String)> {
     // returns (path, class_id, name)
@@ -333,7 +462,7 @@ fn resolve_plugin_ref(token: &str) -> Result<(String, Option<String>, String)> {
 
 fn fav_add(token: &str) -> Result<()> {
     let (path, class_id, name) = resolve_plugin_ref(token)?;
-    let mut favs = load_favs();
+    let mut favs = load_favorites();
     // dedup
     let exists = favs.iter().any(|f| {
         f.get("path").and_then(|x| x.as_str()) == Some(&path) &&
@@ -341,7 +470,7 @@ fn fav_add(token: &str) -> Result<()> {
     });
     if !exists {
         favs.push(serde_json::json!({"path": path, "class_id": class_id, "name": name}));
-        save_favs(&favs)?;
+        save_favorites(&favs)?;
         println!("Added favorite: {}", name);
     } else {
         println!("Already a favorite: {}", name);
@@ -351,19 +480,19 @@ fn fav_add(token: &str) -> Result<()> {
 
 fn fav_remove(token: &str) -> Result<()> {
     let (path, class_id, _) = resolve_plugin_ref(token).unwrap_or((token.to_string(), None, token.to_string()));
-    let mut favs = load_favs();
+    let mut favs = load_favorites();
     let before = favs.len();
     favs.retain(|f| {
         !(f.get("path").and_then(|x| x.as_str()) == Some(&path) &&
           f.get("class_id").and_then(|x| x.as_str()) == class_id.as_deref())
     });
-    save_favs(&favs)?;
+    save_favorites(&favs)?;
     println!("Removed {} favorite(s)", before - favs.len());
     Ok(())
 }
 
 fn fav_list() -> Result<()> {
-    let favs = load_favs();
+    let favs = load_favorites();
     if favs.is_empty() {
         println!("(no favorites)");
     } else {
@@ -510,7 +639,7 @@ fn parse_midi_channel(s: &str) -> std::result::Result<u8, String> {
     }
 }
 
-fn midi_connect(port: String, plugin_id: u32, channel: Option<u8>) {
+pub(crate) fn midi_connect(port: String, plugin_id: u32, channel: Option<u8>) {
     use std::sync::atomic::{AtomicBool, Ordering};
     let mgr = manager().lock().unwrap();
     let q = mgr.get_midi_queue(plugin_id);
@@ -647,7 +776,7 @@ fn resolve_midi_port_name(port: &str) -> String {
     }
 }
 
-fn disconnect_all_midi() {
+pub(crate) fn disconnect_all_midi() {
     let conns: Vec<MidiConn> = midi_connections().lock().unwrap().drain(..).collect();
     for c in conns {
         c.stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -692,7 +821,7 @@ fn disconnect_midi_filtered(
 
 /// Unload one plugin: close its editor, disconnect its audio and MIDI, then drop it.
 /// The manager lock must not be held by the caller, since the MIDI teardown takes it.
-fn unload_plugin(id: u32) -> std::result::Result<(), String> {
+pub(crate) fn unload_plugin(id: u32) -> std::result::Result<(), String> {
     // The editor window uses the plugin, so close it first.
     close_editor_window(id);
     // MIDI threads keep feeding the plugin's queue until stopped; "no matching connection"
@@ -759,7 +888,7 @@ fn unload_all_plugins() {
     println!("unloaded {} plugin(s)", unloaded);
 }
 
-fn disconnect_all_audio() {
+pub(crate) fn disconnect_all_audio() {
     let armed = spaph_audio::active_ids();
     // Stop mixing to the device; plugins that are part of a link keep processing.
     spaph_audio::unmix_all();
@@ -1013,7 +1142,7 @@ fn shutdown(code: i32) -> ! {
     std::process::exit(code);
 }
 
-fn run_line(line: &str) -> bool {
+pub(crate) fn run_line(line: &str) -> bool {
     let parts = split_args(line);
     if parts.is_empty() {
         return true;
@@ -1862,12 +1991,13 @@ fn run_shell(osc_port: u16) {
 
 static MANAGER: std::sync::OnceLock<std::sync::Mutex<PluginManager>> = std::sync::OnceLock::new();
 
-fn manager() -> &'static std::sync::Mutex<PluginManager> {
+pub(crate) fn manager() -> &'static std::sync::Mutex<PluginManager> {
     MANAGER.get_or_init(|| std::sync::Mutex::new(PluginManager::new()))
 }
 
 
-/// Load the configuration: `--config` if given (must exist), else `./spaph.json` if present.
+/// Load the configuration: `--config` if given (must exist), else `config/spaph.json`
+/// next to the executable or in the working directory if present.
 fn load_startup_config(cli: &Cli) -> (Option<PathBuf>, Config) {
     let path = match &cli.config {
         Some(p) => Some(p.clone()),
@@ -1993,8 +2123,14 @@ fn main() {
     }
     let cli = Cli::parse();
     let (config_path, mut cfg) = load_startup_config(&cli);
-    let _ = CONFIG_DIR.set(config_path.as_deref().and_then(|p| p.parent()).map(Path::to_path_buf));
-    let _ = CONFIG.set(cfg.clone());
+    let config_dir_path = config_path
+        .as_deref()
+        .and_then(|p| p.parent())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_config_dir);
+    let _ = CONFIG_FILE.set(config_path.clone());
+    let _ = CONFIG_DIR.set(Some(config_dir_path.clone()));
+    let _ = CONFIG.set(std::sync::RwLock::new(cfg.clone()));
 
     let overrides = Overrides {
         sample_rate: cli.sample_rate,
@@ -2009,6 +2145,10 @@ fn main() {
         std::process::exit(1);
     }
 
+    #[cfg(feature = "web")]
+    if cli.web {
+        web::spawn(cli.web_port);
+    }
     init_logging(cfg.log_level.as_deref().unwrap_or("none"));
     tracing::debug!("config loaded: {:?}", config_path);
     if let Err(e) = spaph_audio::set_backend(cfg.audio.backend.as_deref()) {
@@ -2022,16 +2162,13 @@ fn main() {
         d.device_index = cfg.audio.device_index;
     }
 
-    let config_dir = config_path.as_deref().and_then(|p| p.parent());
+    let config_dir = Some(config_dir_path.as_path());
     if let Some(rate) = cfg.audio.sample_rate {
         spaph_backing::set_output_rate(rate);
     }
     spaph_backing::set_backing_dir(spaph_config::resolve_backing_dir(&cfg, config_dir));
 
-    let script = spaph_config::resolve_script(
-        &cfg,
-        config_path.as_deref().and_then(|p| p.parent()),
-    );
+    let script = spaph_config::resolve_script(&cfg, config_dir);
     if let Some(script) = script {
         if let Err(msg) = run_script(&script, &spaph_config::ParamValues::new()) {
             eprintln!("error: {}", msg);

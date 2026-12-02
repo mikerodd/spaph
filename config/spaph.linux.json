@@ -1,0 +1,26 @@
+{
+  "audio": {
+    "sample_rate": 48000,
+    "buffer_size": 128,
+    "device_index": null,
+    "backend": null
+  },
+  "osc": {
+    "port": 9000
+  },
+  "log_level": "info",
+  "script": null,
+  "backing_dir": null,
+  "web_dir": null,
+  "plugin_dirs": [
+    "/usr/lib/vst3",
+    "/usr/local/lib/vst3",
+    "/usr/lib/vst",
+    "/usr/local/lib/vst",
+    "~/.vst3"
+  ],
+  "defaults": {
+    "midi_input": null,
+    "audio_output": null
+  }
+}

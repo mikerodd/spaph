@@ -6,8 +6,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Name of the configuration file loaded automatically from the working directory.
+/// Name of the configuration file loaded automatically from the `config/` directory.
 pub const DEFAULT_CONFIG_NAME: &str = "spaph.json";
+
+/// Subdirectory, next to the executable or working directory, holding the configuration file.
+pub const CONFIG_DIR_NAME: &str = "config";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -51,9 +54,21 @@ pub struct Config {
     pub script: Option<PathBuf>,
     /// Folder holding backing tracks for `backing load` (relative to the config file).
     pub backing_dir: Option<PathBuf>,
+    /// Folder containing the web client files (relative to the config file).
+    pub web_dir: Option<PathBuf>,
     /// Directories scanned for plugins (VST2/VST3/LV2).
     #[serde(default)]
     pub plugin_dirs: Vec<PathBuf>,
+    /// Default MIDI input / audio output applied on plugin load.
+    #[serde(default)]
+    pub defaults: Defaults,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Defaults {
+    pub midi_input: Option<String>,
+    pub audio_output: Option<String>,
 }
 
 /// Values given on the command line; `Some` overrides the config file.
@@ -103,14 +118,15 @@ pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
     parse_config(text, path)
 }
 
-/// Return `<dir>/spaph.json` if that file exists.
+/// Return `<dir>/config/spaph.json` if that file exists.
 pub fn find_default_config(dir: &Path) -> Option<PathBuf> {
-    let candidate = dir.join(DEFAULT_CONFIG_NAME);
+    let candidate = dir.join(CONFIG_DIR_NAME).join(DEFAULT_CONFIG_NAME);
     candidate.is_file().then_some(candidate)
 }
 
 /// Search order: executable's own directory first (so the binary behaves the same
 /// regardless of the current working directory), then the working directory.
+/// The config file is always looked up under a `config/` subdirectory.
 pub fn find_default_config_any() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -146,6 +162,36 @@ pub fn apply_overrides(cfg: &mut Config, o: &Overrides) -> Result<(), ConfigErro
         cfg.log_level = Some(level.clone());
     }
     Ok(())
+}
+
+/// Expand a leading `~` component to the current user's home directory.
+///
+/// `~user/...` is left unchanged, and the original path is returned if the home
+/// directory cannot be determined.
+pub fn expand_home(path: &Path) -> PathBuf {
+    expand_home_with(path, home_dir())
+}
+
+fn home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    home.map(PathBuf::from)
+}
+
+fn expand_home_with(path: &Path, home: Option<PathBuf>) -> PathBuf {
+    let Ok(rest) = path.strip_prefix("~") else {
+        return path.to_path_buf();
+    };
+    let Some(home) = home else {
+        return path.to_path_buf();
+    };
+    if rest.as_os_str().is_empty() {
+        home
+    } else {
+        home.join(rest)
+    }
 }
 
 /// Resolve the backing-track folder: relative paths are taken from the config file's folder.
@@ -534,6 +580,36 @@ mod tests {
     }
 
     #[test]
+    fn leading_tilde_expands_to_home() {
+        let home = PathBuf::from("/home/u");
+        assert_eq!(
+            expand_home_with(Path::new("~"), Some(home.clone())),
+            home
+        );
+        assert_eq!(
+            expand_home_with(Path::new("~/.vst3"), Some(home.clone())),
+            home.join(".vst3")
+        );
+    }
+
+    #[test]
+    fn home_expansion_leaves_other_paths_unchanged() {
+        let home = Some(PathBuf::from("/home/u"));
+        assert_eq!(
+            expand_home_with(Path::new("/usr/lib/vst3"), home.clone()),
+            PathBuf::from("/usr/lib/vst3")
+        );
+        assert_eq!(
+            expand_home_with(Path::new("~other/.vst3"), home.clone()),
+            PathBuf::from("~other/.vst3")
+        );
+        assert_eq!(
+            expand_home_with(Path::new("~/.vst3"), None),
+            PathBuf::from("~/.vst3")
+        );
+    }
+
+    #[test]
     fn no_script_configured() {
         assert_eq!(resolve_script(&Config::default(), None), None);
     }
@@ -541,13 +617,13 @@ mod tests {
     #[test]
     fn default_config_found_only_when_present() {
         let dir = tmp_dir("found");
-        let _ = std::fs::remove_file(dir.join(DEFAULT_CONFIG_NAME));
+        let config_dir = dir.join(CONFIG_DIR_NAME);
+        let config_path = config_dir.join(DEFAULT_CONFIG_NAME);
+        let _ = std::fs::remove_dir_all(&config_dir);
         assert_eq!(find_default_config(&dir), None);
-        std::fs::write(dir.join(DEFAULT_CONFIG_NAME), "{}").unwrap();
-        assert_eq!(
-            find_default_config(&dir),
-            Some(dir.join(DEFAULT_CONFIG_NAME))
-        );
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(&config_path, "{}").unwrap();
+        assert_eq!(find_default_config(&dir), Some(config_path));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -804,6 +880,16 @@ mod tests {
         std::fs::write(&path, r#"{ "plugin_dirs": ["/usr/lib/vst3", "/opt/plugins"] }"#).unwrap();
         let cfg = load_config(&path).unwrap();
         assert_eq!(cfg.plugin_dirs, vec![PathBuf::from("/usr/lib/vst3"), PathBuf::from("/opt/plugins")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_dir_roundtrip() {
+        let dir = tmp_dir("web_dir");
+        let path = dir.join("c.json");
+        std::fs::write(&path, r#"{ "web_dir": "../web" }"#).unwrap();
+        let cfg = load_config(&path).unwrap();
+        assert_eq!(cfg.web_dir, Some(PathBuf::from("../web")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
