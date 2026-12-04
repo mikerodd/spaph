@@ -53,6 +53,13 @@ impl PluginFactory for Vst3Factory {
         path: &Path,
         class_id: Option<&str>,
     ) -> Result<Box<dyn SpaphPluginInstance>> {
+        // Load steps are logged at info level: if the plugin crashes the process, the last
+        // line printed shows where it died. `vst3-host` adds finer debug steps.
+        tracing::info!(
+            "vst3 load: opening {} (class {})",
+            path.display(),
+            class_id.unwrap_or("<default>")
+        );
         let plugin = match class_id {
             Some(cid) => {
                 let mut host = vst3_host::Vst3Host::builder()
@@ -68,6 +75,7 @@ impl PluginFactory for Vst3Factory {
             None => simple::load_plugin_with_settings(path, LOAD_SAMPLE_RATE, LOAD_BLOCK_SIZE)
                 .map_err(|e| SpaphError::Plugin(e.to_string()))?,
         };
+        tracing::info!("vst3 load: instance created, reading bus layout");
         let vi = plugin.info().clone();
         // `vi.audio_inputs` / `audio_outputs` count buses, not channels. Use the channel count
         // of the main (first active) bus instead, falling back to the bus counts.
@@ -78,9 +86,15 @@ impl PluginFactory for Vst3Factory {
             ),
             Err(_) => (vi.audio_inputs, vi.audio_outputs),
         };
+        tracing::info!(
+            "vst3 load: buses {} in / {} out, reading parameters",
+            num_inputs,
+            num_outputs
+        );
         let params = plugin
             .get_parameters()
             .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        tracing::info!("vst3 load: {} parameters", params.len());
         let param_infos: Vec<ParamInfo> = params
             .iter()
             .map(|p| ParamInfo {
@@ -92,6 +106,7 @@ impl PluginFactory for Vst3Factory {
             })
             .collect();
         // Build preset list from units
+        tracing::info!("vst3 load: reading preset units");
         let mut preset_names = Vec::new();
         let mut presets_map = Vec::new();
         if let Ok(units) = plugin.get_units() {
@@ -126,6 +141,7 @@ impl PluginFactory for Vst3Factory {
             params: param_infos,
             presets: preset_names,
         };
+        tracing::info!("vst3 load: ready");
         let plugin = std::sync::Arc::new(std::sync::Mutex::new(plugin));
         Ok(Box::new(Vst3Instance {
             info,

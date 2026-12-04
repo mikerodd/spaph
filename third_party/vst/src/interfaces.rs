@@ -370,7 +370,11 @@ pub fn host_dispatch(
                 }
             };
         }
-        Ok(OpCode::GetSampleRate) => { eprintln!("HOST GetSampleRate -> {}", host.get_sample_rate()); return host.get_sample_rate() as isize; }
+        Ok(OpCode::GetSampleRate) => {
+            let rate = host.get_sample_rate();
+            log::debug!("HOST GetSampleRate -> {}", rate);
+            return rate as isize;
+        }
         Ok(OpCode::GetBlockSize) => return host.get_block_size(),
         // Process level of the calling thread (VstProcessLevels: 1 = user, 2 = realtime).
         // Set by `set_process_level` around each audio call; default is user.

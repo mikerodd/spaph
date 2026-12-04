@@ -20,10 +20,17 @@ use vst::plugin::{Info as VstInfo, Plugin, PluginParameters};
 
 pub struct Vst2Host {
     pub block_size: std::sync::Mutex<isize>,
+    /// Rate reported to the plugin. Defaults to the rate the plugin is opened at, so a plugin
+    /// that asks during `effOpen` does not see 0 Hz (some divide by it or allocate nothing).
+    /// Written through the surrounding `Mutex<Vst2Host>`.
+    pub sample_rate: f32,
 }
 impl Host for Vst2Host {
     fn get_block_size(&self) -> isize {
         *self.block_size.lock().unwrap()
+    }
+    fn get_sample_rate(&self) -> f32 {
+        self.sample_rate
     }
 }
 
@@ -58,6 +65,7 @@ impl PluginFactory for Vst2Factory {
         tracing::info!("vst2 load: loading library {}", path.display());
         let host = Arc::new(Mutex::new(Vst2Host {
             block_size: std::sync::Mutex::new(512),
+            sample_rate: 48000.0,
         }));
         let mut loader = PluginLoader::load(path, host.clone())
             .map_err(|e| SpaphError::Plugin(e.to_string()))?;
@@ -138,6 +146,7 @@ impl PluginFactory for Vst2Factory {
             // Declared before `_instance` so the editor is dropped first.
             editor_slot: Arc::new(Mutex::new(editor.map(SendEditor))),
             _instance: inst,
+            host,
             opened: true,
             silence: Vec::new(),
             sample_rate: 48000.0,
@@ -196,6 +205,8 @@ pub struct Vst2Instance {
     /// The editor while no window is open; taken by `open_editor_session` and returned on close.
     editor_slot: Arc<Mutex<Option<SendEditor>>>,
     _instance: vst::host::PluginInstance,
+    /// Host callbacks, so the rate reported to the plugin tracks `set_sample_rate`.
+    host: Arc<Mutex<Vst2Host>>,
     /// effOpen has already been sent (at load); `init` must not send it again.
     opened: bool,
     /// Zeros used for input channels the caller does not provide. Grown on demand.
@@ -211,6 +222,9 @@ impl SpaphPluginInstance for Vst2Instance {
     }
     fn set_sample_rate(&mut self, sr: f64) {
         self.sample_rate = sr;
+        if let Ok(mut host) = self.host.lock() {
+            host.sample_rate = sr as f32;
+        }
         self._instance.set_sample_rate(sr as f32);
     }
     fn set_block_size(&mut self, n: usize) {
@@ -459,5 +473,16 @@ mod tests {
         let silent = 0x1000 as *const f32;
         assert_eq!(pad_input_pointers(&[a], 2, silent), vec![a, silent]);
         assert_eq!(pad_input_pointers(&[a], 3, silent), vec![a, silent, silent]);
+    }
+
+    #[test]
+    fn host_reports_its_sample_rate() {
+        use vst::host::Host;
+        let host = super::Vst2Host {
+            block_size: std::sync::Mutex::new(512),
+            sample_rate: 44100.0,
+        };
+        assert_eq!(host.get_sample_rate(), 44100.0);
+        assert_eq!(host.get_block_size(), 512);
     }
 }

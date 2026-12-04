@@ -178,6 +178,42 @@ Commands sent to `/spaph/command` (string argument) run on the console thread, s
 `plugin show` / `hide` work over OSC. Output is printed to the console. `quit` is ignored
 over OSC, and `midi listen` is skipped.
 
+### Diagnosing a plugin that crashes on load
+
+A plugin can crash the host while it is loading. On Windows a launcher started by
+double-clicking `start.bat` closes its console, so this looks like spaph exiting silently.
+Load the plugin in an isolated child process instead:
+
+```sh
+spaph --probe "C:\Program Files\Common Files\VST3\OB-Xd 3.vst3"
+```
+
+The child runs with debug logging, prints every load step, and the parent reports the exit
+or exception code (for example `0xC0000005` for an access violation). The last line before
+the crash shows where it happened. `--probe-class <ID>` selects a class in a bundle that
+contains several, and `--probe-com` initialises a COM/OLE apartment in the child (Windows)
+to test whether the plugin needs one.
+
+For a normal run, start spaph from a terminal rather than by double-clicking `start.bat`,
+use `--log-level debug`, and redirect the output to a file. On Windows,
+`procdump -e -ma spaph.exe` can also capture a crash dump for WinDbg.
+
+## Documentation
+
+Build the API docs, including private items, with source pages whose identifiers link to
+their definitions:
+
+```sh
+cargo run --package xtask -- docs
+```
+
+(or `cargo xtask docs` with the alias `xtask = "run --package xtask --"` in
+`.cargo/config.toml`). This opens the docs in the browser. `--no-open` only builds them, and any other arguments
+are passed to `cargo doc`. `--generate-link-to-definition` is still an unstable rustdoc
+feature, so the task uses nightly when it is installed and otherwise sets
+`RUSTC_BOOTSTRAP=1` on the current toolchain
+(`rustup toolchain install nightly` avoids that workaround).
+
 ## License
 
 GPLv3 or later.

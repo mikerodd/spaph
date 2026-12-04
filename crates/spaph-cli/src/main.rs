@@ -82,6 +82,22 @@ struct Cli {
     /// Web server port
     #[arg(long, default_value = "8080")]
     web_port: u16,
+
+    /// Load a plugin in an isolated child process and report where it fails (diagnostic)
+    #[arg(long, value_name = "PLUGIN")]
+    probe: Option<PathBuf>,
+
+    /// Audio class id to load with --probe (VST3 bundles with several classes)
+    #[arg(long, value_name = "CLASS_ID")]
+    probe_class: Option<String>,
+
+    /// Initialise COM (OLE, single-threaded apartment) in the probe child before loading
+    #[arg(long)]
+    probe_com: bool,
+
+    /// Internal: child side of --probe
+    #[arg(long, hide = true)]
+    probe_child: bool,
 }
 
 impl LogLevel {
@@ -2080,15 +2096,208 @@ fn load_startup_config(cli: &Cli) -> (Option<PathBuf>, Config) {
     (path, cfg)
 }
 
+/// Describe how a child process ended, including Windows exception codes.
+fn describe_exit(status: &std::process::ExitStatus) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            let name = match sig {
+                4 => "SIGILL",
+                6 => "SIGABRT",
+                7 => "SIGBUS",
+                8 => "SIGFPE",
+                11 => "SIGSEGV",
+                _ => "signal",
+            };
+            return format!("{} ({})", name, sig);
+        }
+    }
+    match status.code() {
+        Some(code) => format!("exit code {} (0x{:08X})", code, code as u32),
+        None => "terminated by an unknown mechanism".to_string(),
+    }
+}
+
+// winapi 0.3 does not bind OleInitialize in the features we enable.
+#[cfg(windows)]
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn OleInitialize(pv_reserved: *mut std::ffi::c_void) -> i32;
+}
+
+/// Initialise a single-threaded COM apartment on the current thread (Windows only).
+#[cfg(windows)]
+fn init_com_apartment() -> bool {
+    let hr = unsafe { OleInitialize(std::ptr::null_mut()) };
+    // S_OK (0) and S_FALSE (1) both succeed; S_FALSE means COM was already initialised.
+    if hr >= 0 {
+        true
+    } else {
+        eprintln!("probe: OleInitialize failed: HRESULT {:#010X}", hr as u32);
+        false
+    }
+}
+
+#[cfg(not(windows))]
+fn init_com_apartment() -> bool {
+    false
+}
+
+/// Load a plugin in a child process and report how that process ended.
+///
+/// A crashing plugin takes only the child down, so the parent can print the last step the
+/// child reached and the exit/exception code. This is the supported way to find out why a
+/// plugin makes spaph disappear on Windows, where a crash otherwise looks like a silent exit.
+fn run_probe(path: &Path, class_id: Option<&str>, com: bool) -> ! {
+    let exe = std::env::current_exe().unwrap_or_else(|e| {
+        eprintln!("probe: cannot find own executable: {}", e);
+        std::process::exit(2);
+    });
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--probe-child")
+        .arg("--probe")
+        .arg(path)
+        .arg("--log-level")
+        .arg("debug");
+    if let Some(cid) = class_id {
+        cmd.arg("--probe-class").arg(cid);
+    }
+    if com {
+        cmd.arg("--probe-com");
+    }
+    // No stdin: the child only loads the plugin, then exits. Plain text keeps the captured
+    // log readable when it is pasted into a bug report.
+    cmd.stdin(std::process::Stdio::null());
+    cmd.env("NO_COLOR", "1");
+    eprintln!("probe: loading {} in a child process", path.display());
+    if com {
+        eprintln!("probe: COM/OLE apartment enabled in the child");
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("probe: could not start child: {}", e);
+            std::process::exit(2);
+        }
+    };
+    eprintln!("probe: child pid {}", child.id());
+    let status = match child.wait() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("probe: could not wait for child: {}", e);
+            std::process::exit(2);
+        }
+    };
+    eprintln!("probe: child {}", describe_exit(&status));
+    if status.success() {
+        eprintln!("probe: plugin loaded and unloaded cleanly");
+        std::process::exit(0);
+    }
+    eprintln!("probe: plugin failed; the last log line above shows the step it reached");
+    std::process::exit(1);
+}
+
+/// Child side of `--probe`: load one plugin, print its info, unload it, then exit.
+fn run_probe_child(path: &Path, class_id: Option<&str>, com: bool) -> ! {
+    use spaph_plugin::PluginFactory;
+
+    if com {
+        let ok = init_com_apartment();
+        tracing::info!(
+            "probe: COM/OLE apartment {}",
+            if ok { "initialised" } else { "not initialised" }
+        );
+    }
+    tracing::info!("probe: loading {}", path.display());
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_vst3 = path.is_dir() || ext == "vst3";
+    tracing::info!("probe: format {}", if is_vst3 { "VST3" } else { "VST2" });
+    let loaded = if is_vst3 {
+        spaph_vst3::Vst3Factory.load_with_class(path, class_id)
+    } else {
+        spaph_vst2::Vst2Factory.load(path)
+    };
+    let mut instance = match loaded {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("probe: load failed: {}", e);
+            std::process::exit(3);
+        }
+    };
+    let (num_inputs, num_outputs) = {
+        let info = instance.info();
+        println!("probe: loaded '{}' by {}", info.name, info.vendor);
+        println!(
+            "probe:   {} inputs, {} outputs, {} parameters",
+            info.num_inputs,
+            info.num_outputs,
+            info.params.len()
+        );
+        (info.num_inputs as usize, info.num_outputs as usize)
+    };
+
+    // Exercise the same lifecycle the audio engine uses. A plugin can load fine and still
+    // crash when it is configured, activated or handed its first buffer.
+    tracing::info!("probe: setting 48000 Hz, 512 frames");
+    instance.set_sample_rate(48000.0);
+    instance.set_block_size(512);
+    tracing::info!("probe: activating");
+    if let Err(e) = instance.activate() {
+        eprintln!("probe: activate failed: {}", e);
+        std::process::exit(4);
+    }
+    if num_outputs > 0 {
+        tracing::info!("probe: processing one silent block");
+        let frames = 512;
+        let inputs_storage: Vec<Vec<f32>> = (0..num_inputs).map(|_| vec![0.0; frames]).collect();
+        let mut outputs_storage: Vec<Vec<f32>> =
+            (0..num_outputs).map(|_| vec![0.0; frames]).collect();
+        let inputs: Vec<&[f32]> = inputs_storage.iter().map(|c| c.as_slice()).collect();
+        let mut outputs: Vec<&mut [f32]> = outputs_storage
+            .iter_mut()
+            .map(|c| c.as_mut_slice())
+            .collect();
+        instance.process(&inputs, &mut outputs, frames);
+    } else {
+        tracing::info!("probe: no audio outputs; skipping process");
+    }
+    tracing::info!("probe: deactivating");
+    instance.deactivate();
+
+    tracing::info!("probe: lifecycle complete; unloading");
+    drop(instance);
+    tracing::info!("probe: unload complete");
+    std::process::exit(0);
+}
+
 fn init_logging(level: &str) {
     let filter_str = if level == "none" {
         "off".to_string()
     } else {
-        format!("{},pulseaudio=off,vst3_host=error,rustyline=off", level)
+        // `vst3-host` logs every load step at debug level. Do not hide those when the user
+        // asked for debug/trace output, or a crash while loading looks silent.
+        let vst3 = match level {
+            "trace" => "trace",
+            "debug" => "debug",
+            _ => "error",
+        };
+        format!("{},pulseaudio=off,vst3_host={},rustyline=off", level, vst3)
     };
     let filter = tracing_subscriber::EnvFilter::try_new(&filter_str)
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("off"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    // stderr is unbuffered, so the lines printed before a plugin crashes are not lost.
+    use std::io::IsTerminal;
+    let ansi = std::env::var_os("NO_COLOR").is_none() && std::io::stderr().is_terminal();
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(ansi)
+        .init();
 }
 
 /// Run a script line by line. Stops at the first failing command (returns its location),
@@ -2191,6 +2400,17 @@ fn main() {
         None => eprintln!("Simple Portable Audio Plugin Host - Debug build"),
     }
     let cli = Cli::parse();
+    // Diagnostic mode: load one plugin in a child process so a crash cannot take spaph down.
+    // Runs before the config/audio/OSC setup, so nothing else can interfere.
+    if let Some(path) = cli.probe.as_deref() {
+        let level = cli.log_level.map(|l| l.name()).unwrap_or("debug");
+        init_logging(level);
+        if cli.probe_child {
+            run_probe_child(path, cli.probe_class.as_deref(), cli.probe_com);
+        } else {
+            run_probe(path, cli.probe_class.as_deref(), cli.probe_com);
+        }
+    }
     let (config_path, mut cfg) = load_startup_config(&cli);
     let config_dir_path = config_path
         .as_deref()
@@ -2391,5 +2611,34 @@ mod tests {
         let err = match_device("usb", &names).unwrap_err();
         assert!(err.contains("more than one device"), "{err}");
         assert!(err.contains("[0] USB Audio A") && err.contains("[1] USB Audio B"), "{err}");
+    }
+
+    #[test]
+    fn probe_options_parse() {
+        use clap::Parser;
+        let cli = super::Cli::try_parse_from([
+            "spaph",
+            "--probe",
+            "/tmp/plugin.vst3",
+            "--probe-class",
+            "ABCD",
+            "--probe-com",
+        ])
+        .unwrap();
+        assert_eq!(cli.probe.as_deref(), Some(std::path::Path::new("/tmp/plugin.vst3")));
+        assert_eq!(cli.probe_class.as_deref(), Some("ABCD"));
+        assert!(cli.probe_com);
+        assert!(!cli.probe_child);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn describe_exit_names_a_crash_signal() {
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("kill -SEGV $$")
+            .status()
+            .unwrap();
+        assert!(super::describe_exit(&status).contains("SIGSEGV"));
     }
 }
