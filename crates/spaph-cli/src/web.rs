@@ -1,12 +1,15 @@
 use axum::{
-    extract::{Path, Query, State, WebSocketUpgrade, ws::{Message, WebSocket}},
+    Json, Router,
+    extract::{
+        Path, Query, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
     http::{HeaderValue, Method, StatusCode},
     response::IntoResponse,
     routing::{delete, get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::OnceLock};
 use tokio::sync::broadcast;
 
@@ -29,12 +32,21 @@ fn ok(data: Value) -> (StatusCode, Json<Value>) {
 }
 
 fn err(status: StatusCode, code: &str, msg: impl ToString) -> (StatusCode, Json<Value>) {
-    (status, Json(json!({"ok": false, "error": {"code": code, "message": msg.to_string()}})))
+    (
+        status,
+        Json(json!({"ok": false, "error": {"code": code, "message": msg.to_string()}})),
+    )
 }
 
-fn internal<E: ToString>(e: E) -> (StatusCode, Json<Value>) { err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e) }
-fn bad_request<E: ToString>(e: E) -> (StatusCode, Json<Value>) { err(StatusCode::BAD_REQUEST, "BAD_REQUEST", e) }
-fn not_found<E: ToString>(e: E) -> (StatusCode, Json<Value>) { err(StatusCode::NOT_FOUND, "NOT_FOUND", e) }
+fn internal<E: ToString>(e: E) -> (StatusCode, Json<Value>) {
+    err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e)
+}
+fn bad_request<E: ToString>(e: E) -> (StatusCode, Json<Value>) {
+    err(StatusCode::BAD_REQUEST, "BAD_REQUEST", e)
+}
+fn not_found<E: ToString>(e: E) -> (StatusCode, Json<Value>) {
+    err(StatusCode::NOT_FOUND, "NOT_FOUND", e)
+}
 
 /// Run a fallible operation on the console thread from a Tokio worker.
 async fn on_console<T, F>(f: F) -> std::result::Result<T, String>
@@ -49,16 +61,34 @@ where
     }
 }
 
-fn loaded_plugin_json(p: &spaph_core::PluginSummary, mgr: &spaph_core::PluginManager, audio_armed_ids: &[u32]) -> Value {
-    let midi = mgr.midi_connections(p.id).into_iter().map(|(port, ch)| json!({"port": port, "channel": ch})).collect::<Vec<_>>();
+fn loaded_plugin_json(
+    p: &spaph_core::PluginSummary,
+    mgr: &spaph_core::PluginManager,
+    audio_armed_ids: &[u32],
+) -> Value {
+    let midi = mgr
+        .midi_connections(p.id)
+        .into_iter()
+        .map(|(port, ch)| json!({"port": port, "channel": ch}))
+        .collect::<Vec<_>>();
     let audio_armed = audio_armed_ids.contains(&p.id);
-    let audio_output = if audio_armed { mgr.audio_device_name(p.id) } else { None };
+    let audio_output = if audio_armed {
+        mgr.audio_device_name(p.id)
+    } else {
+        None
+    };
     let path_str = p.path.to_string_lossy();
     let plugin_id = crate::web_plugin_id(&path_str, None::<&str>); // best-effort; VST3 class unknown in summary
     // Try to match by path+class_id from index
-    let plugin_id = crate::read_plugin_index().into_iter().find(|e| {
-        e.get("path").and_then(|v| v.as_str()) == Some(path_str.as_ref())
-    }).and_then(|e| e.get("web_id").and_then(|v| v.as_str()).map(|s| s.to_string())).unwrap_or(plugin_id);
+    let plugin_id = crate::read_plugin_index()
+        .into_iter()
+        .find(|e| e.get("path").and_then(|v| v.as_str()) == Some(path_str.as_ref()))
+        .and_then(|e| {
+            e.get("web_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or(plugin_id);
     json!({
         "id": p.id,
         "plugin_id": plugin_id,
@@ -75,12 +105,18 @@ async fn list_loaded() -> impl IntoResponse {
     let mgr = crate::manager().lock().unwrap();
     let list = mgr.list();
     let audio_armed = spaph_audio::active_ids();
-    let out: Vec<Value> = list.iter().map(|p| loaded_plugin_json(p, &mgr, &audio_armed)).collect();
+    let out: Vec<Value> = list
+        .iter()
+        .map(|p| loaded_plugin_json(p, &mgr, &audio_armed))
+        .collect();
     ok(json!(out))
 }
 
 #[derive(Deserialize, Default)]
-struct AvailableQuery { q: Option<String>, favorite: Option<String> }
+struct AvailableQuery {
+    q: Option<String>,
+    favorite: Option<String>,
+}
 
 fn is_fav(favs: &[Value], web_id: &str, path: &str, class_id: Option<&str>) -> bool {
     favs.iter().any(|f| {
@@ -96,7 +132,11 @@ async fn list_available(Query(q): Query<AvailableQuery>) -> impl IntoResponse {
     let entries = crate::read_plugin_index();
     let favs = crate::load_favorites();
     let ql = q.q.unwrap_or_default().to_lowercase();
-    let fav_only = q.favorite.as_deref().map(|s| s == "1" || s.eq_ignore_ascii_case("true")).unwrap_or(false);
+    let fav_only = q
+        .favorite
+        .as_deref()
+        .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
     let mut out = Vec::new();
     for e in entries {
         let web_id = e.get("web_id").and_then(|v| v.as_str()).unwrap_or("");
@@ -106,10 +146,14 @@ async fn list_available(Query(q): Query<AvailableQuery>) -> impl IntoResponse {
         let bundle = e.get("bundle_name").and_then(|v| v.as_str()).unwrap_or("");
         let format = e.get("format").and_then(|v| v.as_str()).unwrap_or("");
         let favorite = is_fav(&favs, web_id, path, class_id);
-        if fav_only && !favorite { continue; }
+        if fav_only && !favorite {
+            continue;
+        }
         if !ql.is_empty() {
             let hay = format!("{} {} {}", name, bundle, format).to_lowercase();
-            if !hay.contains(&ql) { continue; }
+            if !hay.contains(&ql) {
+                continue;
+            }
         }
         out.push(json!({
             "plugin_id": web_id,
@@ -124,20 +168,30 @@ async fn list_available(Query(q): Query<AvailableQuery>) -> impl IntoResponse {
 }
 
 #[derive(Deserialize)]
-struct LoadReq { plugin_id: String, alias: Option<String> }
+struct LoadReq {
+    plugin_id: String,
+    alias: Option<String>,
+}
 
 async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
     let Some(entry) = crate::find_index_entry_by_web_id(&req.plugin_id) else {
         return not_found(format!("unknown plugin_id: {}", req.plugin_id));
     };
-    let path = entry.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let class_id = entry.get("class_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let path = entry
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let class_id = entry
+        .get("class_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     let requested_id = req.plugin_id.clone();
     let alias = req.alias.clone();
     // Load on the console thread, exactly like `plugin load`, so the instance and its later
     // editor window share the thread they expect.
     let result = on_console(move || {
-        crate::load_plugin(
+        let id = crate::load_plugin(
             &std::path::PathBuf::from(&path),
             class_id.as_deref(),
             alias.as_deref(),
@@ -148,12 +202,20 @@ async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
         let p = mgr
             .list()
             .into_iter()
-            .last()
+            .find(|p| p.id == id)
             .ok_or_else(|| "loaded plugin was not registered".to_string())?;
         let mut obj = loaded_plugin_json(&p, &mgr, &audio_armed);
         // ensure exact plugin_id from request
         if let Value::Object(ref mut m) = obj {
             m.insert("plugin_id".into(), Value::String(requested_id));
+        }
+        // `open_editor_window` takes the manager lock again, so release it first: the mutex is
+        // not reentrant and this whole closure runs on the console thread.
+        drop(mgr);
+        // Show the plugin editor by default, like `plugin show`. A plugin without an editor (or
+        // a host that cannot open a window) must not fail the load itself.
+        if let Err(e) = crate::open_editor_window(id) {
+            tracing::warn!("could not open editor for plugin {}: {}", id, e);
         }
         Ok(obj)
     })
@@ -172,7 +234,10 @@ async fn unload_plugin(Path(id): Path<u32>) -> impl IntoResponse {
     // detach it from the audio graph, drop its links, and then remove it. This also
     // closes its editor on the console thread that owns the window.
     match on_console(move || crate::unload_plugin(id)).await {
-        Ok(()) => { emit_event("plugin.unloaded", json!({"id": id})); ok(json!({"id": id, "unloaded": true})) }
+        Ok(()) => {
+            emit_event("plugin.unloaded", json!({"id": id}));
+            ok(json!({"id": id, "unloaded": true}))
+        }
         Err(e) => not_found(e),
     }
 }
@@ -180,38 +245,86 @@ async fn unload_plugin(Path(id): Path<u32>) -> impl IntoResponse {
 async fn get_favorites() -> impl IntoResponse {
     let favs = crate::load_favorites();
     let index = crate::read_plugin_index();
-    let out: Vec<Value> = favs.iter().map(|f| {
-        let path = f.get("path").and_then(|v| v.as_str()).unwrap_or("");
-        let class_id = f.get("class_id").and_then(|v| v.as_str());
-        let plugin_id = f.get("plugin_id").and_then(|v| v.as_str()).map(|s| s.to_string())
-            .or_else(|| index.iter().find(|e| e.get("path").and_then(|v| v.as_str()) == Some(path) && e.get("class_id").and_then(|v| v.as_str()) == class_id).and_then(|e| e.get("web_id").and_then(|v| v.as_str()).map(|s| s.to_string())))
-            .unwrap_or_else(|| crate::web_plugin_id(path, class_id));
-        let name = f.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())
-            .or_else(|| index.iter().find(|e| e.get("web_id").and_then(|v| v.as_str()) == Some(&plugin_id)).and_then(|e| e.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())))
-            .unwrap_or_default();
-        json!({"plugin_id": plugin_id, "name": name})
-    }).collect();
+    let out: Vec<Value> = favs
+        .iter()
+        .map(|f| {
+            let path = f.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let class_id = f.get("class_id").and_then(|v| v.as_str());
+            let plugin_id = f
+                .get("plugin_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    index
+                        .iter()
+                        .find(|e| {
+                            e.get("path").and_then(|v| v.as_str()) == Some(path)
+                                && e.get("class_id").and_then(|v| v.as_str()) == class_id
+                        })
+                        .and_then(|e| {
+                            e.get("web_id")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string())
+                        })
+                })
+                .unwrap_or_else(|| crate::web_plugin_id(path, class_id));
+            let name = f
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    index
+                        .iter()
+                        .find(|e| e.get("web_id").and_then(|v| v.as_str()) == Some(&plugin_id))
+                        .and_then(|e| {
+                            e.get("name")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string())
+                        })
+                })
+                .unwrap_or_default();
+            json!({"plugin_id": plugin_id, "name": name})
+        })
+        .collect();
     ok(json!(out))
 }
 
 #[derive(Deserialize)]
-struct FavReq { plugin_id: String }
+struct FavReq {
+    plugin_id: String,
+}
 
 async fn add_favorite(Json(req): Json<FavReq>) -> impl IntoResponse {
     let Some(entry) = crate::find_index_entry_by_web_id(&req.plugin_id) else {
         return not_found(format!("unknown plugin_id: {}", req.plugin_id));
     };
-    let path = entry.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let class_id = entry.get("class_id").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let name = entry.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let path = entry
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let class_id = entry
+        .get("class_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let name = entry
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let mut favs = crate::load_favorites();
     let exists = favs.iter().any(|f| {
         f.get("plugin_id").and_then(|v| v.as_str()) == Some(&req.plugin_id)
-            || (f.get("path").and_then(|v| v.as_str()) == Some(&path) && f.get("class_id").and_then(|v| v.as_str()) == class_id.as_deref())
+            || (f.get("path").and_then(|v| v.as_str()) == Some(&path)
+                && f.get("class_id").and_then(|v| v.as_str()) == class_id.as_deref())
     });
     if !exists {
-        favs.push(json!({"plugin_id": req.plugin_id, "path": path, "class_id": class_id, "name": name}));
-        if let Err(e) = crate::save_favorites(&favs) { return internal(e); }
+        favs.push(
+            json!({"plugin_id": req.plugin_id, "path": path, "class_id": class_id, "name": name}),
+        );
+        if let Err(e) = crate::save_favorites(&favs) {
+            return internal(e);
+        }
     }
     ok(json!({"favorite": {"plugin_id": req.plugin_id}}))
 }
@@ -221,14 +334,18 @@ async fn remove_favorite(Path(plugin_id): Path<String>) -> impl IntoResponse {
     let before = favs.len();
     favs.retain(|f| {
         let fid = f.get("plugin_id").and_then(|v| v.as_str());
-        if let Some(fid) = fid { return fid != plugin_id; }
+        if let Some(fid) = fid {
+            return fid != plugin_id;
+        }
         // fallback old entry: compare by resolved id
         let path = f.get("path").and_then(|v| v.as_str()).unwrap_or("");
         let class_id = f.get("class_id").and_then(|v| v.as_str());
         crate::web_plugin_id(path, class_id) != plugin_id
     });
     if favs.len() != before {
-        if let Err(e) = crate::save_favorites(&favs) { return internal(e); }
+        if let Err(e) = crate::save_favorites(&favs) {
+            return internal(e);
+        }
     }
     ok(json!({"plugin_id": plugin_id, "removed": favs.len() != before}))
 }
@@ -254,7 +371,10 @@ async fn get_defaults() -> impl IntoResponse {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DefaultsReq { midi_input: Option<String>, audio_output: Option<String> }
+struct DefaultsReq {
+    midi_input: Option<String>,
+    audio_output: Option<String>,
+}
 
 async fn put_defaults(Json(req): Json<DefaultsReq>) -> impl IntoResponse {
     // Only midi_input and audio_output may be changed via API.
@@ -263,9 +383,12 @@ async fn put_defaults(Json(req): Json<DefaultsReq>) -> impl IntoResponse {
         cfg.defaults.midi_input = req.midi_input;
         cfg.defaults.audio_output = req.audio_output;
     }
-    if let Err(e) = crate::save_config_defaults() { return internal(e); }
+    if let Err(e) = crate::save_config_defaults() {
+        return internal(e);
+    }
     let cfg = crate::config().read().unwrap();
-    let data = json!({"midi_input": cfg.defaults.midi_input, "audio_output": cfg.defaults.audio_output});
+    let data =
+        json!({"midi_input": cfg.defaults.midi_input, "audio_output": cfg.defaults.audio_output});
     emit_event("defaults.changed", data.clone());
     ok(data)
 }
@@ -296,19 +419,26 @@ async fn handle_ws(mut socket: WebSocket, state: WebState) {
 }
 
 fn cors_layer(app: Router) -> Router {
-    use axum::middleware::Next;
     use axum::http::Request;
+    use axum::middleware::Next;
     async fn cors(req: Request<axum::body::Body>, next: Next) -> impl IntoResponse {
         if req.method() == Method::OPTIONS {
             let mut res = StatusCode::NO_CONTENT.into_response();
             let h = res.headers_mut();
             h.insert("Access-Control-Allow-Origin", HeaderValue::from_static("*"));
-            h.insert("Access-Control-Allow-Methods", HeaderValue::from_static("GET,POST,PUT,DELETE,OPTIONS"));
-            h.insert("Access-Control-Allow-Headers", HeaderValue::from_static("Content-Type"));
+            h.insert(
+                "Access-Control-Allow-Methods",
+                HeaderValue::from_static("GET,POST,PUT,DELETE,OPTIONS"),
+            );
+            h.insert(
+                "Access-Control-Allow-Headers",
+                HeaderValue::from_static("Content-Type"),
+            );
             return res;
         }
         let mut res = next.run(req).await;
-        res.headers_mut().insert("Access-Control-Allow-Origin", HeaderValue::from_static("*"));
+        res.headers_mut()
+            .insert("Access-Control-Allow-Origin", HeaderValue::from_static("*"));
         res
     }
     app.layer(axum::middleware::from_fn(cors))
@@ -351,7 +481,9 @@ fn web_dir() -> std::path::PathBuf {
 }
 
 pub async fn serve(port: u16) -> std::io::Result<()> {
-    let state = WebState { events: events().clone() };
+    let state = WebState {
+        events: events().clone(),
+    };
     let web = web_dir();
     if !web.is_dir() {
         eprintln!("warning: web client directory not found: {}", web.display());
@@ -368,7 +500,9 @@ pub async fn serve(port: u16) -> std::io::Result<()> {
         .route("/api/defaults", get(get_defaults).put(put_defaults))
         .route("/api/events", get(ws_events))
         .with_state(state)
-        .fallback_service(tower_http::services::ServeDir::new(web).append_index_html_on_directories(true));
+        .fallback_service(
+            tower_http::services::ServeDir::new(web).append_index_html_on_directories(true),
+        );
     let app = cors_layer(app);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));

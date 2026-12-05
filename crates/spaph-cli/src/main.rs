@@ -2,15 +2,15 @@
 mod web;
 
 use clap::{Parser, ValueEnum};
-use spaph_config::{Config, Overrides, ScriptLine};
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
+use rustyline::error::ReadlineError;
+use spaph_config::{Config, Overrides, ScriptLine};
+use spaph_core::PluginManager;
 use spaph_midi::{self, MidiEvent};
 use spaph_types::Result;
-use spaph_core::PluginManager;
+use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,15 +21,17 @@ struct AudioDefaults {
     device_index: Option<usize>,
 }
 
-static AUDIO_DEFAULTS: std::sync::OnceLock<std::sync::Mutex<AudioDefaults>> = std::sync::OnceLock::new();
-
+static AUDIO_DEFAULTS: std::sync::OnceLock<std::sync::Mutex<AudioDefaults>> =
+    std::sync::OnceLock::new();
 
 fn audio_defaults() -> &'static std::sync::Mutex<AudioDefaults> {
-    AUDIO_DEFAULTS.get_or_init(|| std::sync::Mutex::new(AudioDefaults {
-        sample_rate: None,
-        buffer_size: None,
-        device_index: None,
-    }))
+    AUDIO_DEFAULTS.get_or_init(|| {
+        std::sync::Mutex::new(AudioDefaults {
+            sample_rate: None,
+            buffer_size: None,
+            device_index: None,
+        })
+    })
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -154,7 +156,8 @@ pub(crate) fn config_path() -> Option<PathBuf> {
         .and_then(|p| p.clone())
         .or_else(|| config_dir().map(|d| d.join(spaph_config::DEFAULT_CONFIG_NAME)))
 }
-pub(crate) static CONFIG: std::sync::OnceLock<std::sync::RwLock<Config>> = std::sync::OnceLock::new();
+pub(crate) static CONFIG: std::sync::OnceLock<std::sync::RwLock<Config>> =
+    std::sync::OnceLock::new();
 
 pub(crate) fn config() -> &'static std::sync::RwLock<Config> {
     CONFIG.get().expect("config initialized")
@@ -220,8 +223,15 @@ fn match_device(token: &str, names: &[String]) -> std::result::Result<usize, Str
         [i] => Ok(*i),
         [] => Err(format!("no audio device matches '{}'", token)),
         _ => {
-            let list: Vec<String> = hits.iter().map(|&i| format!("[{}] {}", i, names[i])).collect();
-            Err(format!("audio device '{}' matches more than one device: {}", token, list.join(", ")))
+            let list: Vec<String> = hits
+                .iter()
+                .map(|&i| format!("[{}] {}", i, names[i]))
+                .collect();
+            Err(format!(
+                "audio device '{}' matches more than one device: {}",
+                token,
+                list.join(", ")
+            ))
         }
     }
 }
@@ -234,7 +244,11 @@ fn resolve_device_arg(token: &str) -> std::result::Result<usize, String> {
     match_device(token, &names)
 }
 
-pub(crate) fn load_plugin(path: &PathBuf, class_id: Option<&str>, alias: Option<&str>) -> Result<()> {
+pub(crate) fn load_plugin(
+    path: &PathBuf,
+    class_id: Option<&str>,
+    alias: Option<&str>,
+) -> Result<u32> {
     // Allow loading by name from the scanned index.
     let (path, class_id) = if !path.exists() && path.components().count() == 1 {
         let text = std::fs::read_to_string(plugin_index_path()).unwrap_or_default();
@@ -245,7 +259,10 @@ pub(crate) fn load_plugin(path: &PathBuf, class_id: Option<&str>, alias: Option<
                 let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("");
                 if name.eq_ignore_ascii_case(&path.to_string_lossy()) {
                     let p = PathBuf::from(e.get("path").and_then(|x| x.as_str()).unwrap_or(""));
-                    let cid = e.get("class_id").and_then(|x| x.as_str()).map(|s| s.to_string());
+                    let cid = e
+                        .get("class_id")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string());
                     found = Some((p, cid));
                     break;
                 }
@@ -259,7 +276,10 @@ pub(crate) fn load_plugin(path: &PathBuf, class_id: Option<&str>, alias: Option<
         (path.clone(), class_id.map(|s| s.to_string()))
     };
     tracing::info!("load: calling plugin loader for {}", path.display());
-    let id = manager().lock().unwrap().load_as_with_class(&path, alias, class_id.as_deref())?;
+    let id = manager()
+        .lock()
+        .unwrap()
+        .load_as_with_class(&path, alias, class_id.as_deref())?;
     tracing::info!("load: plugin registered as #{}", id);
     let mgr = manager().lock().unwrap();
     let summary = mgr.list().into_iter().find(|s| s.id == id).unwrap();
@@ -270,6 +290,15 @@ pub(crate) fn load_plugin(path: &PathBuf, class_id: Option<&str>, alias: Option<
     println!("Inputs:  {}", summary.num_inputs);
     println!("Outputs: {}", summary.num_outputs);
     println!("Params:  {}", summary.num_params);
+    // Show the plugin editor by default, like `plugin show`. Failure (no GUI, or no display)
+    // must not fail the load itself.
+    match open_editor_window(id) {
+        Ok(()) => println!(
+            "editor opened for plugin {} (plugin hide {} closes it)",
+            id, id
+        ),
+        Err(e) => eprintln!("warning: could not open editor for plugin {}: {}", id, e),
+    }
     // Auto-connect defaults if configured.
     if let Ok(cfg) = config().read() {
         if let Some(port) = &cfg.defaults.midi_input {
@@ -296,7 +325,7 @@ pub(crate) fn load_plugin(path: &PathBuf, class_id: Option<&str>, alias: Option<
             }
         }
     }
-    Ok(())
+    Ok(id)
 }
 
 pub(crate) fn plugin_index_path() -> PathBuf {
@@ -306,7 +335,12 @@ pub(crate) fn plugin_index_path() -> PathBuf {
 pub(crate) fn web_plugin_id(path: &str, class_id: Option<&str>) -> String {
     // Stable, deterministic, web-only opaque id. Not security.
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in path.as_bytes().iter().chain(std::iter::once(&0u8)).chain(class_id.unwrap_or("").as_bytes()) {
+    for b in path
+        .as_bytes()
+        .iter()
+        .chain(std::iter::once(&0u8))
+        .chain(class_id.unwrap_or("").as_bytes())
+    {
         h ^= *b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
@@ -316,12 +350,19 @@ pub(crate) fn web_plugin_id(path: &str, class_id: Option<&str>) -> String {
 #[cfg(feature = "web")]
 pub(crate) fn ensure_web_ids(entries: &mut [serde_json::Value]) {
     for e in entries {
-        let Some(obj) = e.as_object_mut() else { continue };
+        let Some(obj) = e.as_object_mut() else {
+            continue;
+        };
         let has = obj.get("web_id").and_then(|v| v.as_str()).is_some();
-        if has { continue; }
+        if has {
+            continue;
+        }
         let path = obj.get("path").and_then(|v| v.as_str()).unwrap_or("");
         let class_id = obj.get("class_id").and_then(|v| v.as_str());
-        obj.insert("web_id".into(), serde_json::Value::String(web_plugin_id(path, class_id)));
+        obj.insert(
+            "web_id".into(),
+            serde_json::Value::String(web_plugin_id(path, class_id)),
+        );
     }
 }
 
@@ -329,14 +370,20 @@ pub(crate) fn ensure_web_ids(entries: &mut [serde_json::Value]) {
 pub(crate) fn read_plugin_index() -> Vec<serde_json::Value> {
     let text = std::fs::read_to_string(plugin_index_path()).unwrap_or_default();
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    let mut entries = v.get_mut("entries").and_then(|e| e.as_array_mut()).map(|a| std::mem::take(a)).unwrap_or_default();
+    let mut entries = v
+        .get_mut("entries")
+        .and_then(|e| e.as_array_mut())
+        .map(|a| std::mem::take(a))
+        .unwrap_or_default();
     ensure_web_ids(&mut entries);
     entries
 }
 
 #[cfg(feature = "web")]
 pub(crate) fn find_index_entry_by_web_id(web_id: &str) -> Option<serde_json::Value> {
-    read_plugin_index().into_iter().find(|e| e.get("web_id").and_then(|v| v.as_str()) == Some(web_id))
+    read_plugin_index()
+        .into_iter()
+        .find(|e| e.get("web_id").and_then(|v| v.as_str()) == Some(web_id))
 }
 
 pub(crate) fn scan_plugins() -> Result<()> {
@@ -348,15 +395,24 @@ pub(crate) fn scan_plugins() -> Result<()> {
     let mut entries = Vec::new();
     for root in &cfg.plugin_dirs {
         let root = spaph_config::expand_home(root);
-        if !root.exists() { continue; }
+        if !root.exists() {
+            continue;
+        }
         let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
-            let rd = match std::fs::read_dir(&dir) { Ok(r) => r, Err(_) => continue };
+            let rd = match std::fs::read_dir(&dir) {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
             for ent in rd.flatten() {
                 let p = ent.path();
                 if p.is_dir() {
                     if p.extension().map(|e| e == "vst3").unwrap_or(false) {
-                        let bundle = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                        let bundle = p
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_string();
                         let classes = spaph_vst3::list_classes(&p).unwrap_or_default();
                         if classes.is_empty() {
                             let path = p.display().to_string();
@@ -370,16 +426,28 @@ pub(crate) fn scan_plugins() -> Result<()> {
                         continue;
                     }
                     if p.extension().map(|e| e == "lv2").unwrap_or(false) {
-                        let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                        let name = p
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_string();
                         let path = p.display().to_string();
                         entries.push(serde_json::json!({"web_id": web_plugin_id(&path, None), "name": name, "format": "LV2", "path": path}));
                         continue;
                     }
                     stack.push(p);
                 } else {
-                    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                    let ext = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_lowercase();
                     if ext == "so" || ext == "dll" || ext == "vst" {
-                        let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                        let name = p
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_string();
                         let path = p.display().to_string();
                         entries.push(serde_json::json!({"web_id": web_plugin_id(&path, None), "name": name, "format": "VST2", "path": path}));
                     }
@@ -388,19 +456,37 @@ pub(crate) fn scan_plugins() -> Result<()> {
         }
     }
     let index = serde_json::json!({"version": 1, "entries": entries});
-    std::fs::create_dir_all(state_dir()).map_err(|e| spaph_types::SpaphError::Plugin(format!("cannot create state directory {}: {}", state_dir().display(), e)))?;
-    std::fs::write(plugin_index_path(), serde_json::to_string_pretty(&index).unwrap()).map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
-    println!("Scanned {} plugins -> {}", entries.len(), plugin_index_path().display());
+    std::fs::create_dir_all(state_dir()).map_err(|e| {
+        spaph_types::SpaphError::Plugin(format!(
+            "cannot create state directory {}: {}",
+            state_dir().display(),
+            e
+        ))
+    })?;
+    std::fs::write(
+        plugin_index_path(),
+        serde_json::to_string_pretty(&index).unwrap(),
+    )
+    .map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
+    println!(
+        "Scanned {} plugins -> {}",
+        entries.len(),
+        plugin_index_path().display()
+    );
     Ok(())
 }
 
 fn list_available(pattern: Option<&str>) -> Result<()> {
     let path = plugin_index_path();
-    let text = std::fs::read_to_string(&path).map_err(|e| spaph_types::SpaphError::Plugin(format!("no index (run 'plugin scan'): {}", e)))?;
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        spaph_types::SpaphError::Plugin(format!("no index (run 'plugin scan'): {}", e))
+    })?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
     if let Some(entries) = v.get("entries").and_then(|e| e.as_array()) {
-        let filtered: Vec<&serde_json::Value> = entries.iter().filter(|e| {
-            match pattern {
+        let filtered: Vec<&serde_json::Value> = entries
+            .iter()
+            .filter(|e| match pattern {
                 None => true,
                 Some(p) => {
                     let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("");
@@ -408,8 +494,8 @@ fn list_available(pattern: Option<&str>) -> Result<()> {
                     let lower = p.to_lowercase();
                     name.to_lowercase().contains(&lower) || bundle.to_lowercase().contains(&lower)
                 }
-            }
-        }).collect();
+            })
+            .collect();
         println!("{} matching plugins:", filtered.len());
         for e in filtered {
             let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("?");
@@ -428,27 +514,42 @@ pub(crate) fn fav_file_path() -> PathBuf {
 pub(crate) fn load_favorites() -> Vec<serde_json::Value> {
     let text = std::fs::read_to_string(fav_file_path()).unwrap_or_default();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    v.get("favorites").and_then(|x| x.as_array()).cloned().unwrap_or_default()
+    v.get("favorites")
+        .and_then(|x| x.as_array())
+        .cloned()
+        .unwrap_or_default()
 }
 
 pub(crate) fn save_favorites(favs: &[serde_json::Value]) -> Result<()> {
     let index = serde_json::json!({"version": 1, "favorites": favs});
-    std::fs::create_dir_all(state_dir()).map_err(|e| spaph_types::SpaphError::Plugin(format!("cannot create state directory {}: {}", state_dir().display(), e)))?;
-    std::fs::write(fav_file_path(), serde_json::to_string_pretty(&index).unwrap()).map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
+    std::fs::create_dir_all(state_dir()).map_err(|e| {
+        spaph_types::SpaphError::Plugin(format!(
+            "cannot create state directory {}: {}",
+            state_dir().display(),
+            e
+        ))
+    })?;
+    std::fs::write(
+        fav_file_path(),
+        serde_json::to_string_pretty(&index).unwrap(),
+    )
+    .map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
     Ok(())
 }
 
 #[cfg(feature = "web")]
 pub(crate) fn save_config_defaults() -> std::result::Result<(), String> {
-    let Some(path) = config_path() else { return Err("no config file path".into()); };
+    let Some(path) = config_path() else {
+        return Err("no config file path".into());
+    };
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
     }
     let cfg = config().read().map_err(|e| e.to_string())?.clone();
     let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
     std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {}", path.display(), e))
 }
-
 
 fn resolve_plugin_ref(token: &str) -> Result<(String, Option<String>, String)> {
     // returns (path, class_id, name)
@@ -457,7 +558,11 @@ fn resolve_plugin_ref(token: &str) -> Result<(String, Option<String>, String)> {
         None => (token.to_string(), None),
     };
     if std::path::Path::new(&path_str).exists() || path_str.contains('/') {
-        let name = std::path::Path::new(&path_str).file_stem().and_then(|s| s.to_str()).unwrap_or(&path_str).to_string();
+        let name = std::path::Path::new(&path_str)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&path_str)
+            .to_string();
         return Ok((path_str, class_id, name));
     }
     // search index by name
@@ -467,13 +572,24 @@ fn resolve_plugin_ref(token: &str) -> Result<(String, Option<String>, String)> {
         for e in entries {
             let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("");
             if name.eq_ignore_ascii_case(&path_str) {
-                let path = e.get("path").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                let cid = e.get("class_id").and_then(|x| x.as_str()).map(|s| s.to_string()).or(class_id);
+                let path = e
+                    .get("path")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let cid = e
+                    .get("class_id")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string())
+                    .or(class_id);
                 return Ok((path, cid, name.to_string()));
             }
         }
     }
-    Err(spaph_types::SpaphError::Plugin(format!("plugin not found: {}", token)))
+    Err(spaph_types::SpaphError::Plugin(format!(
+        "plugin not found: {}",
+        token
+    )))
 }
 
 fn fav_add(token: &str) -> Result<()> {
@@ -481,8 +597,8 @@ fn fav_add(token: &str) -> Result<()> {
     let mut favs = load_favorites();
     // dedup
     let exists = favs.iter().any(|f| {
-        f.get("path").and_then(|x| x.as_str()) == Some(&path) &&
-        f.get("class_id").and_then(|x| x.as_str()) == class_id.as_deref()
+        f.get("path").and_then(|x| x.as_str()) == Some(&path)
+            && f.get("class_id").and_then(|x| x.as_str()) == class_id.as_deref()
     });
     if !exists {
         favs.push(serde_json::json!({"path": path, "class_id": class_id, "name": name}));
@@ -495,12 +611,13 @@ fn fav_add(token: &str) -> Result<()> {
 }
 
 fn fav_remove(token: &str) -> Result<()> {
-    let (path, class_id, _) = resolve_plugin_ref(token).unwrap_or((token.to_string(), None, token.to_string()));
+    let (path, class_id, _) =
+        resolve_plugin_ref(token).unwrap_or((token.to_string(), None, token.to_string()));
     let mut favs = load_favorites();
     let before = favs.len();
     favs.retain(|f| {
-        !(f.get("path").and_then(|x| x.as_str()) == Some(&path) &&
-          f.get("class_id").and_then(|x| x.as_str()) == class_id.as_deref())
+        !(f.get("path").and_then(|x| x.as_str()) == Some(&path)
+            && f.get("class_id").and_then(|x| x.as_str()) == class_id.as_deref())
     });
     save_favorites(&favs)?;
     println!("Removed {} favorite(s)", before - favs.len());
@@ -531,7 +648,9 @@ fn print_help() {
     println!("spaph - Simple Portable Audio Plugins Host");
     println!("Commands:");
     println!("  help                          Show this help");
-    println!("  plugin load <path> [as <name>] Load a plugin and display its interface; optional alias");
+    println!(
+        "  plugin load <path> [as <name>] Load a plugin and display its interface; optional alias"
+    );
     println!("  plugin fav add <name-or-path>   Add a plugin to favorites");
     println!("  plugin fav remove <name-or-path> Remove a plugin from favorites");
     println!("  plugin list fav                 List favorite plugins");
@@ -539,10 +658,16 @@ fn print_help() {
     println!("  plugin available [pattern]     List available plugins from the index");
     println!("  plugin classes <path>          List the plugin classes contained in a VST3 bundle");
     println!("  plugin list                   List loaded plugins");
-    println!("  plugin unload <id|all>        Unload a plugin by id or alias, or all plugins (also disconnects MIDI and audio)");
-    println!("  plugin show <id>              Open plugin editor window (VST2 and VST3); prompt stays usable");
+    println!(
+        "  plugin unload <id|all>        Unload a plugin by id or alias, or all plugins (also disconnects MIDI and audio)"
+    );
+    println!(
+        "  plugin show <id>              Open plugin editor window (VST2 and VST3); prompt stays usable"
+    );
     println!("  plugin hide <id>              Close plugin editor window");
-    println!("  plugin connect <src> <dst>    Feed plugin <src>'s output into plugin <dst>'s audio input");
+    println!(
+        "  plugin connect <src> <dst>    Feed plugin <src>'s output into plugin <dst>'s audio input"
+    );
     println!("  plugin disconnect <dst>       Remove the audio input link of plugin <dst>");
     println!("  plugin preset list <id>       List presets of a plugin");
     println!("  plugin preset select <id> <n> Select a preset (1-based)");
@@ -554,7 +679,9 @@ fn print_help() {
     println!("  plugin param set <id> <idx|volume> <value>  Set a parameter or volume");
     println!("  midi list                     List MIDI input ports");
     println!("  midi listen <port> [ch]       Capture MIDI input, optional channel filter 1..=16");
-    println!("  midi connect <port> <id> [ch] Connect a MIDI input to a plugin, optional channel filter");
+    println!(
+        "  midi connect <port> <id> [ch] Connect a MIDI input to a plugin, optional channel filter"
+    );
     println!("  midi disconnect               Stop all MIDI connections");
     println!("  midi stats [reset]            Show or reset MIDI event counters");
     println!("  midi disconnect <port> <id> [ch]  Disconnect one MIDI connection");
@@ -565,7 +692,9 @@ fn print_help() {
     println!("  volume [<id>] <level>         Set host-side output gain (per plugin)");
     println!("  master <level>                Set master output gain");
     println!("  disconnect                    Stop all audio and MIDI connections");
-    println!("  load <script> [name=value...] Run a script file (relative to the config file folder), passing its parameters");
+    println!(
+        "  load <script> [name=value...] Run a script file (relative to the config file folder), passing its parameters"
+    );
     println!("  quit | exit                   Exit the shell");
 }
 
@@ -576,10 +705,33 @@ fn midi_name(ev: &MidiEvent) -> String {
     }
     let status = ev.data[0];
     match status & 0xF0 {
-        0x90 => format!("ts={} NoteOn ch{} note{} vel{}", ev.timestamp, status & 0x0F, ev.data.get(1).copied().unwrap_or(0), ev.data.get(2).copied().unwrap_or(0)),
-        0x80 => format!("ts={} NoteOff ch{} note{} vel{}", ev.timestamp, status & 0x0F, ev.data.get(1).copied().unwrap_or(0), ev.data.get(2).copied().unwrap_or(0)),
-        0xB0 => format!("ts={} CC ch{} ctrl{} val{}", ev.timestamp, status & 0x0F, ev.data.get(1).copied().unwrap_or(0), ev.data.get(2).copied().unwrap_or(0)),
-        0xC0 => format!("ts={} ProgramChange ch{} prog{}", ev.timestamp, status & 0x0F, ev.data.get(1).copied().unwrap_or(0)),
+        0x90 => format!(
+            "ts={} NoteOn ch{} note{} vel{}",
+            ev.timestamp,
+            status & 0x0F,
+            ev.data.get(1).copied().unwrap_or(0),
+            ev.data.get(2).copied().unwrap_or(0)
+        ),
+        0x80 => format!(
+            "ts={} NoteOff ch{} note{} vel{}",
+            ev.timestamp,
+            status & 0x0F,
+            ev.data.get(1).copied().unwrap_or(0),
+            ev.data.get(2).copied().unwrap_or(0)
+        ),
+        0xB0 => format!(
+            "ts={} CC ch{} ctrl{} val{}",
+            ev.timestamp,
+            status & 0x0F,
+            ev.data.get(1).copied().unwrap_or(0),
+            ev.data.get(2).copied().unwrap_or(0)
+        ),
+        0xC0 => format!(
+            "ts={} ProgramChange ch{} prog{}",
+            ev.timestamp,
+            status & 0x0F,
+            ev.data.get(1).copied().unwrap_or(0)
+        ),
         _ => format!("ts={} bytes {:?}", ev.timestamp, ev.data),
     }
 }
@@ -668,7 +820,10 @@ pub(crate) fn midi_connect(port: String, plugin_id: u32, channel: Option<u8>) {
         }
     };
     let port_name = if let Ok(idx) = port.parse::<usize>() {
-        spaph_midi::list_input_ports().ok().and_then(|ps| ps.get(idx).cloned()).unwrap_or_else(|| port.clone())
+        spaph_midi::list_input_ports()
+            .ok()
+            .and_then(|ps| ps.get(idx).cloned())
+            .unwrap_or_else(|| port.clone())
     } else {
         port.clone()
     };
@@ -694,16 +849,26 @@ pub(crate) fn midi_connect(port: String, plugin_id: u32, channel: Option<u8>) {
             Ok(l) => l,
             Err(e) => {
                 cmd_err!("error: {}", e);
-                manager().lock().unwrap().remove_midi_connection(plugin_id, &port_name_for_thread, channel);
+                manager().lock().unwrap().remove_midi_connection(
+                    plugin_id,
+                    &port_name_for_thread,
+                    channel,
+                );
                 return;
             }
         };
-        println!("midi connected (port {}) to plugin {}", port_clone, plugin_id);
+        println!(
+            "midi connected (port {}) to plugin {}",
+            port_clone, plugin_id
+        );
         loop {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            match listener.rx.recv_timeout(std::time::Duration::from_millis(100)) {
+            match listener
+                .rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+            {
                 Ok(ev) => {
                     spaph_audio::midi_stats::on_received();
                     if midi_matches(&ev.data, channel) {
@@ -756,11 +921,15 @@ fn scan_presets(dir: &PathBuf) {
     }
 }
 
-static OSC_STOP: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> = std::sync::OnceLock::new();
-static OSC_THREAD: std::sync::OnceLock<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>> = std::sync::OnceLock::new();
+static OSC_STOP: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
+    std::sync::OnceLock::new();
+static OSC_THREAD: std::sync::OnceLock<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>> =
+    std::sync::OnceLock::new();
 
 fn osc_stop() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
-    OSC_STOP.get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))).clone()
+    OSC_STOP
+        .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
+        .clone()
 }
 fn osc_thread_slot() -> &'static std::sync::Mutex<Option<std::thread::JoinHandle<()>>> {
     OSC_THREAD.get_or_init(|| std::sync::Mutex::new(None))
@@ -864,7 +1033,11 @@ fn sync_links() {
 fn attach_to_graph(id: u32) {
     let handles = {
         let mgr = manager().lock().unwrap();
-        (mgr.get_instance(id), mgr.get_gain_handle(id), mgr.get_midi_queue(id))
+        (
+            mgr.get_instance(id),
+            mgr.get_gain_handle(id),
+            mgr.get_midi_queue(id),
+        )
     };
     if let (Some(inst), Some(gain), Some(queue)) = handles {
         let _ = spaph_audio::attach(id, inst, gain, queue, false);
@@ -873,7 +1046,11 @@ fn attach_to_graph(id: u32) {
 
 /// `plugin connect <src> <dst>`: validate in the manager, then add both ends to the graph.
 fn connect_plugins(src: u32, dst: u32) -> std::result::Result<(), String> {
-    manager().lock().unwrap().connect(src, dst).map_err(|e| e.to_string())?;
+    manager()
+        .lock()
+        .unwrap()
+        .connect(src, dst)
+        .map_err(|e| e.to_string())?;
     attach_to_graph(src);
     attach_to_graph(dst);
     sync_links();
@@ -882,14 +1059,24 @@ fn connect_plugins(src: u32, dst: u32) -> std::result::Result<(), String> {
 
 /// `plugin disconnect <dst>`: remove the input link of `dst`.
 fn disconnect_plugin(dst: u32) -> std::result::Result<(), String> {
-    manager().lock().unwrap().disconnect(dst).map_err(|e| e.to_string())?;
+    manager()
+        .lock()
+        .unwrap()
+        .disconnect(dst)
+        .map_err(|e| e.to_string())?;
     sync_links();
     Ok(())
 }
 
 /// `plugin unload all`: unload every plugin, reporting each failure.
 fn unload_all_plugins() {
-    let ids: Vec<u32> = manager().lock().unwrap().list().iter().map(|p| p.id).collect();
+    let ids: Vec<u32> = manager()
+        .lock()
+        .unwrap()
+        .list()
+        .iter()
+        .map(|p| p.id)
+        .collect();
     if ids.is_empty() {
         println!("no plugins to unload");
         return;
@@ -921,9 +1108,16 @@ fn disconnect_audio(plugin_id: Option<u32>, dev: Option<&str>) -> std::result::R
                 return Err(format!("plugin {} is not connected to audio", id));
             }
             if let Some(dev) = dev {
-                let name = manager().lock().unwrap().audio_device_name(id).unwrap_or_default();
+                let name = manager()
+                    .lock()
+                    .unwrap()
+                    .audio_device_name(id)
+                    .unwrap_or_default();
                 if dev != name {
-                    return Err(format!("plugin {} is not connected to audio device '{}'", id, dev));
+                    return Err(format!(
+                        "plugin {} is not connected to audio device '{}'",
+                        id, dev
+                    ));
                 }
             }
             let _ = spaph_audio::disarm(id);
@@ -943,7 +1137,9 @@ static STDIN_THREAD: std::sync::OnceLock<std::sync::Mutex<Option<std::thread::Jo
     std::sync::OnceLock::new();
 
 fn stdin_stop() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
-    STDIN_STOP.get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))).clone()
+    STDIN_STOP
+        .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
+        .clone()
 }
 fn stdin_thread_slot() -> &'static std::sync::Mutex<Option<std::thread::JoinHandle<()>>> {
     STDIN_THREAD.get_or_init(|| std::sync::Mutex::new(None))
@@ -985,9 +1181,9 @@ fn close_stdin() {
     }
     #[cfg(windows)]
     unsafe {
+        use winapi::um::handleapi::CloseHandle;
         use winapi::um::processenv::GetStdHandle;
         use winapi::um::winbase::STD_INPUT_HANDLE;
-        use winapi::um::handleapi::CloseHandle;
         let handle = GetStdHandle(STD_INPUT_HANDLE);
         CloseHandle(handle);
     }
@@ -1024,7 +1220,9 @@ const EDITOR_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 static CONSOLE_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
 
 fn on_console_thread() -> bool {
-    CONSOLE_THREAD.get().map_or(false, |id| *id == std::thread::current().id())
+    CONSOLE_THREAD
+        .get()
+        .map_or(false, |id| *id == std::thread::current().id())
 }
 
 /// An open editor window. Only ever touched on the console thread.
@@ -1056,7 +1254,11 @@ fn open_editor_window(pid: u32) -> std::result::Result<(), String> {
         .get_instance(pid)
         .ok_or_else(|| format!("plugin {} not found", pid))?;
     // The instance lock is held only while the window is created, not while it is open.
-    let session = inst.lock().unwrap().open_editor_session().map_err(|e| e.to_string())?;
+    let session = inst
+        .lock()
+        .unwrap()
+        .open_editor_session()
+        .map_err(|e| e.to_string())?;
     editors().lock().unwrap().insert(pid, OpenEditor(session));
     Ok(())
 }
@@ -1167,7 +1369,9 @@ pub(crate) fn run_line(line: &str) -> bool {
         "help" => print_help(),
         "plugin" => {
             if parts.len() < 2 {
-                cmd_err!("usage: plugin <load|list|unload|show|hide|connect|disconnect|preset|param|volume> ...");
+                cmd_err!(
+                    "usage: plugin <load|list|unload|show|hide|connect|disconnect|preset|param|volume> ..."
+                );
             } else {
                 match parts[1].as_str() {
                     "load" => {
@@ -1209,11 +1413,15 @@ pub(crate) fn run_line(line: &str) -> bool {
                         }
                     }
                     "scan" => {
-                        if let Err(e) = scan_plugins() { cmd_err!("error: {}", e); }
+                        if let Err(e) = scan_plugins() {
+                            cmd_err!("error: {}", e);
+                        }
                     }
                     "available" => {
                         let pattern = parts.get(2).map(|s| s.as_str());
-                        if let Err(e) = list_available(pattern) { cmd_err!("error: {}", e); }
+                        if let Err(e) = list_available(pattern) {
+                            cmd_err!("error: {}", e);
+                        }
                     }
                     "fav" => {
                         if parts.len() < 3 {
@@ -1221,15 +1429,23 @@ pub(crate) fn run_line(line: &str) -> bool {
                         } else {
                             match parts[2].as_str() {
                                 "add" => {
-                                    if parts.len() < 4 { cmd_err!("usage: plugin fav add <name-or-path>"); }
-                                    else if let Err(e) = fav_add(&parts[3]) { cmd_err!("error: {}", e); }
+                                    if parts.len() < 4 {
+                                        cmd_err!("usage: plugin fav add <name-or-path>");
+                                    } else if let Err(e) = fav_add(&parts[3]) {
+                                        cmd_err!("error: {}", e);
+                                    }
                                 }
                                 "remove" => {
-                                    if parts.len() < 4 { cmd_err!("usage: plugin fav remove <name-or-path>"); }
-                                    else if let Err(e) = fav_remove(&parts[3]) { cmd_err!("error: {}", e); }
+                                    if parts.len() < 4 {
+                                        cmd_err!("usage: plugin fav remove <name-or-path>");
+                                    } else if let Err(e) = fav_remove(&parts[3]) {
+                                        cmd_err!("error: {}", e);
+                                    }
                                 }
                                 "list" => {
-                                    if let Err(e) = fav_list() { cmd_err!("error: {}", e); }
+                                    if let Err(e) = fav_list() {
+                                        cmd_err!("error: {}", e);
+                                    }
                                 }
                                 _ => cmd_err!("usage: plugin fav <add|remove|list>"),
                             }
@@ -1239,39 +1455,74 @@ pub(crate) fn run_line(line: &str) -> bool {
                         let sub = parts.get(2).map(|s| s.as_str()).unwrap_or("loaded");
                         let pattern = parts.get(3).map(|s| s.as_str());
                         if sub == "fav" || sub == "favourite" || sub == "favorite" {
-                            if let Err(e) = fav_list() { cmd_err!("error: {}", e); }
-                        } else if sub == "available" || sub == "avail" {
-                            if let Err(e) = list_available(pattern) { cmd_err!("error: {}", e); }
-                        } else {
-                        let mgr = manager().lock().unwrap();
-                        let list = mgr.list();
-                        // snapshot midi connections and audio armed status
-                        let midi_info: Vec<(u32, Vec<(String, Option<u8>)>)> = list.iter().map(|p| (p.id, mgr.midi_connections(p.id))).collect();
-                        let audio_armed = spaph_audio::active_ids();
-                        drop(mgr);
-                        if list.is_empty() {
-                            println!("(no plugins loaded)");
-                        } else {
-                            for p in list {
-                                let midi = midi_info.iter().find(|(id, _)| *id == p.id).map(|(_, c)| c.clone()).unwrap_or_default();
-                                let midi_str = if midi.is_empty() {
-                                    "none".to_string()
-                                } else {
-                                    midi.iter().map(|(port, ch)| match ch {
-                                        Some(c) => format!("{} (ch{})", port, c),
-                                        None => format!("{} (all)", port),
-                                    }).collect::<Vec<_>>().join(", ")
-                                };
-                                let audio_str = if audio_armed.contains(&p.id) {
-                                    manager().lock().unwrap().audio_device_name(p.id).unwrap_or_else(|| "yes".to_string())
-                                } else {
-                                    "no".to_string()
-                                };
-                                let alias_str = p.alias.as_ref().map(|a| format!(" as {}", a)).unwrap_or_default();
-                                let input_str = p.input_from.map(|s| format!(" | input: #{}", s)).unwrap_or_default();
-                                println!("  #{}{} {} ({:?}) - {} params{} | midi: {} | audio: {}", p.id, alias_str, p.name, p.format, p.num_params, input_str, midi_str, audio_str);
+                            if let Err(e) = fav_list() {
+                                cmd_err!("error: {}", e);
                             }
-                        }
+                        } else if sub == "available" || sub == "avail" {
+                            if let Err(e) = list_available(pattern) {
+                                cmd_err!("error: {}", e);
+                            }
+                        } else {
+                            let mgr = manager().lock().unwrap();
+                            let list = mgr.list();
+                            // snapshot midi connections and audio armed status
+                            let midi_info: Vec<(u32, Vec<(String, Option<u8>)>)> = list
+                                .iter()
+                                .map(|p| (p.id, mgr.midi_connections(p.id)))
+                                .collect();
+                            let audio_armed = spaph_audio::active_ids();
+                            drop(mgr);
+                            if list.is_empty() {
+                                println!("(no plugins loaded)");
+                            } else {
+                                for p in list {
+                                    let midi = midi_info
+                                        .iter()
+                                        .find(|(id, _)| *id == p.id)
+                                        .map(|(_, c)| c.clone())
+                                        .unwrap_or_default();
+                                    let midi_str = if midi.is_empty() {
+                                        "none".to_string()
+                                    } else {
+                                        midi.iter()
+                                            .map(|(port, ch)| match ch {
+                                                Some(c) => format!("{} (ch{})", port, c),
+                                                None => format!("{} (all)", port),
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join(", ")
+                                    };
+                                    let audio_str = if audio_armed.contains(&p.id) {
+                                        manager()
+                                            .lock()
+                                            .unwrap()
+                                            .audio_device_name(p.id)
+                                            .unwrap_or_else(|| "yes".to_string())
+                                    } else {
+                                        "no".to_string()
+                                    };
+                                    let alias_str = p
+                                        .alias
+                                        .as_ref()
+                                        .map(|a| format!(" as {}", a))
+                                        .unwrap_or_default();
+                                    let input_str = p
+                                        .input_from
+                                        .map(|s| format!(" | input: #{}", s))
+                                        .unwrap_or_default();
+                                    println!(
+                                        "  #{}{} {} ({:?}) - {} params{} | midi: {} | audio: {}",
+                                        p.id,
+                                        alias_str,
+                                        p.name,
+                                        p.format,
+                                        p.num_params,
+                                        input_str,
+                                        midi_str,
+                                        audio_str
+                                    );
+                                }
+                            }
                         }
                     }
                     "connect" => {
@@ -1320,7 +1571,10 @@ pub(crate) fn run_line(line: &str) -> bool {
                             cmd_err!("usage: plugin show <plugin_id>");
                         } else if let Some(pid) = resolve_plugin_arg(&parts[2]) {
                             match open_editor_window(pid) {
-                                Ok(()) => println!("editor opened for plugin {} (plugin hide {} closes it)", pid, pid),
+                                Ok(()) => println!(
+                                    "editor opened for plugin {} (plugin hide {} closes it)",
+                                    pid, pid
+                                ),
                                 Err(e) => cmd_err!("error: {}", e),
                             }
                         } else {
@@ -1372,16 +1626,29 @@ pub(crate) fn run_line(line: &str) -> bool {
                                     // plugin preset select <plugin_id> <preset_id>
                                     // rebuild a pseudo-parts for parse_select_args compatibility is awkward; parse directly:
                                     if parts.len() < 5 {
-                                        cmd_err!("usage: plugin preset select <plugin_id> <preset_id>");
-                                    } else if let (Some(pid), Ok(preset)) = (resolve_plugin_arg(&parts[3]), parts[4].parse::<u32>()) {
+                                        cmd_err!(
+                                            "usage: plugin preset select <plugin_id> <preset_id>"
+                                        );
+                                    } else if let (Some(pid), Ok(preset)) =
+                                        (resolve_plugin_arg(&parts[3]), parts[4].parse::<u32>())
+                                    {
                                         if preset == 0 {
                                             cmd_err!("preset id must be >= 1");
                                         } else {
                                             let mut mgr = manager().lock().unwrap();
                                             match mgr.select_preset(pid, (preset - 1) as usize) {
                                                 Ok(_) => {
-                                                    let name = mgr.list_presets(pid).ok().and_then(|ps| ps.get((preset - 1) as usize).cloned()).unwrap_or_default();
-                                                    println!("selected preset {} for plugin {}: {}", preset, pid, name);
+                                                    let name = mgr
+                                                        .list_presets(pid)
+                                                        .ok()
+                                                        .and_then(|ps| {
+                                                            ps.get((preset - 1) as usize).cloned()
+                                                        })
+                                                        .unwrap_or_default();
+                                                    println!(
+                                                        "selected preset {} for plugin {}: {}",
+                                                        preset, pid, name
+                                                    );
                                                 }
                                                 Err(e) => cmd_err!("error: {}", e),
                                             }
@@ -1409,7 +1676,9 @@ pub(crate) fn run_line(line: &str) -> bool {
                                         if let Some(inst) = inst {
                                             let mut inst = inst.lock().unwrap();
                                             match inst.load_preset_file(&file) {
-                                                Ok(_) => println!("loaded preset {}", file.display()),
+                                                Ok(_) => {
+                                                    println!("loaded preset {}", file.display())
+                                                }
                                                 Err(e) => cmd_err!("error: {}", e),
                                             }
                                         } else {
@@ -1430,7 +1699,9 @@ pub(crate) fn run_line(line: &str) -> bool {
                                         if let Some(inst) = inst {
                                             let inst = inst.lock().unwrap();
                                             match inst.save_preset_file(&file) {
-                                                Ok(_) => println!("saved preset {}", file.display()),
+                                                Ok(_) => {
+                                                    println!("saved preset {}", file.display())
+                                                }
                                                 Err(e) => cmd_err!("error: {}", e),
                                             }
                                         } else {
@@ -1462,7 +1733,10 @@ pub(crate) fn run_line(line: &str) -> bool {
                                             for p in &info.params {
                                                 let val = inst.get_param(p.index);
                                                 let name = inst.param_name(p.index);
-                                                println!("  [{}] {} = {:.4} (range {}..{})", p.index, name, val, p.min, p.max);
+                                                println!(
+                                                    "  [{}] {} = {:.4} (range {}..{})",
+                                                    p.index, name, val, p.min, p.max
+                                                );
                                             }
                                         } else {
                                             cmd_err!("plugin {} not found", pid);
@@ -1474,7 +1748,9 @@ pub(crate) fn run_line(line: &str) -> bool {
                                 "get" => {
                                     if parts.len() < 5 {
                                         cmd_err!("usage: plugin param get <plugin_id> <index>");
-                                    } else if let (Some(pid), Ok(idx)) = (resolve_plugin_arg(&parts[3]), parts[4].parse::<u32>()) {
+                                    } else if let (Some(pid), Ok(idx)) =
+                                        (resolve_plugin_arg(&parts[3]), parts[4].parse::<u32>())
+                                    {
                                         let mgr = manager().lock().unwrap();
                                         let inst = mgr.get_instance(pid);
                                         drop(mgr);
@@ -1491,12 +1767,19 @@ pub(crate) fn run_line(line: &str) -> bool {
                                 }
                                 "set" => {
                                     if parts.len() < 6 {
-                                        cmd_err!("usage: plugin param set <plugin_id> <index|volume> <value>");
-                                    } else if let (Some(pid), Ok(val)) = (resolve_plugin_arg(&parts[3]), parts[5].parse::<f32>()) {
+                                        cmd_err!(
+                                            "usage: plugin param set <plugin_id> <index|volume> <value>"
+                                        );
+                                    } else if let (Some(pid), Ok(val)) =
+                                        (resolve_plugin_arg(&parts[3]), parts[5].parse::<f32>())
+                                    {
                                         if parts[4] == "volume" {
                                             let mgr = manager().lock().unwrap();
                                             match mgr.set_gain(pid, val) {
-                                                Ok(_) => println!("volume set to {} for plugin {}", val, pid),
+                                                Ok(_) => println!(
+                                                    "volume set to {} for plugin {}",
+                                                    val, pid
+                                                ),
                                                 Err(e) => cmd_err!("error: {}", e),
                                             }
                                         } else if let Ok(idx) = parts[4].parse::<u32>() {
@@ -1506,7 +1789,10 @@ pub(crate) fn run_line(line: &str) -> bool {
                                             if let Some(inst) = inst {
                                                 let mut inst = inst.lock().unwrap();
                                                 inst.set_param(idx, val as f64);
-                                                println!("set param {} = {} for plugin {}", idx, val, pid);
+                                                println!(
+                                                    "set param {} = {} for plugin {}",
+                                                    idx, val, pid
+                                                );
                                             } else {
                                                 cmd_err!("plugin {} not found", pid);
                                             }
@@ -1548,7 +1834,10 @@ pub(crate) fn run_line(line: &str) -> bool {
                             let ch = if parts.len() >= 4 {
                                 match parse_midi_channel(&parts[3]) {
                                     Ok(c) => Some(c),
-                                    Err(e) => { cmd_err!("{}", e); None }
+                                    Err(e) => {
+                                        cmd_err!("{}", e);
+                                        None
+                                    }
                                 }
                             } else {
                                 None
@@ -1556,8 +1845,12 @@ pub(crate) fn run_line(line: &str) -> bool {
                             // if parse failed, ch is None but we already errored; skip
                             if parts.len() >= 4 && ch.is_none() {
                                 // error already reported
-                            } else if IN_SCRIPT.load(Ordering::Relaxed) || IN_OSC.load(Ordering::Relaxed) {
-                                eprintln!("warning: 'midi listen' is interactive only; skipped in script or over OSC");
+                            } else if IN_SCRIPT.load(Ordering::Relaxed)
+                                || IN_OSC.load(Ordering::Relaxed)
+                            {
+                                eprintln!(
+                                    "warning: 'midi listen' is interactive only; skipped in script or over OSC"
+                                );
                             } else {
                                 midi_listen(&parts[2], ch);
                             }
@@ -1570,7 +1863,10 @@ pub(crate) fn run_line(line: &str) -> bool {
                             let ch = if parts.len() >= 5 {
                                 match parse_midi_channel(&parts[4]) {
                                     Ok(c) => Some(c),
-                                    Err(e) => { cmd_err!("{}", e); None }
+                                    Err(e) => {
+                                        cmd_err!("{}", e);
+                                        None
+                                    }
                                 }
                             } else {
                                 None
@@ -1596,11 +1892,20 @@ pub(crate) fn run_line(line: &str) -> bool {
                             println!("  filtered  {:>10}  rejected by channel filter", s.filtered);
                             println!("  queued    {:>10}  waiting for a plugin", s.queued);
                             println!("  delivered {:>10}  handed to plugins", s.delivered);
-                            println!("  deferred  {:>10}  audio blocks that waited for a busy plugin", s.deferred);
-                            println!("  pending   {:>10}  queued but not yet delivered", s.queued.saturating_sub(s.delivered));
+                            println!(
+                                "  deferred  {:>10}  audio blocks that waited for a busy plugin",
+                                s.deferred
+                            );
+                            println!(
+                                "  pending   {:>10}  queued but not yet delivered",
+                                s.queued.saturating_sub(s.delivered)
+                            );
                             println!("  note-on   {:>10}  delivered", s.note_on);
                             println!("  note-off  {:>10}  delivered", s.note_off);
-                            println!("  held      {:>10}  note-on minus note-off (0 when all keys are released)", s.note_on as i64 - s.note_off as i64);
+                            println!(
+                                "  held      {:>10}  note-on minus note-off (0 when all keys are released)",
+                                s.note_on as i64 - s.note_off as i64
+                            );
                         }
                     }
                     "disconnect" => {
@@ -1613,7 +1918,10 @@ pub(crate) fn run_line(line: &str) -> bool {
                             let port = &parts[2];
                             let pid: u32 = match resolve_plugin_arg(&parts[3]) {
                                 Some(v) => v,
-                                None => { cmd_err!("invalid plugin id or alias"); return true; }
+                                None => {
+                                    cmd_err!("invalid plugin id or alias");
+                                    return true;
+                                }
                             };
                             match disconnect_midi_filtered(Some(port), Some(pid), None) {
                                 Ok(_) => println!("midi disconnected"),
@@ -1624,11 +1932,17 @@ pub(crate) fn run_line(line: &str) -> bool {
                             let port = &parts[2];
                             let pid: u32 = match resolve_plugin_arg(&parts[3]) {
                                 Some(v) => v,
-                                None => { cmd_err!("invalid plugin id or alias"); return true; }
+                                None => {
+                                    cmd_err!("invalid plugin id or alias");
+                                    return true;
+                                }
                             };
                             let ch = match parse_midi_channel(&parts[4]) {
                                 Ok(c) => c,
-                                Err(e) => { cmd_err!("{}", e); return true; }
+                                Err(e) => {
+                                    cmd_err!("{}", e);
+                                    return true;
+                                }
                             };
                             match disconnect_midi_filtered(Some(port), Some(pid), Some(ch)) {
                                 Ok(_) => println!("midi disconnected"),
@@ -1688,11 +2002,18 @@ pub(crate) fn run_line(line: &str) -> bool {
                                         match spaph_audio::arm(pid, inst, gain, q) {
                                             Ok(_) => {
                                                 let dev_name = match dev_idx {
-                                                    Some(i) => spaph_audio::device_name(Some(i)).unwrap_or_else(|| format!("device {}", i)),
+                                                    Some(i) => spaph_audio::device_name(Some(i))
+                                                        .unwrap_or_else(|| format!("device {}", i)),
                                                     None => "default".to_string(),
                                                 };
-                                                manager().lock().unwrap().set_audio_device(pid, dev_name.clone());
-                                                println!("audio connected for plugin {} on '{}'", pid, dev_name);
+                                                manager()
+                                                    .lock()
+                                                    .unwrap()
+                                                    .set_audio_device(pid, dev_name.clone());
+                                                println!(
+                                                    "audio connected for plugin {} on '{}'",
+                                                    pid, dev_name
+                                                );
                                             }
                                             Err(e) => cmd_err!("error: {}", e),
                                         }
@@ -1734,7 +2055,9 @@ pub(crate) fn run_line(line: &str) -> bool {
                     cmd_err!("usage: volume [<plugin_id>] <level>");
                 }
             } else if parts.len() == 3 {
-                if let (Some(pid), Ok(level)) = (resolve_plugin_arg(&parts[1]), parts[2].parse::<f32>()) {
+                if let (Some(pid), Ok(level)) =
+                    (resolve_plugin_arg(&parts[1]), parts[2].parse::<f32>())
+                {
                     let mgr = manager().lock().unwrap();
                     match mgr.set_gain(pid, level) {
                         Ok(_) => println!("volume set to {} for plugin {}", level, pid),
@@ -1784,7 +2107,10 @@ pub(crate) fn run_line(line: &str) -> bool {
                     Err(e) => cmd_err!("load {}: {}", parts[1], e),
                     Ok(params) => {
                         let base = CONFIG_DIR.get().and_then(|d| d.as_deref());
-                        let cfg = spaph_config::Config { script: Some(PathBuf::from(&parts[1])), ..Default::default() };
+                        let cfg = spaph_config::Config {
+                            script: Some(PathBuf::from(&parts[1])),
+                            ..Default::default()
+                        };
                         match spaph_config::resolve_script(&cfg, base) {
                             Some(path) => {
                                 LOAD_DEPTH.fetch_add(1, Ordering::Relaxed);
@@ -1810,7 +2136,6 @@ pub(crate) fn run_line(line: &str) -> bool {
     }
     true
 }
-
 
 /// `backing` commands: play a stereo file from `backing_dir` alongside the plugins.
 ///
@@ -1869,7 +2194,10 @@ fn backing_command(parts: &[String]) {
 
 /// Block until the main thread acknowledges the last command. Returns `false` if the
 /// session is ending (ack channel closed or stop requested), so the caller should exit.
-fn wait_for_ack(ack_rx: &std::sync::mpsc::Receiver<()>, stop: &std::sync::atomic::AtomicBool) -> bool {
+fn wait_for_ack(
+    ack_rx: &std::sync::mpsc::Receiver<()>,
+    stop: &std::sync::atomic::AtomicBool,
+) -> bool {
     loop {
         match ack_rx.recv_timeout(std::time::Duration::from_millis(100)) {
             Ok(()) => return true,
@@ -1940,7 +2268,10 @@ where
 
 /// True if `line` would end the program (`quit` / `exit` as its first word).
 fn is_quit_command(line: &str) -> bool {
-    matches!(split_args(line).first().map(String::as_str), Some("quit") | Some("exit"))
+    matches!(
+        split_args(line).first().map(String::as_str),
+        Some("quit") | Some("exit")
+    )
 }
 
 /// Run a command received over OSC. It runs on the console thread like a typed command, but
@@ -1974,7 +2305,10 @@ fn run_shell(osc_port: u16) {
     let osc_tx = msg_tx.clone();
     let handle = std::thread::spawn(move || {
         let on_command = move |cmd: String| {
-            let _ = osc_tx.send(ConsoleMsg { text: cmd, from_osc: true });
+            let _ = osc_tx.send(ConsoleMsg {
+                text: cmd,
+                from_osc: true,
+            });
         };
         if let Err(e) = spaph_osc::run_server(&bind, on_command, stop.clone()) {
             eprintln!("OSC server error: {}", e);
@@ -2007,13 +2341,19 @@ fn run_shell(osc_port: u16) {
             match rl.readline("spaph> ") {
                 Ok(line) => {
                     let _ = rl.add_history_entry(line.as_str());
-                    let msg = ConsoleMsg { text: line.trim().to_string(), from_osc: false };
+                    let msg = ConsoleMsg {
+                        text: line.trim().to_string(),
+                        from_osc: false,
+                    };
                     if msg_tx.send(msg).is_err() {
                         break;
                     }
                 }
                 Err(ReadlineError::Interrupted) | Err(ReadlineError::Eof) => {
-                    let _ = msg_tx.send(ConsoleMsg { text: "quit".to_string(), from_osc: false });
+                    let _ = msg_tx.send(ConsoleMsg {
+                        text: "quit".to_string(),
+                        from_osc: false,
+                    });
                     break;
                 }
                 Err(e) => {
@@ -2021,7 +2361,10 @@ fn run_shell(osc_port: u16) {
                         eprintln!("readline error: {}", e);
                     }
                     // The OSC thread also holds a sender, so end the console loop explicitly.
-                    let _ = msg_tx.send(ConsoleMsg { text: "quit".to_string(), from_osc: false });
+                    let _ = msg_tx.send(ConsoleMsg {
+                        text: "quit".to_string(),
+                        from_osc: false,
+                    });
                     break;
                 }
             }
@@ -2070,21 +2413,18 @@ fn run_shell(osc_port: u16) {
     // Teardown (including the audio stream) runs in shutdown(), under its timeout.
 }
 
-
-
 static MANAGER: std::sync::OnceLock<std::sync::Mutex<PluginManager>> = std::sync::OnceLock::new();
 
 pub(crate) fn manager() -> &'static std::sync::Mutex<PluginManager> {
     MANAGER.get_or_init(|| std::sync::Mutex::new(PluginManager::new()))
 }
 
-
 /// Load the configuration: `--config` if given (must exist), else `config/spaph.json`
 /// next to the executable or in the working directory if present.
 fn load_startup_config(cli: &Cli) -> (Option<PathBuf>, Config) {
     let path = match &cli.config {
         Some(p) => Some(p.clone()),
-        None => spaph_config::find_default_config_any()
+        None => spaph_config::find_default_config_any(),
     };
     let cfg = match &path {
         Some(p) => spaph_config::load_config(p).unwrap_or_else(|e| {
@@ -2345,8 +2685,8 @@ unsafe extern "system" fn report_crash(
 ) -> winapi::um::winnt::LONG {
     unsafe {
         use winapi::um::libloaderapi::{
-            GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            GetModuleFileNameW, GetModuleHandleExW,
         };
         let record = (*info).ExceptionRecord;
         let addr = (*record).ExceptionAddress as usize;
@@ -2468,7 +2808,11 @@ fn main() {
     }
 
     // Eagerly create the audio stream so the node is always visible.
-    if let Err(e) = spaph_audio::start_stream_with(cfg.audio.sample_rate, cfg.audio.buffer_size, cfg.audio.device_index) {
+    if let Err(e) = spaph_audio::start_stream_with(
+        cfg.audio.sample_rate,
+        cfg.audio.buffer_size,
+        cfg.audio.device_index,
+    ) {
         eprintln!("audio stream error: {}", e);
     }
     #[cfg(feature = "web")]
@@ -2483,7 +2827,10 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_quit_command, match_device, midi_channel_of, midi_matches, parse_midi_channel, split_args};
+    use super::{
+        is_quit_command, match_device, midi_channel_of, midi_matches, parse_midi_channel,
+        split_args,
+    };
 
     #[test]
     fn quit_detected_as_first_word() {
@@ -2508,7 +2855,11 @@ mod tests {
     fn split_quoted_path_with_spaces() {
         assert_eq!(
             split_args("plugin load \"/usr/lib/vst3/Surge XT.vst3\""),
-            vec!["plugin".to_string(), "load".to_string(), "/usr/lib/vst3/Surge XT.vst3".to_string()]
+            vec![
+                "plugin".to_string(),
+                "load".to_string(),
+                "/usr/lib/vst3/Surge XT.vst3".to_string()
+            ]
         );
     }
 
@@ -2516,7 +2867,11 @@ mod tests {
     fn split_single_quoted_path_with_spaces() {
         assert_eq!(
             split_args("plugin load '/usr/lib/vst3/Surge XT.vst3'"),
-            vec!["plugin".to_string(), "load".to_string(), "/usr/lib/vst3/Surge XT.vst3".to_string()]
+            vec![
+                "plugin".to_string(),
+                "load".to_string(),
+                "/usr/lib/vst3/Surge XT.vst3".to_string()
+            ]
         );
     }
 
@@ -2524,7 +2879,11 @@ mod tests {
     fn split_apostrophe_inside_double_quotes() {
         assert_eq!(
             split_args("plugin load \"it's here\""),
-            vec!["plugin".to_string(), "load".to_string(), "it's here".to_string()]
+            vec![
+                "plugin".to_string(),
+                "load".to_string(),
+                "it's here".to_string()
+            ]
         );
     }
 
@@ -2608,7 +2967,11 @@ mod tests {
     #[test]
     fn match_device_unknown_name_is_an_error() {
         let names = vec!["Speakers (Realtek)".to_string()];
-        assert!(match_device("Scarlett", &names).unwrap_err().contains("no audio device matches"));
+        assert!(
+            match_device("Scarlett", &names)
+                .unwrap_err()
+                .contains("no audio device matches")
+        );
     }
 
     #[test]
@@ -2616,7 +2979,10 @@ mod tests {
         let names = vec!["USB Audio A".to_string(), "USB Audio B".to_string()];
         let err = match_device("usb", &names).unwrap_err();
         assert!(err.contains("more than one device"), "{err}");
-        assert!(err.contains("[0] USB Audio A") && err.contains("[1] USB Audio B"), "{err}");
+        assert!(
+            err.contains("[0] USB Audio A") && err.contains("[1] USB Audio B"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -2631,7 +2997,10 @@ mod tests {
             "--probe-com",
         ])
         .unwrap();
-        assert_eq!(cli.probe.as_deref(), Some(std::path::Path::new("/tmp/plugin.vst3")));
+        assert_eq!(
+            cli.probe.as_deref(),
+            Some(std::path::Path::new("/tmp/plugin.vst3"))
+        );
         assert_eq!(cli.probe_class.as_deref(), Some("ABCD"));
         assert!(cli.probe_com);
         assert!(!cli.probe_child);
