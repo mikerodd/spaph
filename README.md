@@ -198,6 +198,9 @@ For a normal run, start spaph from a terminal rather than by double-clicking `st
 use `--log-level debug`, and redirect the output to a file. On Windows,
 `procdump -e -ma spaph.exe` can also capture a crash dump for WinDbg.
 
+See [`docs/windows-vst3-probe.md`](docs/windows-vst3-probe.md) for the current Windows OB-Xd
+investigation and what to capture.
+
 ## Documentation
 
 Build the API docs, including private items, with source pages whose identifiers link to

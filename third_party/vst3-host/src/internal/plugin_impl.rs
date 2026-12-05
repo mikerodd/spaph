@@ -386,6 +386,26 @@ fn restore_process_audio_io(process_data: &mut ProcessData, saved: Option<SavedP
     }
 }
 
+/// Make sure every bus the host will hand to the plugin has real channel buffers.
+///
+/// A bus that is active but reports zero channels would get a null channel-pointer array,
+/// which a plugin that writes its output unconditionally dereferences. Give such a bus stereo
+/// buffers as a last resort. If no bus advertises any channels at all, do the same for the
+/// main bus so the plugin is still usable.
+fn fill_missing_bus_channels(label: &str, counts: &mut [i32], active: &[bool]) {
+    let any_channels = counts.iter().any(|&count| count > 0);
+    for (index, count) in counts.iter_mut().enumerate() {
+        let is_active = active.get(index).copied().unwrap_or(false);
+        if *count <= 0 && (is_active || (!any_channels && index == 0)) {
+            log::warn!(
+                "{label} bus {index} reports no channels; allocating stereo so the plugin \
+                 gets valid buffers"
+            );
+            *count = 2;
+        }
+    }
+}
+
 fn build_typed_sample_buffers<T: Default + Clone>(
     block_size: usize,
     input_buses: &[AudioBusBuffers],
@@ -1821,15 +1841,42 @@ impl PluginImpl {
     }
 
     unsafe fn negotiate_default_bus_arrangements(&self) -> Result<()> {
+        use crate::audio::SpeakerArrangement;
+
         let arrangements = self.bus_arrangements()?;
-        let mut inputs: Vec<u64> = arrangements.inputs.iter().map(|a| a.raw()).collect();
-        let mut outputs: Vec<u64> = arrangements.outputs.iter().map(|a| a.raw()).collect();
+        log::debug!(
+            "plugin bus arrangements: inputs {:?}, outputs {:?}",
+            arrangements.inputs.iter().map(|a| a.raw()).collect::<Vec<_>>(),
+            arrangements.outputs.iter().map(|a| a.raw()).collect::<Vec<_>>()
+        );
+
+        // Some builds advertise an empty arrangement for the main bus until the host proposes
+        // one (OB-Xd on Windows does this). Echoing the empty arrangement back is accepted but
+        // leaves the bus with zero channels, so the plugin later gets a null channel-pointer
+        // array. Propose stereo for an empty main bus instead.
+        let propose = |arrangements: &[SpeakerArrangement]| -> Vec<u64> {
+            arrangements
+                .iter()
+                .enumerate()
+                .map(|(index, arrangement)| {
+                    if arrangement.raw() == 0 && index == 0 {
+                        SpeakerArrangement::STEREO.raw()
+                    } else {
+                        arrangement.raw()
+                    }
+                })
+                .collect()
+        };
+        let mut inputs = propose(&arrangements.inputs);
+        let mut outputs = propose(&arrangements.outputs);
+        log::debug!("proposed default bus arrangements: inputs {inputs:?}, outputs {outputs:?}");
         let result = self.processor.setBusArrangements(
             inputs.as_mut_ptr(),
             inputs.len() as i32,
             outputs.as_mut_ptr(),
             outputs.len() as i32,
         );
+        log::debug!("default setBusArrangements result: {result:#x}");
         if result == kResultOk || result == kResultTrue || result == kResultFalse {
             if result == kResultFalse {
                 log::debug!("plugin declined its advertised default bus arrangements");
@@ -1986,37 +2033,61 @@ impl PluginImpl {
         data.input_bus_buffers.clear();
         data.output_bus_buffers.clear();
 
-        let channel_count = |direction: i32, bus_idx: i32| {
+        let advertised_channel_count = |direction: i32, bus_idx: i32| -> i32 {
             let mut bus_info: BusInfo = std::mem::zeroed();
             if self
                 .component
                 .getBusInfo(kAudio as i32, direction, bus_idx, &mut bus_info)
                 == kResultOk
+                && bus_info.channelCount > 0
             {
-                return bus_info.channelCount.max(0);
+                return bus_info.channelCount;
             }
-            // A failed getBusInfo must not remove the slot and shift every later bus index.
-            // Fall back to the processor's arrangement, whose set bits define its channels.
+            // A failed or zero-channel getBusInfo must not remove the slot and shift every
+            // later bus index. Fall back to the processor's arrangement, whose set bits define
+            // its channels.
             let mut arrangement = 0u64;
             if self
                 .processor
                 .getBusArrangement(direction, bus_idx, &mut arrangement)
                 == kResultOk
+                && arrangement != 0
             {
-                arrangement.count_ones() as i32
-            } else {
-                0
+                return arrangement.count_ones() as i32;
             }
+            0
         };
 
-        for bus_idx in 0..input_bus_count {
+        let mut input_counts: Vec<i32> = (0..input_bus_count)
+            .map(|bus_idx| advertised_channel_count(kInput as i32, bus_idx))
+            .collect();
+        let mut output_counts: Vec<i32> = (0..output_bus_count)
+            .map(|bus_idx| advertised_channel_count(kOutput as i32, bus_idx))
+            .collect();
+
+        // A bus that is active and reports zero channels would get a null channel-pointer
+        // array, which a plugin that writes its output unconditionally dereferences. Give an
+        // active zero-channel bus stereo buffers as a last resort. If no bus advertises any
+        // channels at all, do the same for the main bus so the plugin is still usable.
+        fill_missing_bus_channels(
+            "input",
+            &mut input_counts,
+            &self.bus_activation.audio_inputs,
+        );
+        fill_missing_bus_channels(
+            "output",
+            &mut output_counts,
+            &self.bus_activation.audio_outputs,
+        );
+
+        for count in input_counts {
             let mut bus: AudioBusBuffers = std::mem::zeroed();
-            bus.numChannels = channel_count(kInput as i32, bus_idx);
+            bus.numChannels = count;
             data.input_bus_buffers.push(bus);
         }
-        for bus_idx in 0..output_bus_count {
+        for count in output_counts {
             let mut bus: AudioBusBuffers = std::mem::zeroed();
-            bus.numChannels = channel_count(kOutput as i32, bus_idx);
+            bus.numChannels = count;
             data.output_bus_buffers.push(bus);
         }
 
@@ -4634,9 +4705,11 @@ impl PluginImpl {
             let mut states = Vec::with_capacity(count.max(0) as usize);
             for index in 0..count {
                 let mut info: BusInfo = std::mem::zeroed();
-                let active = component.getBusInfo(media, direction, index, &mut info) == kResultOk
+                let info_result = component.getBusInfo(media, direction, index, &mut info);
+                let default_active = info_result == kResultOk
                     && (info.flags & BusInfo_::BusFlags_::kDefaultActive as u32) != 0;
-                if active {
+                let mut active = false;
+                if default_active {
                     let result = component.activateBus(media, direction, index, 1);
                     if result != kResultOk {
                         return Err(Error::InterfaceError(format!(
@@ -4644,15 +4717,38 @@ impl PluginImpl {
                              ({media}, {direction}, {index}): {result:#x}"
                         )));
                     }
+                    active = true;
                 }
+                log::debug!(
+                    "bus media {media} direction {direction} index {index}: \
+                     getBusInfo {info_result:#x}, channels {}, flags {:#x}, \
+                     default active {default_active}, active {active}",
+                    info.channelCount,
+                    info.flags
+                );
                 states.push(active);
             }
             Ok(states)
         };
 
+        let audio_inputs = read_and_activate(kAudio as i32, kInput as i32)?;
+        let mut audio_outputs = read_and_activate(kAudio as i32, kOutput as i32)?;
+        // A main output bus that is not flagged default-active would leave the plugin with no
+        // usable output buffers. If the plugin has output buses but none is active, activate
+        // the main one: the host is asking this plugin for audio.
+        if !audio_outputs.is_empty() && !audio_outputs.iter().any(|&active| active) {
+            let result = component.activateBus(kAudio as i32, kOutput as i32, 0, 1);
+            log::debug!(
+                "main audio output was inactive by default; activateBus result {result:#x}"
+            );
+            if result == kResultOk {
+                audio_outputs[0] = true;
+            }
+        }
+
         Ok(BusActivationState {
-            audio_inputs: read_and_activate(kAudio as i32, kInput as i32)?,
-            audio_outputs: read_and_activate(kAudio as i32, kOutput as i32)?,
+            audio_inputs,
+            audio_outputs,
             event_inputs: read_and_activate(kEvent as i32, kInput as i32)?,
             event_outputs: read_and_activate(kEvent as i32, kOutput as i32)?,
         })
@@ -5081,6 +5177,34 @@ mod process_buffer_tests {
                 bus
             })
             .collect()
+    }
+
+    #[test]
+    fn an_active_bus_with_no_channels_gets_stereo_buffers() {
+        let mut counts = vec![0];
+        fill_missing_bus_channels("output", &mut counts, &[true]);
+        assert_eq!(counts, vec![2]);
+    }
+
+    #[test]
+    fn an_inactive_bus_with_no_channels_stays_empty() {
+        let mut counts = vec![0, 2];
+        fill_missing_bus_channels("output", &mut counts, &[false, true]);
+        assert_eq!(counts, vec![0, 2]);
+    }
+
+    #[test]
+    fn the_main_bus_gets_stereo_when_nothing_advertises_channels() {
+        let mut counts = vec![0, 0];
+        fill_missing_bus_channels("output", &mut counts, &[false, false]);
+        assert_eq!(counts, vec![2, 0]);
+    }
+
+    #[test]
+    fn advertised_channel_counts_are_left_alone() {
+        let mut counts = vec![1, 6];
+        fill_missing_bus_channels("output", &mut counts, &[true, true]);
+        assert_eq!(counts, vec![1, 6]);
     }
 
     /// An inactive bus still gets a full channel-pointer array — the spec requires the array

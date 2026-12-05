@@ -2251,21 +2251,27 @@ fn run_probe_child(path: &Path, class_id: Option<&str>, com: bool) -> ! {
         eprintln!("probe: activate failed: {}", e);
         std::process::exit(4);
     }
-    if num_outputs > 0 {
-        tracing::info!("probe: processing one silent block");
-        let frames = 512;
-        let inputs_storage: Vec<Vec<f32>> = (0..num_inputs).map(|_| vec![0.0; frames]).collect();
-        let mut outputs_storage: Vec<Vec<f32>> =
-            (0..num_outputs).map(|_| vec![0.0; frames]).collect();
-        let inputs: Vec<&[f32]> = inputs_storage.iter().map(|c| c.as_slice()).collect();
-        let mut outputs: Vec<&mut [f32]> = outputs_storage
-            .iter_mut()
-            .map(|c| c.as_mut_slice())
-            .collect();
-        instance.process(&inputs, &mut outputs, frames);
+    // Always exercise the audio path. A plugin that advertises no outputs used to skip this,
+    // which hid the crash the normal host hit when it handed the plugin zero channel buffers.
+    let process_outputs = if num_outputs == 0 {
+        tracing::warn!(
+            "probe: plugin advertised no audio outputs; forcing stereo to exercise processing"
+        );
+        2
     } else {
-        tracing::info!("probe: no audio outputs; skipping process");
-    }
+        num_outputs
+    };
+    tracing::info!("probe: processing one silent block");
+    let frames = 512;
+    let inputs_storage: Vec<Vec<f32>> = (0..num_inputs).map(|_| vec![0.0; frames]).collect();
+    let mut outputs_storage: Vec<Vec<f32>> =
+        (0..process_outputs).map(|_| vec![0.0; frames]).collect();
+    let inputs: Vec<&[f32]> = inputs_storage.iter().map(|c| c.as_slice()).collect();
+    let mut outputs: Vec<&mut [f32]> = outputs_storage
+        .iter_mut()
+        .map(|c| c.as_mut_slice())
+        .collect();
+    instance.process(&inputs, &mut outputs, frames);
     tracing::info!("probe: deactivating");
     instance.deactivate();
 

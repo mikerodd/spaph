@@ -5,7 +5,9 @@ env:
 
 on:
   push:
-    branches: [main]
+    # `windows-vst3-probe` is the temporary branch for diagnosing the Windows VST3
+    # OB-Xd crash; pushing to it builds the Windows artifact without touching main.
+    branches: [main, windows-vst3-probe]
   pull_request:
     branches: [main]
   workflow_dispatch:
