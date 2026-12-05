@@ -7,7 +7,7 @@ use rustyline::error::ReadlineError;
 use spaph_config::{Config, Overrides, ScriptLine};
 use spaph_core::PluginManager;
 use spaph_midi::{self, MidiEvent};
-use spaph_types::Result;
+use spaph_types::{Result, SpaphError};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,7 +24,7 @@ struct AudioDefaults {
 static AUDIO_DEFAULTS: std::sync::OnceLock<std::sync::Mutex<AudioDefaults>> =
     std::sync::OnceLock::new();
 
-fn audio_defaults() -> &'static std::sync::Mutex<AudioDefaults> {
+pub(crate) fn audio_defaults() -> &'static std::sync::Mutex<AudioDefaults> {
     AUDIO_DEFAULTS.get_or_init(|| {
         std::sync::Mutex::new(AudioDefaults {
             sample_rate: None,
@@ -164,6 +164,43 @@ pub(crate) fn config() -> &'static std::sync::RwLock<Config> {
 }
 /// Current `load` nesting depth.
 static LOAD_DEPTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Stack of directories of scripts currently being executed, used to resolve relative paths
+/// (e.g. preset files) against the script's own location.
+static SCRIPT_DIR_STACK: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn current_script_dir() -> Option<PathBuf> {
+    SCRIPT_DIR_STACK.lock().unwrap().last().cloned()
+}
+
+/// Resolve a (possibly relative) path against the current script's directory when available,
+/// so session files stay portable. Absolute paths are returned unchanged.
+pub(crate) fn resolve_relative_to_script(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    if let Some(sd) = current_script_dir() {
+        let cand = sd.join(path);
+        if cand.exists() {
+            return cand;
+        }
+        // Fall back to the script dir even if it doesn't exist yet, so save-time references resolve.
+        return cand;
+    }
+    path.to_path_buf()
+}
+
+fn push_script_dir(dir: Option<PathBuf>) {
+    if let Some(d) = dir {
+        SCRIPT_DIR_STACK.lock().unwrap().push(d);
+    }
+}
+
+fn pop_script_dir(pushed: bool) {
+    if pushed {
+        SCRIPT_DIR_STACK.lock().unwrap().pop();
+    }
+}
 /// Maximum `load` nesting depth; deeper loads are refused with an error.
 const MAX_LOAD_DEPTH: u32 = 8;
 
@@ -236,7 +273,7 @@ fn match_device(token: &str, names: &[String]) -> std::result::Result<usize, Str
     }
 }
 
-fn resolve_device_arg(token: &str) -> std::result::Result<usize, String> {
+pub(crate) fn resolve_device_arg(token: &str) -> std::result::Result<usize, String> {
     if let Ok(i) = token.parse::<usize>() {
         return Ok(i);
     }
@@ -317,7 +354,7 @@ pub(crate) fn load_plugin(
                 let _ = spaph_audio::set_output_device(idx);
                 if let Ok(_) = spaph_audio::arm(id, inst, gain, q) {
                     let name = spaph_audio::device_name(idx).unwrap_or_else(|| dev.clone());
-                    manager().lock().unwrap().set_audio_device(id, name.clone());
+                    // Armed state is tracked by spaph_audio (active_ids); no manager update needed.
                     println!("  audio: connected to {}", name);
                 } else {
                     eprintln!("warning: failed to arm audio for default device {}", dev);
@@ -326,6 +363,207 @@ pub(crate) fn load_plugin(
         }
     }
     Ok(id)
+}
+
+/// Save the current session (plugins + connections + state) to a directory.
+///
+/// Creates `<dir>/session.spaph` plus one preset file per plugin (`plugin_<n>.fxp` /
+/// `plugin_<n>.vstpreset` depending on format). The script starts with `plugin unload all`
+/// so loading it reproduces the session from a clean slate.
+pub(crate) fn save_session(dir: &Path, zip: bool, force: bool) -> Result<()> {
+    if dir.exists() {
+        if !force {
+            return Err(SpaphError::Plugin(format!(
+                "directory already exists: {} (use --force to overwrite)",
+                dir.display()
+            )));
+        }
+        std::fs::remove_dir_all(dir).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+    }
+    std::fs::create_dir_all(dir).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+
+    let mgr = manager().lock().unwrap();
+    let plugins = mgr.list();
+
+    // Map old (session) ids to new 1-based ids used after `plugin unload all`.
+    let mut id_map: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    for (i, p) in plugins.iter().enumerate() {
+        id_map.insert(p.id, (i + 1) as u32);
+    }
+
+    // Save each plugin's state to a sidecar file.
+    let mut preset_lines: Vec<String> = Vec::new();
+    for (i, p) in plugins.iter().enumerate() {
+        let inst = mgr.get_instance(p.id);
+        if let Some(inst) = inst {
+            let ext = match p.format {
+                spaph_types::PluginFormat::Vst2 => "fxp",
+                spaph_types::PluginFormat::Vst3 => "vstpreset",
+            };
+            let fname = format!("plugin_{}.{}", i + 1, ext);
+            let fpath = dir.join(&fname);
+            let inst = inst.lock().unwrap();
+            match inst.save_preset_file(&fpath) {
+                Ok(_) => {
+                    preset_lines.push(format!("plugin preset load \"{}\" \"{}\"", i + 1, fname))
+                }
+                Err(e) => eprintln!("warning: could not save state for plugin {}: {}", p.id, e),
+            }
+        }
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("# spaph session".to_string());
+    lines.push("plugin unload all".to_string());
+    lines.push(String::new());
+
+    for p in &plugins {
+        let path_str = p.path.display().to_string();
+        let load_arg = match &p.class_id {
+            Some(c) => format!("{},{}", path_str, c),
+            None => path_str,
+        };
+        if let Some(alias) = &p.alias {
+            lines.push(format!("plugin load \"{}\" as \"{}\"", load_arg, alias));
+        } else {
+            lines.push(format!("plugin load \"{}\"", load_arg));
+        }
+    }
+
+    if !preset_lines.is_empty() {
+        lines.push(String::new());
+        lines.extend(preset_lines);
+    }
+
+    let links = mgr.links();
+    let mut link_lines: Vec<String> = Vec::new();
+    for (dst, src) in &links {
+        if let (Some(&ns), Some(&nd)) = (id_map.get(src), id_map.get(dst)) {
+            link_lines.push(format!("plugin connect \"{}\" \"{}\"", ns, nd));
+        }
+    }
+    if !link_lines.is_empty() {
+        lines.push(String::new());
+        lines.extend(link_lines);
+    }
+
+    let mut midi_lines: Vec<String> = Vec::new();
+    for p in &plugins {
+        for (port, ch) in mgr.midi_connections(p.id) {
+            let nid = id_map[&p.id];
+            match ch {
+                Some(c) => midi_lines.push(format!("midi connect \"{}\" \"{}\" {}", port, nid, c)),
+                None => midi_lines.push(format!("midi connect \"{}\" \"{}\"", port, nid)),
+            }
+        }
+    }
+    if !midi_lines.is_empty() {
+        lines.push(String::new());
+        lines.extend(midi_lines);
+    }
+
+    // Audio devices are identified by startup default (--audio-device / config), not by a
+    // (possibly unstable) index or name, so the session stays portable across machines.
+    let mut audio_lines: Vec<String> = Vec::new();
+    for p in &plugins {
+        if spaph_audio::active_ids().contains(&p.id) {
+            let nid = id_map[&p.id];
+            audio_lines.push(format!("audio connect \"{}\"", nid));
+        }
+    }
+    if !audio_lines.is_empty() {
+        lines.push(String::new());
+        lines.extend(audio_lines);
+    }
+
+    let mut vol_lines: Vec<String> = Vec::new();
+    for p in &plugins {
+        let g = mgr.get_gain(p.id).unwrap_or(1.0);
+        if (g - 1.0).abs() > 1e-6 {
+            let nid = id_map[&p.id];
+            vol_lines.push(format!("volume \"{}\" {}", nid, g));
+        }
+    }
+    if !vol_lines.is_empty() {
+        lines.push(String::new());
+        lines.extend(vol_lines);
+    }
+
+    drop(mgr);
+
+    let script_path = dir.join("session.spaph");
+    std::fs::write(&script_path, lines.join("\n") + "\n")
+        .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+
+    println!(
+        "session saved: {} plugin(s) -> {}",
+        plugins.len(),
+        dir.display()
+    );
+
+    if zip {
+        let zip_path = dir.with_extension("zip");
+        zip_directory(dir, &zip_path)?;
+        println!("zipped: {}", zip_path.display());
+    }
+
+    Ok(())
+}
+
+fn zip_directory(dir: &Path, out: &Path) -> Result<()> {
+    use std::fs::{self, File};
+    use std::io::{Read, Write};
+
+    use zip::CompressionMethod;
+    use zip::ZipWriter;
+    use zip::write::FileOptions;
+
+    let file = File::create(out).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+    let mut zw = ZipWriter::new(file);
+    let options = FileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    let root_name = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("session")
+        .to_string();
+
+    zw.add_directory(format!("{}/", root_name), options)
+        .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+
+    fn add_dir(
+        zw: &mut ZipWriter<File>,
+        base: &Path,
+        prefix: &str,
+        options: zip::write::FileOptions<()>,
+    ) -> Result<()> {
+        for entry in fs::read_dir(base).map_err(|e| SpaphError::Plugin(e.to_string()))? {
+            let entry = entry.map_err(|e| SpaphError::Plugin(e.to_string()))?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let zip_path = format!("{}{}", prefix, name);
+            if path.is_dir() {
+                zw.add_directory(format!("{}/", zip_path), options)
+                    .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+                add_dir(zw, &path, &format!("{}/", zip_path), options)?;
+            } else {
+                let mut f = File::open(&path).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+                let mut buf = Vec::new();
+                f.read_to_end(&mut buf)
+                    .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+                zw.start_file(zip_path, options)
+                    .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+                zw.write_all(&buf)
+                    .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
+    add_dir(&mut zw, dir, &format!("{}/", root_name), options)?;
+
+    zw.finish().map_err(|e| SpaphError::Plugin(e.to_string()))?;
+    Ok(())
 }
 
 pub(crate) fn plugin_index_path() -> PathBuf {
@@ -687,13 +925,19 @@ fn print_help() {
     println!("  midi disconnect <port> <id> [ch]  Disconnect one MIDI connection");
     println!("  audio list                    List audio output devices");
     println!("  backend list                  List available audio backends");
-    println!("  audio connect <id> [dev]      Connect plugin output to an audio device");
-    println!("  audio disconnect [id] [dev]   Disconnect audio (one or all)");
+    println!("  audio connect <id>            Connect plugin output to the current audio device");
+    println!(
+        "  audio device <name|index>     Set the current audio output device (restarts stream)"
+    );
+    println!("  audio disconnect [id]         Disconnect audio (one or all)");
     println!("  volume [<id>] <level>         Set host-side output gain (per plugin)");
     println!("  master <level>                Set master output gain");
     println!("  disconnect                    Stop all audio and MIDI connections");
     println!(
         "  load <script> [name=value...] Run a script file (relative to the config file folder), passing its parameters"
+    );
+    println!(
+        "  session save <dir> [--zip] [--force]  Save current session (plugins, connections, state) to a directory"
     );
     println!("  quit | exit                   Exit the shell");
 }
@@ -1014,7 +1258,6 @@ pub(crate) fn unload_plugin(id: u32) -> std::result::Result<(), String> {
     let _ = disconnect_midi_filtered(None, Some(id), None);
     {
         let mut mgr = manager().lock().unwrap();
-        mgr.clear_audio_device(id);
         // Unloading also removes links where this plugin was a source.
         mgr.unload(id).map_err(|e| e.to_string())?;
     }
@@ -1079,6 +1322,7 @@ fn unload_all_plugins() {
         .collect();
     if ids.is_empty() {
         println!("no plugins to unload");
+        manager().lock().unwrap().reset_next_id();
         return;
     }
     let mut unloaded = 0;
@@ -1089,39 +1333,23 @@ fn unload_all_plugins() {
         }
     }
     println!("unloaded {} plugin(s)", unloaded);
+    // Reset ids so a session loaded afterwards gets predictable 1-based ids.
+    manager().lock().unwrap().reset_next_id();
 }
 
 pub(crate) fn disconnect_all_audio() {
-    let armed = spaph_audio::active_ids();
     // Stop mixing to the device; plugins that are part of a link keep processing.
     spaph_audio::unmix_all();
-    for id in &armed {
-        manager().lock().unwrap().clear_audio_device(*id);
-    }
 }
 
-fn disconnect_audio(plugin_id: Option<u32>, dev: Option<&str>) -> std::result::Result<(), String> {
+fn disconnect_audio(plugin_id: Option<u32>) -> std::result::Result<(), String> {
     let armed = spaph_audio::active_ids();
     match plugin_id {
         Some(id) => {
             if !armed.contains(&id) {
                 return Err(format!("plugin {} is not connected to audio", id));
             }
-            if let Some(dev) = dev {
-                let name = manager()
-                    .lock()
-                    .unwrap()
-                    .audio_device_name(id)
-                    .unwrap_or_default();
-                if dev != name {
-                    return Err(format!(
-                        "plugin {} is not connected to audio device '{}'",
-                        id, dev
-                    ));
-                }
-            }
             let _ = spaph_audio::disarm(id);
-            manager().lock().unwrap().clear_audio_device(id);
             Ok(())
         }
         None => {
@@ -1493,11 +1721,8 @@ pub(crate) fn run_line(line: &str) -> bool {
                                             .join(", ")
                                     };
                                     let audio_str = if audio_armed.contains(&p.id) {
-                                        manager()
-                                            .lock()
-                                            .unwrap()
-                                            .audio_device_name(p.id)
-                                            .unwrap_or_else(|| "yes".to_string())
+                                        spaph_audio::device_name(spaph_audio::get_device_index())
+                                            .unwrap_or_else(|| "default".to_string())
                                     } else {
                                         "no".to_string()
                                     };
@@ -1669,7 +1894,8 @@ pub(crate) fn run_line(line: &str) -> bool {
                                     if parts.len() < 5 {
                                         cmd_err!("usage: plugin preset load <plugin_id> <file>");
                                     } else if let Some(pid) = resolve_plugin_arg(&parts[3]) {
-                                        let file = PathBuf::from(&parts[4]);
+                                        let file =
+                                            resolve_relative_to_script(&PathBuf::from(&parts[4]));
                                         let mgr = manager().lock().unwrap();
                                         let inst = mgr.get_instance(pid);
                                         drop(mgr);
@@ -1958,7 +2184,7 @@ pub(crate) fn run_line(line: &str) -> bool {
         }
         "audio" => {
             if parts.len() < 2 {
-                cmd_err!("usage: audio <list|connect|disconnect> ...");
+                cmd_err!("usage: audio <list|connect|disconnect|device> ...");
             } else {
                 match parts[1].as_str() {
                     "list" => match spaph_audio::list_devices() {
@@ -1973,26 +2199,16 @@ pub(crate) fn run_line(line: &str) -> bool {
                         Err(e) => cmd_err!("error: {}", e),
                     },
                     "connect" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: audio connect <plugin_id> [device_index]");
+                        if parts.len() != 3 {
+                            cmd_err!("usage: audio connect <plugin_id>");
                         } else if let Some(pid) = resolve_plugin_arg(&parts[2]) {
-                            let dev_idx = match parts.get(3) {
-                                Some(token) => match resolve_device_arg(token) {
-                                    Ok(i) => Some(i),
-                                    Err(e) => {
-                                        cmd_err!("{}", e);
-                                        return true;
-                                    }
-                                },
-                                None => None,
-                            };
                             let mgr = manager().lock().unwrap();
                             let inst = mgr.get_instance(pid);
                             let q = mgr.get_midi_queue(pid);
                             let gain = mgr.get_gain_handle(pid);
                             drop(mgr);
                             let defaults = audio_defaults().lock().unwrap();
-                            let dev_idx = dev_idx.or(defaults.device_index);
+                            let dev_idx = defaults.device_index;
                             drop(defaults);
                             match (inst, q, gain) {
                                 (Some(inst), Some(q), Some(gain)) => {
@@ -2006,10 +2222,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                                                         .unwrap_or_else(|| format!("device {}", i)),
                                                     None => "default".to_string(),
                                                 };
-                                                manager()
-                                                    .lock()
-                                                    .unwrap()
-                                                    .set_audio_device(pid, dev_name.clone());
+                                                // Armed state is tracked by spaph_audio (active_ids); no manager update needed.
                                                 println!(
                                                     "audio connected for plugin {} on '{}'",
                                                     pid, dev_name
@@ -2025,12 +2238,47 @@ pub(crate) fn run_line(line: &str) -> bool {
                             cmd_err!("invalid plugin id or alias");
                         }
                     }
+                    "device" => {
+                        if parts.len() < 3 {
+                            cmd_err!("usage: audio device <name|index>");
+                        } else {
+                            let token = parts[2..].join(" ");
+                            match resolve_device_arg(&token) {
+                                Ok(idx) => {
+                                    if let Err(e) = spaph_audio::set_output_device(Some(idx)) {
+                                        cmd_err!("error: {}", e);
+                                    } else {
+                                        let mut d = audio_defaults().lock().unwrap();
+                                        d.device_index = Some(idx);
+                                        drop(d);
+                                        let name = spaph_audio::device_name(Some(idx))
+                                            .unwrap_or_else(|| format!("device {}", idx));
+                                        println!("audio output device set to '{}'", name);
+                                    }
+                                }
+                                Err(e) => cmd_err!("{}", e),
+                            }
+                        }
+                    }
                     "disconnect" => {
-                        let pid = parts.get(2).and_then(|s| resolve_plugin_arg(s));
-                        let dev = parts.get(3).map(|s| s.as_str());
-                        match disconnect_audio(pid, dev) {
-                            Ok(_) => println!("audio disconnected"),
-                            Err(e) => cmd_err!("error: {}", e),
+                        if parts.len() > 3 {
+                            cmd_err!("usage: audio disconnect [plugin_id]");
+                        } else {
+                            let pid = if parts.len() >= 3 {
+                                match resolve_plugin_arg(&parts[2]) {
+                                    Some(v) => Some(v),
+                                    None => {
+                                        cmd_err!("invalid plugin id or alias");
+                                        return true;
+                                    }
+                                }
+                            } else {
+                                None
+                            };
+                            match disconnect_audio(pid) {
+                                Ok(_) => println!("audio disconnected"),
+                                Err(e) => cmd_err!("error: {}", e),
+                            }
                         }
                     }
                     other => cmd_err!("unknown audio action: {}", other),
@@ -2107,8 +2355,16 @@ pub(crate) fn run_line(line: &str) -> bool {
                     Err(e) => cmd_err!("load {}: {}", parts[1], e),
                     Ok(params) => {
                         let base = CONFIG_DIR.get().and_then(|d| d.as_deref());
+                        let script_path = {
+                            let p = PathBuf::from(&parts[1]);
+                            if p.is_dir() {
+                                p.join("session.spaph")
+                            } else {
+                                p
+                            }
+                        };
                         let cfg = spaph_config::Config {
-                            script: Some(PathBuf::from(&parts[1])),
+                            script: Some(script_path),
                             ..Default::default()
                         };
                         match spaph_config::resolve_script(&cfg, base) {
@@ -2129,6 +2385,27 @@ pub(crate) fn run_line(line: &str) -> bool {
             }
         }
         "backing" => backing_command(&parts),
+        "session" => {
+            if parts.len() < 2 || parts[1] != "save" {
+                cmd_err!("usage: session save <dir> [--zip] [--force]");
+            } else if parts.len() < 3 {
+                cmd_err!("usage: session save <dir> [--zip] [--force]");
+            } else {
+                let dir = PathBuf::from(&parts[2]);
+                let mut zip = false;
+                let mut force = false;
+                for a in &parts[3..] {
+                    match a.as_str() {
+                        "--zip" => zip = true,
+                        "--force" => force = true,
+                        other => cmd_err!("unknown option: {}", other),
+                    }
+                }
+                if let Err(e) = save_session(&dir, zip, force) {
+                    cmd_err!("error: {}", e);
+                }
+            }
+        }
         "quit" | "exit" => {
             return false;
         }
@@ -2655,6 +2932,8 @@ fn run_script(path: &Path, params: &spaph_config::ParamValues) -> std::result::R
     let lines = spaph_config::bind_script(&text, params)
         .map_err(|e| format!("script {}: {}", path.display(), e))?;
     let was_in_script = IN_SCRIPT.swap(true, Ordering::Relaxed);
+    let pushed = path.parent().is_some();
+    push_script_dir(path.parent().map(Path::to_path_buf));
     let mut result = Ok(());
     for ScriptLine { line, command } in lines {
         CMD_ERROR.store(false, Ordering::Relaxed);
@@ -2674,6 +2953,7 @@ fn run_script(path: &Path, params: &spaph_config::ParamValues) -> std::result::R
     }
     // Restore rather than clear: a nested `load` runs inside an outer script.
     IN_SCRIPT.store(was_in_script, Ordering::Relaxed);
+    pop_script_dir(pushed);
     result
 }
 
@@ -2746,6 +3026,9 @@ fn main() {
         None => eprintln!("Simple Portable Audio Plugin Host - Debug build"),
     }
     let cli = Cli::parse();
+    // Make the executable's directory the working directory, so relative paths in scripts and
+    // commands resolve against it (presets/scripts/etc. live next to the binary).
+    let _ = std::env::set_current_dir(exe_dir());
     // Diagnostic mode: load one plugin in a child process so a crash cannot take spaph down.
     // Runs before the config/audio/OSC setup, so nothing else can interfere.
     if let Some(path) = cli.probe.as_deref() {

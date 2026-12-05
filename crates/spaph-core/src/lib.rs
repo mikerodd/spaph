@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub struct PluginSummary {
     pub id: u32,
     pub alias: Option<String>,
+    /// VST3 class id this instance was loaded from, if any.
+    pub class_id: Option<String>,
     /// Plugin whose output feeds this plugin's input (`plugin connect`), if any.
     pub input_from: Option<u32>,
     pub name: String,
@@ -50,6 +52,8 @@ pub fn validate_alias(alias: &str) -> Result<()> {
 pub struct LoadedPlugin {
     pub id: u32,
     pub alias: Option<String>,
+    /// VST3 class id this instance was loaded from, if any.
+    pub class_id: Option<String>,
     /// Source plugin feeding this plugin's audio input. Explicit only (`plugin connect`).
     pub input_from: Option<u32>,
     pub path: PathBuf,
@@ -58,7 +62,6 @@ pub struct LoadedPlugin {
     pub midi_queue: std::sync::Arc<std::sync::Mutex<Vec<spaph_types::MidiEvent>>>,
     pub gain: std::sync::Arc<std::sync::Mutex<f32>>,
     pub midi_connections: Vec<(String, Option<u8>)>,
-    pub audio_device: Option<String>,
 }
 
 pub struct PluginManager {
@@ -121,6 +124,7 @@ impl PluginManager {
         self.plugins.push(LoadedPlugin {
             id,
             alias: alias.map(str::to_string),
+            class_id: class_id.map(str::to_string),
             input_from: None,
             path: path.to_path_buf(),
             info,
@@ -128,7 +132,6 @@ impl PluginManager {
             midi_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             gain: std::sync::Arc::new(std::sync::Mutex::new(1.0)),
             midi_connections: Vec::new(),
-            audio_device: None,
         });
         Ok(id)
     }
@@ -241,6 +244,7 @@ impl PluginManager {
             .map(|p| PluginSummary {
                 id: p.id,
                 alias: p.alias.clone(),
+                class_id: p.class_id.clone(),
                 input_from: p.input_from,
                 name: p.info.name.clone(),
                 vendor: p.info.vendor.clone(),
@@ -373,31 +377,6 @@ impl PluginManager {
         }
     }
 
-    pub fn set_audio_device(&mut self, id: u32, name: String) {
-        if let Some(p) = self.plugins.iter_mut().find(|p| p.id == id) {
-            p.audio_device = Some(name);
-        }
-    }
-
-    pub fn clear_audio_device(&mut self, id: u32) {
-        if let Some(p) = self.plugins.iter_mut().find(|p| p.id == id) {
-            p.audio_device = None;
-        }
-    }
-
-    pub fn clear_all_audio_devices(&mut self) {
-        for p in &mut self.plugins {
-            p.audio_device = None;
-        }
-    }
-
-    pub fn audio_device_name(&self, id: u32) -> Option<String> {
-        self.plugins
-            .iter()
-            .find(|p| p.id == id)
-            .and_then(|p| p.audio_device.clone())
-    }
-
     pub fn count(&self) -> usize {
         self.plugins.len()
     }
@@ -406,6 +385,14 @@ impl PluginManager {
     /// Dropping a plugin runs its full VST3/VST2 teardown.
     pub fn take_all(&mut self) -> Vec<LoadedPlugin> {
         std::mem::take(&mut self.plugins)
+    }
+
+    /// Reset the id counter to 1 when no plugins remain. Used after `plugin unload all`
+    /// so a subsequently loaded session gets predictable 1-based ids.
+    pub fn reset_next_id(&mut self) {
+        if self.plugins.is_empty() {
+            self.next_id.store(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -487,6 +474,7 @@ mod tests {
         mgr.plugins.push(LoadedPlugin {
             id,
             alias: None,
+            class_id: None,
             input_from: None,
             path: PathBuf::from("/mock"),
             info: mock_info(),
@@ -496,7 +484,6 @@ mod tests {
             midi_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             gain: std::sync::Arc::new(std::sync::Mutex::new(1.0)),
             midi_connections: Vec::new(),
-            audio_device: None,
         });
         id
     }
@@ -527,6 +514,23 @@ mod tests {
         let b = insert_mock(&mut mgr);
         assert_ne!(a, b);
         assert_eq!(mgr.count(), 2);
+    }
+
+    #[test]
+    fn reset_next_id_only_when_empty() {
+        let mut mgr = PluginManager::new();
+        let a = insert_mock(&mut mgr);
+        assert_eq!(a, 1);
+        // not empty: no reset
+        mgr.reset_next_id();
+        let b = insert_mock(&mut mgr);
+        assert_eq!(b, 2);
+        // unload all
+        let all = mgr.take_all();
+        drop(all);
+        mgr.reset_next_id();
+        let c = insert_mock(&mut mgr);
+        assert_eq!(c, 1);
     }
 
     #[test]

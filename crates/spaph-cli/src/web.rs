@@ -73,7 +73,10 @@ fn loaded_plugin_json(
         .collect::<Vec<_>>();
     let audio_armed = audio_armed_ids.contains(&p.id);
     let audio_output = if audio_armed {
-        mgr.audio_device_name(p.id)
+        Some(
+            spaph_audio::device_name(spaph_audio::get_device_index())
+                .unwrap_or_else(|| "default".to_string()),
+        )
     } else {
         None
     };
@@ -377,6 +380,29 @@ struct DefaultsReq {
 }
 
 async fn put_defaults(Json(req): Json<DefaultsReq>) -> impl IntoResponse {
+    // Apply an audio-output change at runtime: resolve the device name to an index and switch
+    // the stream (set_output_device restarts it). Keep audio_defaults in sync so future
+    // `audio connect <id>` calls use the new default.
+    let old_audio = crate::config()
+        .read()
+        .unwrap()
+        .defaults
+        .audio_output
+        .clone();
+    if req.audio_output != old_audio {
+        let idx = match &req.audio_output {
+            None => None,
+            Some(name) => match crate::resolve_device_arg(name) {
+                Ok(i) => Some(i),
+                Err(e) => return bad_request(e),
+            },
+        };
+        if let Err(e) = spaph_audio::set_output_device(idx) {
+            return bad_request(e);
+        }
+        let mut d = crate::audio_defaults().lock().unwrap();
+        d.device_index = idx;
+    }
     // Only midi_input and audio_output may be changed via API.
     {
         let mut cfg = crate::config().write().unwrap();

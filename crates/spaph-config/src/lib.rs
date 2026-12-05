@@ -212,6 +212,15 @@ pub fn resolve_script(cfg: &Config, config_dir: Option<&Path>) -> Option<PathBuf
     if script.is_absolute() {
         return Some(script.clone());
     }
+    // Prefer the current working directory (the executable's directory after startup chdir),
+    // so scripts placed next to the binary are found; fall back to the config directory for
+    // backwards compatibility with scripts stored alongside spaph.json.
+    if let Ok(cwd) = std::env::current_dir() {
+        let candidate = cwd.join(script);
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
     Some(match config_dir {
         Some(dir) => dir.join(script),
         None => script.clone(),
@@ -582,10 +591,7 @@ mod tests {
     #[test]
     fn leading_tilde_expands_to_home() {
         let home = PathBuf::from("/home/u");
-        assert_eq!(
-            expand_home_with(Path::new("~"), Some(home.clone())),
-            home
-        );
+        assert_eq!(expand_home_with(Path::new("~"), Some(home.clone())), home);
         assert_eq!(
             expand_home_with(Path::new("~/.vst3"), Some(home.clone())),
             home.join(".vst3")
@@ -877,9 +883,19 @@ mod tests {
     fn plugin_dirs_roundtrip() {
         let dir = tmp_dir("plugin_dirs");
         let path = dir.join("c.json");
-        std::fs::write(&path, r#"{ "plugin_dirs": ["/usr/lib/vst3", "/opt/plugins"] }"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{ "plugin_dirs": ["/usr/lib/vst3", "/opt/plugins"] }"#,
+        )
+        .unwrap();
         let cfg = load_config(&path).unwrap();
-        assert_eq!(cfg.plugin_dirs, vec![PathBuf::from("/usr/lib/vst3"), PathBuf::from("/opt/plugins")]);
+        assert_eq!(
+            cfg.plugin_dirs,
+            vec![
+                PathBuf::from("/usr/lib/vst3"),
+                PathBuf::from("/opt/plugins")
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

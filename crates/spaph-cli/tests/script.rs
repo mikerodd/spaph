@@ -147,7 +147,7 @@ fn missing_explicit_config_exits_with_message() {
 fn connect_audio_with_unknown_plugin_id_reports_error_without_panic() {
     // Regression: `connect audio 0 1` (id 0 does not exist) used to panic.
     let dir = scratch("badid");
-    std::fs::write(dir.join("s.spaph"), "audio connect 0 1\n").unwrap();
+    std::fs::write(dir.join("s.spaph"), "audio connect 0\n").unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
@@ -762,6 +762,248 @@ fn two_instances_of_one_script_get_their_own_alias() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("as synth1"), "{text}");
     assert!(text.contains("as synth2"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_save_creates_directory_and_script() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = scratch("sesscreate");
+    let outdir = dir.join("outsession");
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!("plugin load {plugin}\nsession save {}\n", outdir.display()),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(
+        outdir.join("session.spaph").is_file(),
+        "session.spaph missing"
+    );
+    assert!(
+        outdir.join("plugin_1.fxp").is_file(),
+        "plugin_1.fxp missing"
+    );
+    let text = std::fs::read_to_string(outdir.join("session.spaph")).unwrap();
+    assert!(text.contains("plugin unload all"), "{text}");
+    assert!(
+        text.contains("plugin preset load \"1\" \"plugin_1.fxp\""),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_round_trip_restores_plugin() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = scratch("sessrt");
+    let outdir = dir.join("outsession");
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!("plugin load {plugin}\nsession save {}\n", outdir.display()),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+
+    // Second invocation loads the saved session.
+    std::fs::write(
+        dir.join("c2.json"),
+        format!(
+            r#"{{ "script": "{}" }}"#,
+            outdir.join("session.spaph").display()
+        ),
+    )
+    .unwrap();
+    let out2 = spaph()
+        .args([
+            "--config",
+            dir.join("c2.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err2 = String::from_utf8_lossy(&out2.stderr);
+    let text2 = String::from_utf8_lossy(&out2.stdout);
+    assert_eq!(out2.status.code(), Some(0), "{err2}");
+    assert!(text2.contains("amsynth"), "{text2}");
+    assert!(text2.contains("loaded preset"), "{text2}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_dir_is_portable() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = scratch("sessport");
+    let outdir = dir.join("outsession");
+    let moved = dir.join("movedsession");
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!("plugin load {plugin}\nsession save {}\n", outdir.display()),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    std::fs::rename(&outdir, &moved).unwrap();
+
+    std::fs::write(
+        dir.join("c2.json"),
+        format!(
+            r#"{{ "script": "{}" }}"#,
+            moved.join("session.spaph").display()
+        ),
+    )
+    .unwrap();
+    let out2 = spaph()
+        .args([
+            "--config",
+            dir.join("c2.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err2 = String::from_utf8_lossy(&out2.stderr);
+    let text2 = String::from_utf8_lossy(&out2.stdout);
+    assert_eq!(out2.status.code(), Some(0), "{err2}");
+    assert!(text2.contains("amsynth"), "{text2}");
+    assert!(text2.contains("loaded preset"), "{text2}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn load_directory_resolves_session_spaph() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = scratch("sessdir");
+    let outdir = dir.join("outsession");
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!("plugin load {plugin}\nsession save {}\n", outdir.display()),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+
+    // Load the directory itself (not session.spaph).
+    std::fs::write(dir.join("s2.spaph"), format!("load {}\n", outdir.display())).unwrap();
+    std::fs::write(dir.join("c2.json"), r#"{ "script": "s2.spaph" }"#).unwrap();
+    let out2 = spaph()
+        .args([
+            "--config",
+            dir.join("c2.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err2 = String::from_utf8_lossy(&out2.stderr);
+    let text2 = String::from_utf8_lossy(&out2.stdout);
+    assert_eq!(out2.status.code(), Some(0), "{err2}");
+    assert!(text2.contains("amsynth"), "{text2}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_save_zip() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = scratch("sesszip");
+    let outdir = dir.join("outsession");
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!(
+            "plugin load {plugin}\nsession save {} --zip\n",
+            outdir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(outdir.join("session.spaph").is_file());
+    assert!(dir.join("outsession.zip").is_file(), "zip missing");
+    // validate zip
+    let status = std::process::Command::new("unzip")
+        .args(["-t", dir.join("outsession.zip").to_str().unwrap()])
+        .status();
+    if let Ok(s) = status {
+        assert!(s.success());
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

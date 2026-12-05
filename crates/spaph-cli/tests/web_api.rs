@@ -1,6 +1,6 @@
 #![cfg(feature = "web")]
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -25,7 +25,11 @@ fn write_config(dir: &PathBuf) {
     });
     let config_dir = dir.join("config");
     fs::create_dir_all(&config_dir).unwrap();
-    fs::write(config_dir.join("settings.json"), serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+    fs::write(
+        config_dir.join("settings.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
 }
 
 fn write_index(dir: &PathBuf) {
@@ -38,12 +42,19 @@ fn write_index(dir: &PathBuf) {
     });
     let state_dir = dir.join("state");
     fs::create_dir_all(&state_dir).unwrap();
-    fs::write(state_dir.join("plugin-index.json"), serde_json::to_string_pretty(&idx).unwrap()).unwrap();
+    fs::write(
+        state_dir.join("plugin-index.json"),
+        serde_json::to_string_pretty(&idx).unwrap(),
+    )
+    .unwrap();
 }
 
 struct ChildGuard(std::process::Child);
 impl Drop for ChildGuard {
-    fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 fn web_dir() -> PathBuf {
@@ -53,9 +64,13 @@ fn web_dir() -> PathBuf {
 async fn spawn_web(dir: &PathBuf, port: u16) -> ChildGuard {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_spaph"));
     cmd.current_dir(dir)
-        .arg("--config").arg(dir.join("config").join("settings.json"))
-        .arg("--web").arg("--web-port").arg(port.to_string())
-        .arg("--osc-port").arg((port + 1000).to_string())
+        .arg("--config")
+        .arg(dir.join("config").join("settings.json"))
+        .arg("--web")
+        .arg("--web-port")
+        .arg(port.to_string())
+        .arg("--osc-port")
+        .arg((port + 1000).to_string())
         .env("SPAPH_WEB_DIR", web_dir())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -80,17 +95,39 @@ async fn defaults_and_available_contract() {
     let _child = spawn_web(&dir, 18190).await;
     let client = reqwest::Client::new();
 
-    let v: Value = client.get("http://127.0.0.1:18190/api/defaults").send().await.unwrap().json().await.unwrap();
+    let v: Value = client
+        .get("http://127.0.0.1:18190/api/defaults")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(v["ok"], true);
     assert!(v["data"]["midi_input"].is_null());
     assert!(v["data"]["audio_output"].is_null());
 
-    let v: Value = client.put("http://127.0.0.1:18190/api/defaults").json(&json!({"midi_input":"M1","audio_output":"A1"})).send().await.unwrap().json().await.unwrap();
+    let v: Value = client
+        .put("http://127.0.0.1:18190/api/defaults")
+        .json(&json!({"midi_input":"M1","audio_output":null}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(v["ok"], true);
     assert_eq!(v["data"]["midi_input"], "M1");
-    assert_eq!(v["data"]["audio_output"], "A1");
+    assert!(v["data"]["audio_output"].is_null());
 
-    let v: Value = client.get("http://127.0.0.1:18190/api/plugins/available").send().await.unwrap().json().await.unwrap();
+    let v: Value = client
+        .get("http://127.0.0.1:18190/api/plugins/available")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(v["ok"], true);
     let arr = v["data"].as_array().unwrap();
     assert_eq!(arr.len(), 2);
@@ -108,17 +145,39 @@ async fn favorites_by_plugin_id_contract() {
     let _child = spawn_web(&dir, 18191).await;
     let client = reqwest::Client::new();
 
-    let v: Value = client.post("http://127.0.0.1:18191/api/favorites").json(&json!({"plugin_id":"1111111111111111"})).send().await.unwrap().json().await.unwrap();
+    let v: Value = client
+        .post("http://127.0.0.1:18191/api/favorites")
+        .json(&json!({"plugin_id":"1111111111111111"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(v["ok"], true);
     assert_eq!(v["data"]["favorite"]["plugin_id"], "1111111111111111");
 
-    let v: Value = client.get("http://127.0.0.1:18191/api/plugins/available?favorite=1").send().await.unwrap().json().await.unwrap();
+    let v: Value = client
+        .get("http://127.0.0.1:18191/api/plugins/available?favorite=1")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     let arr = v["data"].as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["plugin_id"], "1111111111111111");
     assert_eq!(arr[0]["favorite"], true);
 
-    let v: Value = client.delete("http://127.0.0.1:18191/api/favorites/1111111111111111").send().await.unwrap().json().await.unwrap();
+    let v: Value = client
+        .delete("http://127.0.0.1:18191/api/favorites/1111111111111111")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(v["ok"], true);
     assert_eq!(v["data"]["removed"], true);
 }
@@ -132,13 +191,34 @@ async fn serves_web_client_static_files() {
     let _child = spawn_web(&dir, 18192).await;
     let client = reqwest::Client::new();
 
-    let html = client.get("http://127.0.0.1:18192/").send().await.unwrap().text().await.unwrap();
+    let html = client
+        .get("http://127.0.0.1:18192/")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
     assert!(html.contains("<title>spaph</title>"));
     assert!(html.contains("alpine.min.js"));
 
-    let js = client.get("http://127.0.0.1:18192/app.js").send().await.unwrap().text().await.unwrap();
+    let js = client
+        .get("http://127.0.0.1:18192/app.js")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
     assert!(js.contains("spaphApp"));
 
-    let css = client.get("http://127.0.0.1:18192/style.css").send().await.unwrap().text().await.unwrap();
+    let css = client
+        .get("http://127.0.0.1:18192/style.css")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
     assert!(css.contains(".panel"));
 }

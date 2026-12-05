@@ -30,6 +30,7 @@ anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 rustyline = { workspace = true }
+zip = "2"
 axum = { version = "0.8", features = ["ws"], optional = true }
 tower-http = { version = "0.6", features = ["fs"], optional = true }
 tokio = { workspace = true, optional = true }
