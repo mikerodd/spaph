@@ -1,6 +1,7 @@
 # Windows VST3 OB-Xd probe
 
-Temporary branch: `windows-vst3-probe`. Pushing to that branch runs the Windows build.
+This documents the Windows OB-Xd main-bus fix and the `--probe` diagnostics kept for
+investigating other plugin crashes.
 
 ## What the Windows log showed
 
@@ -29,7 +30,7 @@ so the failure looked like a silent exit.
 On Linux the plugin advertises stereo and declines the host's arrangement, so it keeps its
 two channels and does not crash.
 
-## What the branch changes
+## What the fix changes
 
 - When the main bus advertises an empty arrangement, propose `kStereo` instead of echoing
   the empty arrangement. Log the original arrangement, the proposed one, and the result.
@@ -44,8 +45,7 @@ two channels and does not crash.
 
 ## Running it on Windows
 
-Build the Windows artifact from the `windows-vst3-probe` branch (the workflow runs on a push
-to that branch, or use **Run workflow** and select the branch). Then:
+Build the Windows artifact, then:
 
 ```bat
 spaph.exe --probe "C:\Program Files\Common Files\VST3\OB-Xd.vst3"
