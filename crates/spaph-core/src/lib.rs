@@ -26,6 +26,24 @@ pub struct PluginSummary {
     pub path: PathBuf,
 }
 
+/// MIDI event filter applied to a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MidiEventFilter {
+    #[default]
+    All,
+    NotesOnly, // NOCC
+    CcOnly,    // CC
+}
+
+/// A MIDI connection from an input port to a plugin, optionally filtered.
+#[derive(Debug, Clone)]
+pub struct MidiConnection {
+    pub port: String,
+    pub channel: Option<u8>,
+    pub note_range: Option<(u8, u8)>,
+    pub event_filter: MidiEventFilter,
+}
+
 /// Check that `alias` can be used as a plugin name: a plain word (ASCII letters, digits,
 /// `_` or `-`), not starting with a digit (so it cannot be mistaken for an id), and not the
 /// keyword `all`. Matching is case-sensitive.
@@ -61,7 +79,7 @@ pub struct LoadedPlugin {
     pub instance: std::sync::Arc<std::sync::Mutex<Box<dyn PluginInstance>>>,
     pub midi_queue: std::sync::Arc<std::sync::Mutex<Vec<spaph_types::MidiEvent>>>,
     pub gain: std::sync::Arc<std::sync::Mutex<f32>>,
-    pub midi_connections: Vec<(String, Option<u8>)>,
+    pub midi_connections: Vec<MidiConnection>,
 }
 
 pub struct PluginManager {
@@ -329,35 +347,50 @@ impl PluginManager {
         id: u32,
         port: String,
         channel: Option<u8>,
+        note_range: Option<(u8, u8)>,
+        event_filter: MidiEventFilter,
     ) -> std::result::Result<(), String> {
         let p = self
             .plugins
             .iter_mut()
             .find(|p| p.id == id)
             .ok_or_else(|| format!("no plugin with id {}", id))?;
+        // Idempotent: an identical connection is a no-op, not an error.
+        for c in &p.midi_connections {
+            if c.port == port
+                && c.channel == channel
+                && c.note_range == note_range
+                && c.event_filter == event_filter
+            {
+                return Ok(());
+            }
+        }
         // reject a conflicting connection on the same port:
         // - an "all channels" connection conflicts with any other on that port
         // - two connections with the same channel conflict
-        for (pp, cc) in &p.midi_connections {
-            // Idempotent: an identical connection is a no-op, not an error.
-            if pp == &port && *cc == channel {
-                return Ok(());
-            }
-            if pp == &port && (cc.is_none() || channel.is_none() || *cc == channel) {
+        for c in &p.midi_connections {
+            if c.port == port
+                && (c.channel.is_none() || channel.is_none() || c.channel == channel)
+            {
                 return Err(format!(
                     "plugin {} is already connected to '{}' in a conflicting way (all-channels or same channel)",
                     id, port
                 ));
             }
         }
-        p.midi_connections.push((port, channel));
+        p.midi_connections.push(MidiConnection {
+            port,
+            channel,
+            note_range,
+            event_filter,
+        });
         Ok(())
     }
 
     pub fn remove_midi_connection(&mut self, id: u32, port: &str, channel: Option<u8>) {
         if let Some(p) = self.plugins.iter_mut().find(|p| p.id == id) {
             p.midi_connections
-                .retain(|(pp, cc)| !(pp == port && *cc == channel));
+                .retain(|c| !(c.port == port && c.channel == channel));
         }
     }
 
@@ -367,7 +400,7 @@ impl PluginManager {
         }
     }
 
-    pub fn midi_connections(&self, id: u32) -> Vec<(String, Option<u8>)> {
+    pub fn midi_connections(&self, id: u32) -> Vec<MidiConnection> {
         self.plugins
             .iter()
             .find(|p| p.id == id)
@@ -868,8 +901,8 @@ mod tests {
     fn midi_connection_allows_different_channels() {
         let mut mgr = PluginManager::new();
         let id = insert_mock(&mut mgr);
-        assert!(mgr.add_midi_connection(id, "port".into(), Some(1)).is_ok());
-        assert!(mgr.add_midi_connection(id, "port".into(), Some(2)).is_ok());
+        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All).is_ok());
+        assert!(mgr.add_midi_connection(id, "port".into(), Some(2), None, MidiEventFilter::All).is_ok());
         assert_eq!(mgr.midi_connections(id).len(), 2);
     }
 
@@ -877,9 +910,9 @@ mod tests {
     fn midi_connection_duplicate_channel_is_idempotent() {
         let mut mgr = PluginManager::new();
         let id = insert_mock(&mut mgr);
-        assert!(mgr.add_midi_connection(id, "port".into(), Some(1)).is_ok());
+        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All).is_ok());
         // An identical connection is a no-op, not an error.
-        assert!(mgr.add_midi_connection(id, "port".into(), Some(1)).is_ok());
+        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All).is_ok());
         assert_eq!(mgr.midi_connections(id).len(), 1);
     }
 
@@ -887,16 +920,16 @@ mod tests {
     fn midi_connection_all_conflicts_with_specific() {
         let mut mgr = PluginManager::new();
         let id = insert_mock(&mut mgr);
-        assert!(mgr.add_midi_connection(id, "port".into(), None).is_ok());
-        assert!(mgr.add_midi_connection(id, "port".into(), Some(1)).is_err());
+        assert!(mgr.add_midi_connection(id, "port".into(), None, None, MidiEventFilter::All).is_ok());
+        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All).is_err());
     }
 
     #[test]
     fn midi_connection_specific_conflicts_with_all() {
         let mut mgr = PluginManager::new();
         let id = insert_mock(&mut mgr);
-        assert!(mgr.add_midi_connection(id, "port".into(), Some(1)).is_ok());
-        assert!(mgr.add_midi_connection(id, "port".into(), None).is_err());
+        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All).is_ok());
+        assert!(mgr.add_midi_connection(id, "port".into(), None, None, MidiEventFilter::All).is_err());
     }
 
     #[test]
@@ -904,7 +937,7 @@ mod tests {
         let mut mgr = PluginManager::new();
         let a = insert_mock(&mut mgr);
         let b = insert_mock(&mut mgr);
-        assert!(mgr.add_midi_connection(a, "port".into(), None).is_ok());
-        assert!(mgr.add_midi_connection(b, "port".into(), None).is_ok());
+        assert!(mgr.add_midi_connection(a, "port".into(), None, None, MidiEventFilter::All).is_ok());
+        assert!(mgr.add_midi_connection(b, "port".into(), None, None, MidiEventFilter::All).is_ok());
     }
 }

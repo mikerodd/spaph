@@ -1012,6 +1012,54 @@ fn session_save_zip() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn midi_connect_filter_usage_errors() {
+    // Missing range after `only`.
+    let (code, _, err) = run_script_text("mcf1", "midi connect 0 1 only\n");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("usage: midi connect"), "{err}");
+
+    // Bad note range.
+    let (code, _, err) = run_script_text("mcf2", "midi connect 0 1 only XYZ\n");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("usage: midi connect"), "{err}");
+
+    // Unknown flag.
+    let (code, _, err) = run_script_text("mcf3", "midi connect 0 1 FOO\n");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("usage: midi connect"), "{err}");
+}
+
+#[test]
+fn midi_connect_filter_accepts_new_syntax() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    // port 0 may not exist; use index 0 only if available. We just check no panic and a clean
+    // exit or a "port not found" warning, not a crash.
+    let dir = scratch("mcfok");
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!("plugin load {plugin}\nmidi connect 0 1 only C4-C5 10 NOCC\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("panicked"), "must not panic: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn run_script_text(name: &str, text: &str) -> (Option<i32>, String, String) {
     let dir = scratch(name);
     std::fs::write(dir.join("s.spaph"), text).unwrap();

@@ -5,7 +5,7 @@ use clap::{Parser, ValueEnum};
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
 use spaph_config::{Config, Overrides, ScriptLine};
-use spaph_core::PluginManager;
+use spaph_core::{MidiEventFilter, PluginManager};
 use spaph_midi::{self, MidiEvent};
 use spaph_types::{Result, SpaphError};
 use std::path::Path;
@@ -342,7 +342,7 @@ pub(crate) fn load_plugin(
     if auto {
         if let Ok(cfg) = config().read() {
             if let Some(port) = &cfg.defaults.midi_input {
-                midi_connect(port.clone(), id, None);
+                midi_connect(port.clone(), id, None, None, MidiEventFilter::All);
                 println!("  midi: connected to {}", port);
             }
             if let Some(dev) = &cfg.defaults.audio_output {
@@ -571,12 +571,21 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
 
     let mut midi_lines: Vec<String> = Vec::new();
     for p in &plugins {
-        for (port, ch) in mgr.midi_connections(p.id) {
+        for c in mgr.midi_connections(p.id) {
             let nid = id_map[&p.id];
-            match ch {
-                Some(c) => midi_lines.push(format!("midi connect \"{}\" \"{}\" {}", port, nid, c)),
-                None => midi_lines.push(format!("midi connect \"{}\" \"{}\"", port, nid)),
+            let mut line = format!("midi connect \"{}\" \"{}\"", c.port, nid);
+            if let Some((lo, hi)) = c.note_range {
+                line.push_str(&format!(" only {}-{}", note_name(lo), note_name(hi)));
             }
+            if let Some(ch) = c.channel {
+                line.push_str(&format!(" {}", ch));
+            }
+            match c.event_filter {
+                MidiEventFilter::NotesOnly => line.push_str(" NOCC"),
+                MidiEventFilter::CcOnly => line.push_str(" CC"),
+                MidiEventFilter::All => {}
+            }
+            midi_lines.push(line);
         }
     }
     if !midi_lines.is_empty() {
@@ -1028,7 +1037,7 @@ fn print_help() {
     println!("  midi list                     List MIDI input ports");
     println!("  midi listen <port> [ch]       Capture MIDI input, optional channel filter 1..=16");
     println!(
-        "  midi connect <port> <id> [ch] Connect a MIDI input to a plugin, optional channel filter"
+        "  midi connect <port> <id> [only <range>] [ch] [NOCC|CC|ALL]  Connect MIDI with optional note-range and event filter"
     );
     println!("  midi disconnect               Stop all MIDI connections");
     println!("  midi stats [reset]            Show or reset MIDI event counters");
@@ -1166,7 +1175,119 @@ fn parse_midi_channel(s: &str) -> std::result::Result<u8, String> {
     }
 }
 
-pub(crate) fn midi_connect(port: String, plugin_id: u32, channel: Option<u8>) {
+/// Whether a MIDI event passes the connection's note-range and event-type filter.
+fn midi_event_passes(data: &[u8], note_range: Option<(u8, u8)>, filter: MidiEventFilter) -> bool {
+    if data.is_empty() {
+        return true;
+    }
+    let status = data[0] & 0xF0;
+    let is_note = status == 0x80 || status == 0x90;
+    let is_cc = status == 0xB0;
+    match filter {
+        MidiEventFilter::NotesOnly => {
+            if !is_note {
+                return false;
+            }
+        }
+        MidiEventFilter::CcOnly => {
+            if !is_cc {
+                return false;
+            }
+        }
+        MidiEventFilter::All => {}
+    }
+    if is_note {
+        if let Some((lo, hi)) = note_range {
+            if data.len() >= 2 {
+                let note = data[1];
+                if note < lo || note > hi {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Render a MIDI note number as a note name (C4 = 60).
+pub(crate) fn note_name(n: u8) -> String {
+    const NAMES: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    let octave = (n as i32) / 12 - 1;
+    let pc = (n % 12) as usize;
+    format!("{}{}", NAMES[pc], octave)
+}
+
+/// Parse a note name (e.g. "C4", "G#3", "Bb2", "C-1") into a MIDI note number (C4 = 60).
+fn parse_note(s: &str) -> Option<u8> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let mut chars = s.chars();
+    let letter = chars.next()?.to_ascii_uppercase();
+    let pitch_class = match letter {
+        'C' => 0i32,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    };
+    let rest: String = chars.collect();
+    let (acc, oct_str) = if rest.starts_with('#') || rest.starts_with('b') {
+        (&rest[..1], &rest[1..])
+    } else {
+        ("", rest.as_str())
+    };
+    let acc_offset: i32 = match acc {
+        "#" => 1,
+        "b" => -1,
+        _ => 0,
+    };
+    let octave: i32 = oct_str.parse().ok()?;
+    let note = (octave + 1) * 12 + pitch_class + acc_offset;
+    if !(0..=127).contains(&note) {
+        return None;
+    }
+    Some(note as u8)
+}
+
+/// Parse a note range "Lo-Hi" (inclusive) into (min, max). A single note "C4" becomes (n, n).
+fn parse_note_range(s: &str) -> Option<(u8, u8)> {
+    let s = s.trim();
+    // find separator '-' followed by a letter (handles negative octaves like C-1)
+    let bytes = s.as_bytes();
+    let mut sep = None;
+    for i in 0..bytes.len() {
+        if bytes[i] == b'-' && i + 1 < bytes.len() && (bytes[i + 1] as char).is_ascii_alphabetic() {
+            sep = Some(i);
+            break;
+        }
+    }
+    if let Some(i) = sep {
+        let lo = parse_note(&s[..i])?;
+        let hi = parse_note(&s[i + 1..])?;
+        if lo > hi {
+            return None;
+        }
+        Some((lo, hi))
+    } else {
+        let n = parse_note(s)?;
+        Some((n, n))
+    }
+}
+
+pub(crate) fn midi_connect(
+    port: String,
+    plugin_id: u32,
+    channel: Option<u8>,
+    note_range: Option<(u8, u8)>,
+    event_filter: MidiEventFilter,
+) {
     use std::sync::atomic::{AtomicBool, Ordering};
     let mgr = manager().lock().unwrap();
     let q = mgr.get_midi_queue(plugin_id);
@@ -1189,7 +1310,13 @@ pub(crate) fn midi_connect(port: String, plugin_id: u32, channel: Option<u8>) {
     // reject duplicate connection (same port + same channel filter) with a warning
     {
         let mut mgr = manager().lock().unwrap();
-        if let Err(e) = mgr.add_midi_connection(plugin_id, port_name.clone(), channel) {
+        if let Err(e) = mgr.add_midi_connection(
+            plugin_id,
+            port_name.clone(),
+            channel,
+            note_range,
+            event_filter,
+        ) {
             eprintln!("warning: {}", e);
             return;
         }
@@ -1198,6 +1325,8 @@ pub(crate) fn midi_connect(port: String, plugin_id: u32, channel: Option<u8>) {
     let port_clone = port.clone();
     let port_name_for_thread = port_name.clone();
     let stop_for_conn = stop.clone();
+    let note_range_for_thread = note_range;
+    let event_filter_for_thread = event_filter;
     let handle = std::thread::spawn(move || {
         let listener = if let Ok(idx) = port_clone.parse::<usize>() {
             spaph_midi::open_input(idx)
@@ -1230,7 +1359,13 @@ pub(crate) fn midi_connect(port: String, plugin_id: u32, channel: Option<u8>) {
             {
                 Ok(ev) => {
                     spaph_audio::midi_stats::on_received();
-                    if midi_matches(&ev.data, channel) {
+                    if midi_matches(&ev.data, channel)
+                        && midi_event_passes(
+                            &ev.data,
+                            note_range_for_thread,
+                            event_filter_for_thread,
+                        )
+                    {
                         spaph_audio::midi_stats::on_queued();
                         let mut q = q.lock().unwrap();
                         q.push(ev);
@@ -1832,7 +1967,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                             let mgr = manager().lock().unwrap();
                             let list = mgr.list();
                             // snapshot midi connections and audio armed status
-                            let midi_info: Vec<(u32, Vec<(String, Option<u8>)>)> = list
+                            let midi_info: Vec<(u32, Vec<spaph_core::MidiConnection>)> = list
                                 .iter()
                                 .map(|p| (p.id, mgr.midi_connections(p.id)))
                                 .collect();
@@ -1851,9 +1986,28 @@ pub(crate) fn run_line(line: &str) -> bool {
                                         "none".to_string()
                                     } else {
                                         midi.iter()
-                                            .map(|(port, ch)| match ch {
-                                                Some(c) => format!("{} (ch{})", port, c),
-                                                None => format!("{} (all)", port),
+                                            .map(|c| {
+                                                let mut s = format!("{}", c.port);
+                                                if let Some(ch) = c.channel {
+                                                    s.push_str(&format!(" (ch{})", ch));
+                                                } else {
+                                                    s.push_str(" (all)");
+                                                }
+                                                if let Some((lo, hi)) = c.note_range {
+                                                    s.push_str(&format!(
+                                                        " notes {}-{}",
+                                                        note_name(lo),
+                                                        note_name(hi)
+                                                    ));
+                                                }
+                                                match c.event_filter {
+                                                    MidiEventFilter::NotesOnly => {
+                                                        s.push_str(" NOCC")
+                                                    }
+                                                    MidiEventFilter::CcOnly => s.push_str(" CC"),
+                                                    MidiEventFilter::All => {}
+                                                }
+                                                s
                                             })
                                             .collect::<Vec<_>>()
                                             .join(", ")
@@ -2222,24 +2376,76 @@ pub(crate) fn run_line(line: &str) -> bool {
                     }
                     "connect" => {
                         if parts.len() < 4 {
-                            cmd_err!("usage: midi connect <port> <plugin_id> [midi_channel]");
+                            cmd_err!(
+                                "usage: midi connect <port> <plugin> [only <range>] [channel] [NOCC|CC|ALL]"
+                            );
                         } else if let Some(pid) = resolve_plugin_arg(&parts[3]) {
-                            let ch = if parts.len() >= 5 {
-                                match parse_midi_channel(&parts[4]) {
-                                    Ok(c) => Some(c),
-                                    Err(e) => {
-                                        cmd_err!("{}", e);
-                                        None
+                            let mut channel: Option<u8> = None;
+                            let mut note_range: Option<(u8, u8)> = None;
+                            let mut event_filter = MidiEventFilter::All;
+                            let mut parse_error = false;
+                            let mut i = 4;
+                            while i < parts.len() {
+                                match parts[i].as_str() {
+                                    "only" => {
+                                        if i + 1 >= parts.len() {
+                                            parse_error = true;
+                                            break;
+                                        }
+                                        match parse_note_range(&parts[i + 1]) {
+                                            Some(r) => {
+                                                note_range = Some(r);
+                                                i += 2;
+                                            }
+                                            None => {
+                                                parse_error = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    "NOCC" => {
+                                        event_filter = MidiEventFilter::NotesOnly;
+                                        i += 1;
+                                    }
+                                    "CC" => {
+                                        event_filter = MidiEventFilter::CcOnly;
+                                        i += 1;
+                                    }
+                                    "ALL" => {
+                                        event_filter = MidiEventFilter::All;
+                                        i += 1;
+                                    }
+                                    other => {
+                                        if channel.is_none() {
+                                            match parse_midi_channel(other) {
+                                                Ok(c) => {
+                                                    channel = Some(c);
+                                                    i += 1;
+                                                }
+                                                Err(_) => {
+                                                    parse_error = true;
+                                                    break;
+                                                }
+                                            }
+                                        } else {
+                                            parse_error = true;
+                                            break;
+                                        }
                                     }
                                 }
+                            }
+                            if parse_error {
+                                cmd_err!(
+                                    "usage: midi connect <port> <plugin> [only <range>] [channel] [NOCC|CC|ALL]"
+                                );
                             } else {
-                                None
-                            };
-                            if parts.len() >= 5 && ch.is_none() {
-                                // error already reported
-                            } else {
-                                // register connection with channel
-                                midi_connect(parts[2].clone(), pid, ch);
+                                midi_connect(
+                                    parts[2].clone(),
+                                    pid,
+                                    channel,
+                                    note_range,
+                                    event_filter,
+                                );
                             }
                         } else {
                             cmd_err!("invalid plugin id or alias");

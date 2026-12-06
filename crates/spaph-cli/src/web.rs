@@ -69,7 +69,17 @@ fn loaded_plugin_json(
     let midi = mgr
         .midi_connections(p.id)
         .into_iter()
-        .map(|(port, ch)| json!({"port": port, "channel": ch}))
+        .map(|c| {
+            let range = c
+                .note_range
+                .map(|(lo, hi)| format!("{}-{}", crate::note_name(lo), crate::note_name(hi)));
+            json!({
+                "port": c.port,
+                "channel": c.channel,
+                "note_range": range,
+                "event_filter": format!("{:?}", c.event_filter),
+            })
+        })
         .collect::<Vec<_>>();
     let audio_armed = audio_armed_ids.contains(&p.id);
     let audio_output = if audio_armed {

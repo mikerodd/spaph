@@ -66,7 +66,7 @@
                 <span class="pill" x-text="'#' + p.id"></span>
               </div>
               <div class="small">Audio: <span x-text="p.audio_output || 'none'"></span></div>
-              <div class="small">MIDI: <span x-text="p.midi_connections.length ? p.midi_connections.map(m=>m.port + (m.channel? ' ch'+m.channel:' all')).join(', ') : 'none'"></span></div>
+              <div class="small">MIDI: <span x-text="p.midi_connections.length ? p.midi_connections.map(m=>m.port + (m.channel? ' ch'+m.channel:' all') + (m.note_range? ' '+m.note_range:'') + (m.event_filter && m.event_filter!=='All'? ' '+m.event_filter:'')).join(', ') : 'none'"></span></div>
             </div>
             <div class="actions">
               <button class="btn" @click="unloadPlugin(p)" :disabled="loading">Unload</button>
