@@ -10,3 +10,4 @@ spaph-arm64
 /config/spaph.json
 /state/
 /dist/
+/docs/
