@@ -874,11 +874,13 @@ mod tests {
     }
 
     #[test]
-    fn midi_connection_rejects_duplicate_channel() {
+    fn midi_connection_duplicate_channel_is_idempotent() {
         let mut mgr = PluginManager::new();
         let id = insert_mock(&mut mgr);
         assert!(mgr.add_midi_connection(id, "port".into(), Some(1)).is_ok());
-        assert!(mgr.add_midi_connection(id, "port".into(), Some(1)).is_err());
+        // An identical connection is a no-op, not an error.
+        assert!(mgr.add_midi_connection(id, "port".into(), Some(1)).is_ok());
+        assert_eq!(mgr.midi_connections(id).len(), 1);
     }
 
     #[test]
