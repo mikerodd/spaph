@@ -202,7 +202,7 @@ fn osc_load_runs_script_from_config_dir() {
     let dir = scratch("load");
     std::fs::write(dir.join("child.spaph"), "master 0.6\n").unwrap();
     let s = Session::start(&dir);
-    s.osc_expect("load child.spaph", "master volume set to 0.6");
+    s.osc_expect("exec child.spaph", "master volume set to 0.6");
     let (code, _, _) = s.finish();
     assert_eq!(code, Some(0));
     let _ = std::fs::remove_dir_all(&dir);

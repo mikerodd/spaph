@@ -406,7 +406,7 @@ fn plugin_unload_without_id_prints_usage() {
 fn load_runs_nested_script() {
     let dir = scratch("load");
     std::fs::write(dir.join("child.spaph"), "master 0.5\n").unwrap();
-    std::fs::write(dir.join("s.spaph"), "load child.spaph\n").unwrap();
+    std::fs::write(dir.join("s.spaph"), "exec child.spaph\n").unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
@@ -436,7 +436,7 @@ fn load_resolves_path_from_config_dir_not_working_dir() {
     let elsewhere = dir.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::fs::write(dir.join("child.spaph"), "master 0.6\n").unwrap();
-    std::fs::write(dir.join("s.spaph"), "load child.spaph\n").unwrap();
+    std::fs::write(dir.join("s.spaph"), "exec child.spaph\n").unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
@@ -464,7 +464,7 @@ fn load_resolves_path_from_config_dir_not_working_dir() {
 fn load_failing_line_stops_parent_script() {
     let dir = scratch("loadfail");
     std::fs::write(dir.join("child.spaph"), "frobnicate now\n").unwrap();
-    std::fs::write(dir.join("s.spaph"), "load child.spaph\nmaster 0.9\n").unwrap();
+    std::fs::write(dir.join("s.spaph"), "exec child.spaph\nmaster 0.9\n").unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
@@ -491,7 +491,7 @@ fn load_failing_line_stops_parent_script() {
 #[test]
 fn load_missing_file_reports_error_without_panic() {
     let dir = scratch("loadmissing");
-    std::fs::write(dir.join("s.spaph"), "load nope.spaph\n").unwrap();
+    std::fs::write(dir.join("s.spaph"), "exec nope.spaph\n").unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
@@ -514,7 +514,7 @@ fn load_missing_file_reports_error_without_panic() {
 #[test]
 fn load_without_path_prints_usage() {
     let dir = scratch("loadu");
-    std::fs::write(dir.join("s.spaph"), "load\n").unwrap();
+    std::fs::write(dir.join("s.spaph"), "exec\n").unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
@@ -528,7 +528,7 @@ fn load_without_path_prints_usage() {
         .unwrap();
 
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("usage: load <script>"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("usage: exec <script>"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -536,7 +536,7 @@ fn load_without_path_prints_usage() {
 fn load_recursion_is_limited_to_a_fixed_depth() {
     // A script that loads itself must stop with an error, not overflow the stack.
     let dir = scratch("loadrec");
-    std::fs::write(dir.join("self.spaph"), "load self.spaph\n").unwrap();
+    std::fs::write(dir.join("self.spaph"), "exec self.spaph\n").unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "self.spaph" }"#).unwrap();
 
     let out = spaph()
@@ -559,7 +559,7 @@ fn load_recursion_is_limited_to_a_fixed_depth() {
 fn quit_in_loaded_script_ends_only_that_script() {
     let dir = scratch("loadquit");
     std::fs::write(dir.join("child.spaph"), "quit\nmaster 0.3\n").unwrap();
-    std::fs::write(dir.join("s.spaph"), "load child.spaph\nmaster 0.2\n").unwrap();
+    std::fs::write(dir.join("s.spaph"), "exec child.spaph\nmaster 0.2\n").unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
@@ -593,7 +593,7 @@ fn script_flag_is_restored_after_load() {
     // so `midi listen` must still be skipped rather than blocking.
     let dir = scratch("loadflag");
     std::fs::write(dir.join("child.spaph"), "master 0.2\n").unwrap();
-    std::fs::write(dir.join("s.spaph"), "load child.spaph\nmidi listen 0\n").unwrap();
+    std::fs::write(dir.join("s.spaph"), "exec child.spaph\nmidi listen 0\n").unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
@@ -620,7 +620,7 @@ fn script_flag_is_restored_after_load() {
 fn run_load_with_params(name: &str, child: &str, call: &str) -> (Option<i32>, String, String) {
     let dir = scratch(name);
     std::fs::write(dir.join("child.spaph"), child).unwrap();
-    std::fs::write(dir.join("s.spaph"), format!("load child.spaph {}\n", call)).unwrap();
+    std::fs::write(dir.join("s.spaph"), format!("exec child.spaph {}\n", call)).unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
     let out = spaph()
         .args([
@@ -744,7 +744,7 @@ fn two_instances_of_one_script_get_their_own_alias() {
     .unwrap();
     std::fs::write(
         dir.join("s.spaph"),
-        "load synth.spaph alias=synth1\nload synth.spaph alias=synth2\n",
+        "exec synth.spaph alias=synth1\nexec synth.spaph alias=synth2\n",
     )
     .unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
@@ -946,8 +946,12 @@ fn load_directory_resolves_session_spaph() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
 
-    // Load the directory itself (not session.spaph).
-    std::fs::write(dir.join("s2.spaph"), format!("load {}\n", outdir.display())).unwrap();
+    // Load the directory itself (not session.spaph) via session load.
+    std::fs::write(
+        dir.join("s2.spaph"),
+        format!("session load {}\n", outdir.display()),
+    )
+    .unwrap();
     std::fs::write(dir.join("c2.json"), r#"{ "script": "s2.spaph" }"#).unwrap();
     let out2 = spaph()
         .args([
@@ -977,7 +981,7 @@ fn session_save_zip() {
     std::fs::write(
         dir.join("s.spaph"),
         format!(
-            "plugin load {plugin}\nsession save {} --zip\n",
+            "plugin load {plugin}\nsession save {}.zip\n",
             outdir.display()
         ),
     )
@@ -995,7 +999,8 @@ fn session_save_zip() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
-    assert!(outdir.join("session.spaph").is_file());
+    // zip-only: no directory created, just the archive.
+    assert!(!outdir.exists(), "directory should not be created for .zip");
     assert!(dir.join("outsession.zip").is_file(), "zip missing");
     // validate zip
     let status = std::process::Command::new("unzip")

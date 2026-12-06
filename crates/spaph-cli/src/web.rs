@@ -198,6 +198,7 @@ async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
             &std::path::PathBuf::from(&path),
             class_id.as_deref(),
             alias.as_deref(),
+            true, // web always auto-connects defaults
         )
         .map_err(|e| e.to_string())?;
         let mgr = crate::manager().lock().unwrap();

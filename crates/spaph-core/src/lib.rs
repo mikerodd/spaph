@@ -339,6 +339,10 @@ impl PluginManager {
         // - an "all channels" connection conflicts with any other on that port
         // - two connections with the same channel conflict
         for (pp, cc) in &p.midi_connections {
+            // Idempotent: an identical connection is a no-op, not an error.
+            if pp == &port && *cc == channel {
+                return Ok(());
+            }
             if pp == &port && (cc.is_none() || channel.is_none() || *cc == channel) {
                 return Err(format!(
                     "plugin {} is already connected to '{}' in a conflicting way (all-channels or same channel)",

@@ -1,10 +1,67 @@
+
+
 # spaph — Simple Portable Audio Plugins Host
 
-GPLv3 CLI host for VST2/VST3 audio plugins, with OSC remote control and per-plugin volume.
+## What is spaph
+spaph (Simple Portable Audio Plugin Host) is an audio plugin host dedicated to live music and rehearsals, allowing you to run a headless computer controllable from a tablet.
+
+
+To achieve this, the plugin container is separated from the graphical interface.
+All actions (loading a plugin, connecting it to MIDI, etc.) can be executed:
+- on the container locally, via a command line
+- through an OSC (Open Sound Control) call
+- via a web API and a dedicated graphical interface
+
+Plugin parameters can be saved, as well as the container state (which plugins are loaded, what their connections are, etc.)
+All these actions can be grouped into configurable scripts, allowing you to save sessions and chain them together.
+
+## Status
+spaph is a small personal project, developed with the help of AI, but it's now stable enough to consider using it in rehearsals (avoid concerts for the moment though ;-) )
+It is developed in Rust.
+
+
+## How to use 
+
+### Commande line interface
+
+Type `help` in the prompt for the full command list. A typical flow:
+
+```
+plugin scan
+plugin load /usr/lib/vst/amsynth_vst.so
+midi connect 0 1
+audio device 0
+audio connect 1
+plugin list
+session save mysession
+session load mysession
+```
+
+- `plugin load <path> [as <name>] [auto]` loads a plugin (editor opens by default); `auto` connects the default MIDI/audio.
+- `midi connect <port> <id> [channel]` connects a MIDI input (channel 1–16, or all).
+- `audio device <name|index>` sets the current audio output (restarts the stream).
+- `audio connect <id>` connects a plugin to the current audio output.
+- `plugin connect <src> <dst>` chains plugins (src feeds dst).
+- `session save <name>` saves the session (`<name>.zip` → zip, otherwise a directory); `session overwrite <name>` replaces; `session load <name>` restores.
+
+### Web
+
+Start with `--web --web-port 8080` and open `http://host:8080`. From the browser you can:
+scan available plugins, load/unload, manage favorites, set defaults (MIDI input / audio
+output, applied live), and view loaded plugins and their connections. The web client files
+are served from `<exe>/web` (override with `SPAPH_WEB_DIR` or `web_dir` in config).
+
+### OSC
+
+Commands sent to `/spaph/command` (string argument) run on the console thread, so
+`plugin show` / `hide` work over OSC. Output is printed to the console. `quit` is ignored
+over OSC, and `midi listen` is skipped.
+
+
 
 ## Build requirements
 
-- Rust (edition 2024) via rustup
+- Rust 1.93 or newer (edition 2024) via rustup
 - Linux: `libasound2-dev`, `libxcb1-dev` (required); `libjack-jackd2-dev` (optional, for JACK); `libpipewire-0.3-dev` + `clang` (optional, for native PipeWire backend)
 - Windows: WASAPI is built in; optional ASIO needs the Steinberg ASIO SDK
 - macOS: CoreAudio (future)
@@ -115,26 +172,51 @@ starting with `#` are ignored. A relative `script` path is relative to the confi
 ```
 # startup.spaph
 plugin load /usr/lib/vst/amsynth_vst.so
-select 1 5
-connect audio 1 0 48000 256
+plugin preset select 1 5
+audio connect 1
 ```
+
+Sample rate and buffer size are set globally via the config (`audio.sample_rate`,
+`audio.buffer_size`) or `--sample-rate` / `--buffer-size`, not per connection.
 
 - If a command fails, spaph prints the line and exits with code 1.
 - `quit` ends the script; the program keeps running and opens the prompt.
 - `midi listen` is interactive only: it is skipped with a warning in a script.
-- `load <script> [name=value ...]` runs another script, path relative to the config file. It nests
+- `exec <script> [name=value ...]` runs another script, path relative to the config file. It nests
   up to 8 levels. See "Script parameters" below.
 - `plugin unload all` unloads every plugin, disconnecting its audio and MIDI.
 - `plugin connect <src> <dst>` feeds the output of plugin `src` into the audio input of plugin
   `dst` (mono and stereo; stereo to mono is summed at -3 dB). `plugin disconnect <dst>` removes
   that input. Connections are explicit only: nothing is connected implicitly. A plugin is heard
   on the output only if it is connected with `audio connect`, so a chain ending in an effect
-  needs `audio connect <effect> <device>`. A plugin can feed several targets, but each target has
+  needs `audio connect <effect>`. A plugin can feed several targets, but each target has
   one source. Cycles are rejected. Unloading a plugin removes its links.
 - `plugin load <path> as <name>` gives a plugin an alias. Any command that takes a plugin id
   also accepts the alias, e.g. `midi connect 0 synth`. Aliases are case-sensitive, must start
   with a letter or `_`, may contain letters, digits, `_` and `-`, and cannot be `all`. An alias
   is released when its plugin is unloaded, so it can be reused. Numeric ids keep working.
+
+### Sessions
+
+A session captures the currently loaded plugins, their connections (MIDI, audio, plugin-to-plugin),
+gain, and plugin state, and writes them as a runnable script:
+
+```
+session save <name>          # <name> without .zip → directory; <name>.zip → zip archive
+session overwrite <name>     # replace an existing session
+session load <name>          # directory or .zip (zips are extracted to a temp dir)
+```
+
+This creates `<name>/session.spaph` (or a `.zip` containing it) plus one state file per
+plugin (`plugin_<n>.fxp` for VST2, `plugin_<n>.vstpreset` for VST3). The script starts
+with `plugin unload all`, so loading it reproduces the session from a clean slate.
+
+Session names must not contain path separators or characters invalid on Windows
+(`* ? " < > | : \ /`), nor be `.` or `..`.
+
+Sessions are portable: preset paths are stored relative to the script, and audio uses the
+default output device, so a session directory can be moved (or zipped with `--zip`) and
+reloaded anywhere spaph can find the plugins.
 
 ### Script parameters
 
@@ -146,16 +228,15 @@ lines and uses them as `$name`. The caller passes values with `load`, as `name=v
 ```
 # scripts/multiple/strum.spaph
 # param alias
-# param device
 # param midi=
 plugin load "c:\program files\vstplugins\strum GS-2.dll" as $alias
 midi connect 0 $alias $midi
-audio connect $alias $device
+audio connect $alias
 ```
 
 ```
-load scripts/multiple/strum.spaph alias=strum1 device='Scarlett Solo USB'
-load scripts/multiple/strum.spaph alias=strum2 midi=2 device='Scarlett Solo USB'
+exec scripts/multiple/strum.spaph alias=strum1
+exec scripts/multiple/strum.spaph alias=strum2 midi=2
 ```
 
 - `# param name` is required. `# param name=` is optional and empty when not given.
@@ -163,8 +244,9 @@ load scripts/multiple/strum.spaph alias=strum2 midi=2 device='Scarlett Solo USB'
 - Quote a value that contains spaces with `'` or `"`. The quotes are not part of the value.
 - An empty optional value disappears from its line. So `midi connect 0 $alias $midi` connects all
   MIDI channels when `midi=` is not given, and channel 2 for `midi=2`. Channels are numbered 1 to 16.
-- `audio connect` takes a device index from `audio list`, or part of a device name, which must
-  match exactly one device (case-insensitive).
+- `audio connect <id>` connects the plugin to the current audio output (set at startup with
+  `--audio-device`, with `audio device <name|index>`, or via the web defaults). The device is
+  not stored in the session, so sessions stay portable.
 - A missing required parameter, an unknown or repeated parameter, a `$name` the script does not
   declare, or parameters for a script without `# param` lines is an error. The error is reported
   before any command of the script runs.
@@ -172,11 +254,6 @@ load scripts/multiple/strum.spaph alias=strum2 midi=2 device='Scarlett Solo USB'
 - Parameters are not passed on to nested `load` calls; pass them again if needed.
 - `$name` is substituted only in script files, never in OSC messages.
 
-## OSC
-
-Commands sent to `/spaph/command` (string argument) run on the console thread, so
-`plugin show` / `hide` work over OSC. Output is printed to the console. `quit` is ignored
-over OSC, and `midi listen` is skipped.
 
 ### Diagnosing a plugin that crashes on load
 

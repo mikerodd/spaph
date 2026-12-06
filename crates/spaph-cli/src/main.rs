@@ -285,6 +285,7 @@ pub(crate) fn load_plugin(
     path: &PathBuf,
     class_id: Option<&str>,
     alias: Option<&str>,
+    auto: bool,
 ) -> Result<u32> {
     // Allow loading by name from the scanned index.
     let (path, class_id) = if !path.exists() && path.components().count() == 1 {
@@ -336,28 +337,31 @@ pub(crate) fn load_plugin(
         ),
         Err(e) => eprintln!("warning: could not open editor for plugin {}: {}", id, e),
     }
-    // Auto-connect defaults if configured.
-    if let Ok(cfg) = config().read() {
-        if let Some(port) = &cfg.defaults.midi_input {
-            midi_connect(port.clone(), id, None);
-            println!("  midi: connected to {}", port);
-        }
-        if let Some(dev) = &cfg.defaults.audio_output {
-            let devs = spaph_audio::list_devices().unwrap_or_default();
-            let idx = devs.iter().position(|d| d == dev);
-            let mgr = manager().lock().unwrap();
-            let inst = mgr.get_instance(id);
-            let q = mgr.get_midi_queue(id);
-            let gain = mgr.get_gain_handle(id);
-            drop(mgr);
-            if let (Some(inst), Some(q), Some(gain)) = (inst, q, gain) {
-                let _ = spaph_audio::set_output_device(idx);
-                if let Ok(_) = spaph_audio::arm(id, inst, gain, q) {
-                    let name = spaph_audio::device_name(idx).unwrap_or_else(|| dev.clone());
-                    // Armed state is tracked by spaph_audio (active_ids); no manager update needed.
-                    println!("  audio: connected to {}", name);
-                } else {
-                    eprintln!("warning: failed to arm audio for default device {}", dev);
+    // Auto-connect defaults only when explicitly requested (`auto`), so scripts and
+    // interactive loads are consistent: connections are opt-in.
+    if auto {
+        if let Ok(cfg) = config().read() {
+            if let Some(port) = &cfg.defaults.midi_input {
+                midi_connect(port.clone(), id, None);
+                println!("  midi: connected to {}", port);
+            }
+            if let Some(dev) = &cfg.defaults.audio_output {
+                let devs = spaph_audio::list_devices().unwrap_or_default();
+                let idx = devs.iter().position(|d| d == dev);
+                let mgr = manager().lock().unwrap();
+                let inst = mgr.get_instance(id);
+                let q = mgr.get_midi_queue(id);
+                let gain = mgr.get_gain_handle(id);
+                drop(mgr);
+                if let (Some(inst), Some(q), Some(gain)) = (inst, q, gain) {
+                    let _ = spaph_audio::set_output_device(idx);
+                    if let Ok(_) = spaph_audio::arm(id, inst, gain, q) {
+                        let name = spaph_audio::device_name(idx).unwrap_or_else(|| dev.clone());
+                        // Armed state is tracked by spaph_audio (active_ids); no manager update needed.
+                        println!("  audio: connected to {}", name);
+                    } else {
+                        eprintln!("warning: failed to arm audio for default device {}", dev);
+                    }
                 }
             }
         }
@@ -365,23 +369,141 @@ pub(crate) fn load_plugin(
     Ok(id)
 }
 
-/// Save the current session (plugins + connections + state) to a directory.
+/// Validate a session name (final path component) for portability/safety.
+fn validate_session_name(name: &Path) -> Result<()> {
+    let final_name = name.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if final_name.is_empty() {
+        return Err(SpaphError::Plugin("session name must not be empty".into()));
+    }
+    if final_name == "." || final_name == ".." {
+        return Err(SpaphError::Plugin("invalid session name".into()));
+    }
+    for c in final_name.chars() {
+        if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            return Err(SpaphError::Plugin(format!(
+                "invalid character in session name: {:?}",
+                c
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Resolve a session name to a runnable script path, extracting zips to a temp dir.
+fn load_session(name: &Path) -> Result<PathBuf> {
+    validate_session_name(name)?;
+    let resolved = if name.is_absolute() {
+        name.to_path_buf()
+    } else {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let cand = cwd.join(name);
+        if cand.exists() {
+            cand
+        } else if let Some(cd) = CONFIG_DIR.get().and_then(|d| d.clone()) {
+            let cand2 = cd.join(name);
+            if cand2.exists() { cand2 } else { cand }
+        } else {
+            cand
+        }
+    };
+    if resolved.is_dir() {
+        let sp = resolved.join("session.spaph");
+        if !sp.exists() {
+            return Err(SpaphError::Plugin(format!(
+                "no session.spaph in {}",
+                resolved.display()
+            )));
+        }
+        return Ok(sp);
+    }
+    let is_zip = resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("zip"))
+        .unwrap_or(false);
+    if is_zip {
+        let file = std::fs::File::open(&resolved).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        let mut archive =
+            zip::ZipArchive::new(file).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        let tmp = std::env::temp_dir().join(format!("spaph_session_{}", std::process::id()));
+        if tmp.exists() {
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+        std::fs::create_dir_all(&tmp).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        archive
+            .extract(&tmp)
+            .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        // session.spaph may be at tmp/session.spaph or one level deeper.
+        let sp = tmp.join("session.spaph");
+        if sp.exists() {
+            return Ok(sp);
+        }
+        if let Ok(entries) = std::fs::read_dir(&tmp) {
+            for e in entries.flatten() {
+                let p = e.path().join("session.spaph");
+                if p.exists() {
+                    return Ok(p);
+                }
+            }
+        }
+        return Err(SpaphError::Plugin("no session.spaph in zip".into()));
+    }
+    if resolved.is_file() {
+        return Ok(resolved);
+    }
+    Err(SpaphError::Plugin(format!(
+        "session not found: {}",
+        resolved.display()
+    )))
+}
+
+/// Save the current session (plugins + connections + state).
 ///
 /// Creates `<dir>/session.spaph` plus one preset file per plugin (`plugin_<n>.fxp` /
 /// `plugin_<n>.vstpreset` depending on format). The script starts with `plugin unload all`
 /// so loading it reproduces the session from a clean slate.
-pub(crate) fn save_session(dir: &Path, zip: bool, force: bool) -> Result<()> {
-    if dir.exists() {
+pub(crate) fn save_session(name: &Path, force: bool) -> Result<()> {
+    let is_zip = name
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("zip"))
+        .unwrap_or(false);
+
+    if is_zip {
+        // Zip-only: build in a temp dir, then archive.
+        let tmp = std::env::temp_dir().join(format!("spaph_session_{}", std::process::id()));
+        if tmp.exists() {
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+        std::fs::create_dir_all(&tmp).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        // Reuse the directory logic by saving into tmp, then zipping tmp contents to `name`.
+        save_session_dir(&tmp, false)?;
+        // zip tmp -> name
+        zip_directory(&tmp, name)?;
+        let _ = std::fs::remove_dir_all(&tmp);
+        println!("session saved: {} (zip)", name.display());
+        return Ok(());
+    }
+
+    // Directory mode.
+    if name.exists() {
         if !force {
             return Err(SpaphError::Plugin(format!(
-                "directory already exists: {} (use --force to overwrite)",
-                dir.display()
+                "directory already exists: {} (use 'session overwrite' to replace)",
+                name.display()
             )));
         }
-        std::fs::remove_dir_all(dir).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        std::fs::remove_dir_all(name).map_err(|e| SpaphError::Plugin(e.to_string()))?;
     }
-    std::fs::create_dir_all(dir).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+    std::fs::create_dir_all(name).map_err(|e| SpaphError::Plugin(e.to_string()))?;
 
+    save_session_dir(name, true)?;
+    println!("session saved: {}", name.display());
+    Ok(())
+}
+
+/// Inner implementation that writes session.spaph + preset files into `dir`.
+fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
     let mgr = manager().lock().unwrap();
     let plugins = mgr.list();
 
@@ -494,18 +616,6 @@ pub(crate) fn save_session(dir: &Path, zip: bool, force: bool) -> Result<()> {
     let script_path = dir.join("session.spaph");
     std::fs::write(&script_path, lines.join("\n") + "\n")
         .map_err(|e| SpaphError::Plugin(e.to_string()))?;
-
-    println!(
-        "session saved: {} plugin(s) -> {}",
-        plugins.len(),
-        dir.display()
-    );
-
-    if zip {
-        let zip_path = dir.with_extension("zip");
-        zip_directory(dir, &zip_path)?;
-        println!("zipped: {}", zip_path.display());
-    }
 
     Ok(())
 }
@@ -887,7 +997,7 @@ fn print_help() {
     println!("Commands:");
     println!("  help                          Show this help");
     println!(
-        "  plugin load <path> [as <name>] Load a plugin and display its interface; optional alias"
+        "  plugin load <path> [as <name>] [auto]  Load a plugin (editor opens); optional alias and auto-connect of defaults"
     );
     println!("  plugin fav add <name-or-path>   Add a plugin to favorites");
     println!("  plugin fav remove <name-or-path> Remove a plugin from favorites");
@@ -934,8 +1044,13 @@ fn print_help() {
     println!("  master <level>                Set master output gain");
     println!("  disconnect                    Stop all audio and MIDI connections");
     println!(
-        "  load <script> [name=value...] Run a script file (relative to the config file folder), passing its parameters"
+        "  exec <script> [name=value...] Run a script file (relative to the config file folder), passing its parameters"
     );
+    println!(
+        "  session save <name>           Save current session to a directory (or .zip if name ends in .zip)"
+    );
+    println!("  session overwrite <name>      Replace an existing saved session");
+    println!("  session load <name>           Load a saved session (directory or .zip)");
     println!(
         "  session save <dir> [--zip] [--force]  Save current session (plugins, connections, state) to a directory"
     );
@@ -1603,24 +1718,47 @@ pub(crate) fn run_line(line: &str) -> bool {
             } else {
                 match parts[1].as_str() {
                     "load" => {
-                        // plugin load <path> [as <name>]
-                        let alias = match parts.len() {
-                            3 => Some(None),
-                            5 if parts[3] == "as" => Some(Some(parts[4].as_str())),
-                            _ => None,
-                        };
-                        match alias {
-                            None => cmd_err!("usage: plugin load <path>[,<class>] [as <name>]"),
-                            Some(alias) => {
-                                let raw = parts[2].as_str();
-                                let (path_str, class_id) = match raw.split_once(',') {
-                                    Some((p, c)) => (p, Some(c.to_string())),
-                                    None => (raw, None),
-                                };
-                                let path = PathBuf::from(path_str);
-                                if let Err(e) = load_plugin(&path, class_id.as_deref(), alias) {
-                                    cmd_err!("error: {}", e);
+                        // plugin load <path>[,<class>] [as <name>] [auto]
+                        if parts.len() < 3 {
+                            cmd_err!("usage: plugin load <path>[,<class>] [as <name>] [auto]");
+                        } else {
+                            let raw = parts[2].as_str();
+                            let (path_str, class_id) = match raw.split_once(',') {
+                                Some((p, c)) => (p, Some(c.to_string())),
+                                None => (raw, None),
+                            };
+                            let path = PathBuf::from(path_str);
+                            let mut alias: Option<String> = None;
+                            let mut auto = false;
+                            let mut i = 3;
+                            let mut usage_error = false;
+                            while i < parts.len() {
+                                match parts[i].as_str() {
+                                    "as" => {
+                                        if i + 1 < parts.len() {
+                                            alias = Some(parts[i + 1].clone());
+                                            i += 2;
+                                        } else {
+                                            usage_error = true;
+                                            break;
+                                        }
+                                    }
+                                    "auto" => {
+                                        auto = true;
+                                        i += 1;
+                                    }
+                                    _ => {
+                                        usage_error = true;
+                                        break;
+                                    }
                                 }
+                            }
+                            if usage_error {
+                                cmd_err!("usage: plugin load <path>[,<class>] [as <name>] [auto]");
+                            } else if let Err(e) =
+                                load_plugin(&path, class_id.as_deref(), alias.as_deref(), auto)
+                            {
+                                cmd_err!("error: {}", e);
                             }
                         }
                     }
@@ -2345,24 +2483,18 @@ pub(crate) fn run_line(line: &str) -> bool {
                 cmd_err!("usage: backend list");
             }
         }
-        "load" => {
+        "exec" => {
             if parts.len() < 2 {
-                cmd_err!("usage: load <script>");
+                cmd_err!("usage: exec <script>");
             } else if LOAD_DEPTH.load(Ordering::Relaxed) >= MAX_LOAD_DEPTH {
-                cmd_err!("load: scripts nested too deep (max {})", MAX_LOAD_DEPTH);
+                cmd_err!("exec: scripts nested too deep (max {})", MAX_LOAD_DEPTH);
             } else {
                 match spaph_config::parse_param_args(&parts[2..]) {
-                    Err(e) => cmd_err!("load {}: {}", parts[1], e),
+                    Err(e) => cmd_err!("exec {}: {}", parts[1], e),
                     Ok(params) => {
                         let base = CONFIG_DIR.get().and_then(|d| d.as_deref());
-                        let script_path = {
-                            let p = PathBuf::from(&parts[1]);
-                            if p.is_dir() {
-                                p.join("session.spaph")
-                            } else {
-                                p
-                            }
-                        };
+                        // exec only works with an explicit script filename (no session/directory resolution).
+                        let script_path = PathBuf::from(&parts[1]);
                         let cfg = spaph_config::Config {
                             script: Some(script_path),
                             ..Default::default()
@@ -2372,40 +2504,71 @@ pub(crate) fn run_line(line: &str) -> bool {
                                 LOAD_DEPTH.fetch_add(1, Ordering::Relaxed);
                                 let result = run_script(&path, &params);
                                 LOAD_DEPTH.fetch_sub(1, Ordering::Relaxed);
-                                // A failing line in the loaded script is an error of this command too,
+                                // A failing line in the executed script is an error of this command too,
                                 // so the calling script stops as well.
                                 if let Err(msg) = result {
-                                    cmd_err!("load {}: {}", parts[1], msg);
+                                    cmd_err!("exec {}: {}", parts[1], msg);
                                 }
                             }
-                            None => cmd_err!("usage: load <script>"),
+                            None => cmd_err!("usage: exec <script>"),
                         }
                     }
                 }
             }
         }
-        "backing" => backing_command(&parts),
         "session" => {
-            if parts.len() < 2 || parts[1] != "save" {
-                cmd_err!("usage: session save <dir> [--zip] [--force]");
-            } else if parts.len() < 3 {
-                cmd_err!("usage: session save <dir> [--zip] [--force]");
+            if parts.len() < 2 {
+                cmd_err!("usage: session <save|overwrite|load> ...");
             } else {
-                let dir = PathBuf::from(&parts[2]);
-                let mut zip = false;
-                let mut force = false;
-                for a in &parts[3..] {
-                    match a.as_str() {
-                        "--zip" => zip = true,
-                        "--force" => force = true,
-                        other => cmd_err!("unknown option: {}", other),
+                match parts[1].as_str() {
+                    "save" => {
+                        if parts.len() < 3 {
+                            cmd_err!("usage: session save <name>");
+                        } else if let Err(e) = validate_session_name(Path::new(&parts[2])) {
+                            cmd_err!("{}", e);
+                        } else {
+                            let dir_or_zip = PathBuf::from(&parts[2]);
+                            if let Err(e) = save_session(&dir_or_zip, false) {
+                                cmd_err!("error: {}", e);
+                            }
+                        }
                     }
-                }
-                if let Err(e) = save_session(&dir, zip, force) {
-                    cmd_err!("error: {}", e);
+                    "overwrite" => {
+                        if parts.len() < 3 {
+                            cmd_err!("usage: session overwrite <name>");
+                        } else if let Err(e) = validate_session_name(Path::new(&parts[2])) {
+                            cmd_err!("{}", e);
+                        } else {
+                            let dir_or_zip = PathBuf::from(&parts[2]);
+                            if let Err(e) = save_session(&dir_or_zip, true) {
+                                cmd_err!("error: {}", e);
+                            }
+                        }
+                    }
+                    "load" => {
+                        if parts.len() < 3 {
+                            cmd_err!("usage: session load <name>");
+                        } else if let Err(e) = validate_session_name(Path::new(&parts[2])) {
+                            cmd_err!("{}", e);
+                        } else {
+                            let name = PathBuf::from(&parts[2]);
+                            match load_session(&name) {
+                                Ok(script_path) => {
+                                    if let Err(msg) =
+                                        run_script(&script_path, &spaph_config::ParamValues::new())
+                                    {
+                                        cmd_err!("session load {}: {}", parts[2], msg);
+                                    }
+                                }
+                                Err(e) => cmd_err!("error: {}", e),
+                            }
+                        }
+                    }
+                    other => cmd_err!("unknown session action: {}", other),
                 }
             }
         }
+        "backing" => backing_command(&parts),
         "quit" | "exit" => {
             return false;
         }
