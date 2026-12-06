@@ -1359,6 +1359,7 @@ pub(crate) fn midi_connect(
             {
                 Ok(ev) => {
                     spaph_audio::midi_stats::on_received();
+
                     if midi_matches(&ev.data, channel)
                         && midi_event_passes(
                             &ev.data,
@@ -3480,9 +3481,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_quit_command, match_device, midi_channel_of, midi_matches, parse_midi_channel,
-        split_args,
+        is_quit_command, match_device, midi_channel_of, midi_event_passes, midi_matches,
+        parse_midi_channel, parse_note, parse_note_range, split_args,
     };
+    use spaph_core::MidiEventFilter;
 
     #[test]
     fn quit_detected_as_first_word() {
@@ -3560,6 +3562,40 @@ mod tests {
         assert_eq!(midi_channel_of(&[0xF8]), None);
         assert_eq!(midi_channel_of(&[0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7]), None);
         assert_eq!(midi_channel_of(&[]), None);
+    }
+
+    #[test]
+    fn midi_event_passes_range() {
+        let range = Some((55u8, 67u8));
+        // G3 (55) passes
+        assert!(midi_event_passes(
+            &[0x90, 55, 100],
+            range,
+            MidiEventFilter::All
+        ));
+        // G#4 (68) filtered
+        assert!(!midi_event_passes(
+            &[0x90, 68, 100],
+            range,
+            MidiEventFilter::All
+        ));
+        // G4 (67) passes
+        assert!(midi_event_passes(
+            &[0x90, 67, 100],
+            range,
+            MidiEventFilter::All
+        ));
+    }
+
+    #[test]
+    fn note_parsing_roundtrip() {
+        assert_eq!(parse_note("C4"), Some(60));
+        assert_eq!(parse_note("G3"), Some(55));
+        assert_eq!(parse_note("G#3"), Some(56));
+        assert_eq!(parse_note("G4"), Some(67));
+        assert_eq!(parse_note("G#4"), Some(68));
+        assert_eq!(parse_note_range("G3-G4"), Some((55, 67)));
+        assert_eq!(parse_note_range("G3"), Some((55, 55)));
     }
 
     #[test]
