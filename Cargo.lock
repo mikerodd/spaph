@@ -2776,7 +2776,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-audio"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "cpal 0.18.2",
  "spaph-backing",
@@ -2788,7 +2788,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-backing"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "rubato",
  "spaph-types",
@@ -2798,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-cli"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2829,7 +2829,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-config"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2838,7 +2838,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "spaph-plugin",
@@ -2851,7 +2851,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-midi"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "midir",
  "spaph-types",
@@ -2861,7 +2861,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-osc"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "rosc",
  "thiserror 2.0.21",
@@ -2870,7 +2870,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-plugin"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2880,7 +2880,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-types"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2889,7 +2889,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-vst2"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "spaph-plugin",
  "spaph-types",
@@ -2902,7 +2902,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-vst3"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "serde_json",
  "spaph-plugin",
@@ -4141,7 +4141,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.11.0"
+version = "0.12.0"
 
 [[package]]
 name = "xz2"
