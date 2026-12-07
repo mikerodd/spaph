@@ -10,7 +10,7 @@ use spaph_midi::{self, MidiEvent};
 use spaph_types::{Result, SpaphError};
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -119,6 +119,7 @@ impl LogLevel {
 static IN_SCRIPT: AtomicBool = AtomicBool::new(false);
 /// True while a command received over OSC is being executed (non-interactive, like a script).
 static IN_OSC: AtomicBool = AtomicBool::new(false);
+static MIDI_TRANSPOSE: AtomicI8 = AtomicI8::new(0);
 /// Set by `cmd_err!` when a command fails; checked after each script line.
 static CMD_ERROR: AtomicBool = AtomicBool::new(false);
 /// Directory of the config file; relative `load` paths are resolved from it.
@@ -567,6 +568,12 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
     if !link_lines.is_empty() {
         lines.push(String::new());
         lines.extend(link_lines);
+    }
+
+    let transpose = MIDI_TRANSPOSE.load(std::sync::atomic::Ordering::Relaxed);
+    if transpose != 0 {
+        lines.push(String::new());
+        lines.push(format!("midi transpose {}", transpose));
     }
 
     let mut midi_lines: Vec<String> = Vec::new();
@@ -1042,6 +1049,7 @@ fn print_help_all() {
     );
     println!("  midi disconnect               Stop all MIDI connections");
     println!("  midi stats [reset]            Show or reset MIDI event counters");
+    println!("  midi transpose [<offset>]     Set or show global MIDI transpose in semitones");
     println!("  midi disconnect <port> <id> [ch]  Disconnect one MIDI connection");
     println!("  audio list                    List audio output devices");
     println!("  backend list                  List available audio backends");
@@ -1132,6 +1140,7 @@ fn print_help_midi() {
     );
     println!("  midi disconnect               Stop all MIDI connections");
     println!("  midi stats [reset]            Show or reset MIDI event counters");
+    println!("  midi transpose [<offset>]     Set or show global MIDI transpose in semitones");
     println!("  midi disconnect <port> <id> [ch]  Disconnect one MIDI connection");
 }
 
@@ -1326,6 +1335,24 @@ fn midi_event_passes(data: &[u8], note_range: Option<(u8, u8)>, filter: MidiEven
     true
 }
 
+/// Transpose the note number of note-related MIDI messages by `offset` semitones.
+/// Status bytes 0x80/0x90/0xA0 carry a note number in data[1]; other messages
+/// are returned unchanged. Out-of-range notes are clamped to 0..=127.
+pub(crate) fn transpose_midi_event(data: &[u8], offset: i8) -> Vec<u8> {
+    if data.is_empty() || offset == 0 {
+        return data.to_vec();
+    }
+    let status = data[0] & 0xF0;
+    if (status == 0x80 || status == 0x90 || status == 0xA0) && data.len() >= 2 {
+        let mut out = data.to_vec();
+        let note = out[1] as i16 + offset as i16;
+        out[1] = note.clamp(0, 127) as u8;
+        out
+    } else {
+        data.to_vec()
+    }
+}
+
 /// Render a MIDI note number as a note name (C4 = 60).
 pub(crate) fn note_name(n: u8) -> String {
     const NAMES: [&str; 12] = [
@@ -1485,6 +1512,11 @@ pub(crate) fn midi_connect(
                         )
                     {
                         spaph_audio::midi_stats::on_queued();
+                        let offset = MIDI_TRANSPOSE.load(Ordering::Relaxed);
+                        let mut ev = ev;
+                        if offset != 0 {
+                            ev.data = transpose_midi_event(&ev.data, offset);
+                        }
                         let mut q = q.lock().unwrap();
                         q.push(ev);
                     } else {
@@ -2472,7 +2504,7 @@ pub(crate) fn run_line(line: &str) -> bool {
         }
         "midi" => {
             if parts.len() < 2 {
-                cmd_err!("usage: midi <list|listen|connect|disconnect|stats> ...");
+                cmd_err!("usage: midi <list|listen|connect|disconnect|stats|transpose> ...");
             } else {
                 match parts[1].as_str() {
                     "list" => match spaph_midi::list_input_ports() {
@@ -2614,6 +2646,20 @@ pub(crate) fn run_line(line: &str) -> bool {
                                 "  held      {:>10}  note-on minus note-off (0 when all keys are released)",
                                 s.note_on as i64 - s.note_off as i64
                             );
+                        }
+                    }
+                    "transpose" => {
+                        if parts.len() == 2 {
+                            println!("midi transpose: {}", MIDI_TRANSPOSE.load(Ordering::Relaxed));
+                        } else if parts.len() == 3 {
+                            if let Ok(offset) = parts[2].parse::<i8>() {
+                                MIDI_TRANSPOSE.store(offset, Ordering::Relaxed);
+                                println!("midi transpose set to {}", offset);
+                            } else {
+                                cmd_err!("usage: midi transpose <offset>");
+                            }
+                        } else {
+                            cmd_err!("usage: midi transpose [<offset>]");
                         }
                     }
                     "disconnect" => {
@@ -3602,7 +3648,7 @@ fn main() {
 mod tests {
     use super::{
         is_quit_command, match_device, midi_channel_of, midi_event_passes, midi_matches,
-        parse_midi_channel, parse_note, parse_note_range, split_args,
+        parse_midi_channel, parse_note, parse_note_range, split_args, transpose_midi_event,
     };
     use spaph_core::MidiEventFilter;
 
@@ -3735,6 +3781,17 @@ mod tests {
     fn midi_matches_filter_rejects_other_channel() {
         assert!(!midi_matches(&[0x91, 60, 100], Some(1)));
         assert!(!midi_matches(&[0x9F, 60, 100], Some(1)));
+    }
+
+    #[test]
+    fn transpose_midi_event_transposes_notes() {
+        assert_eq!(transpose_midi_event(&[0x90, 60, 100], 2), vec![0x90, 62, 100]);
+        assert_eq!(transpose_midi_event(&[0x80, 60, 0], -2), vec![0x80, 58, 0]);
+        assert_eq!(transpose_midi_event(&[0xA0, 60, 50], 12), vec![0xA0, 72, 50]);
+        assert_eq!(transpose_midi_event(&[0xB0, 7, 100], 5), vec![0xB0, 7, 100]);
+        assert_eq!(transpose_midi_event(&[0x90, 127, 100], 2), vec![0x90, 127, 100]);
+        assert_eq!(transpose_midi_event(&[0x90, 0, 100], -2), vec![0x90, 0, 100]);
+        assert_eq!(transpose_midi_event(&[], 3), Vec::<u8>::new());
     }
 
     #[test]

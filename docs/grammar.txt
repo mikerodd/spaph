@@ -43,6 +43,7 @@ midi_cmd    := "list"
              | "disconnect" PORT REF
              | "disconnect" PORT REF CHANNEL
              | "stats" ("reset")?
+	     | "transpose" (OFFSET)?
 
 audio_cmd   := "list"
              | "connect" REF

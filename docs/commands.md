@@ -40,7 +40,7 @@ prompt, in scripts (`*.spaph`), and over OSC (`/spaph/command`).
 |---|---|
 | `plugin load <path>[,<class>] [as <name>] [auto]` | Load a plugin. Optional class id after a comma, optional alias, optional auto-connect of defaults. |
 | `plugin classes <path>` | List classes contained in a VST3 bundle. |
-| `plugin scan` | Scan `plugin_dirs` and rebuild `plugin-index.json`. |
+| `plugin scan` | Scan `plugin_dirs` and rebuild `plugin-index.json`, stored in `state` subdirectory. |
 | `plugin list` | List loaded plugins. |
 | `plugin list avail [pattern]` | List available plugins from the index. |
 | `plugin list fav [pattern]` | List favorite plugins. |
@@ -73,6 +73,7 @@ prompt, in scripts (`*.spaph`), and over OSC (`/spaph/command`).
 | `midi disconnect <port> <plugin> <channel>` | Disconnect one MIDI connection on a channel. |
 | `midi stats` | Show MIDI event counters. |
 | `midi stats reset` | Reset MIDI event counters. |
+| `midi transpose [<offset>]` | Set or show global MIDI transpose in semitones. Filtering uses the original note. |
 
 Notes:
 - In `midi connect`, the optional parts must appear in this order:

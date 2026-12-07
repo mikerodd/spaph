@@ -907,6 +907,62 @@ fn session_round_trip_restores_plugin() {
 }
 
 #[test]
+#[test]
+fn midi_transpose_command_updates_and_resets() {
+    let dir = scratch("transpose");
+    std::fs::write(dir.join("s.spaph"), "midi transpose +2\nmidi transpose\nmidi transpose 0\nmidi transpose\n").unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{err}\n{text}");
+    assert!(text.contains("midi transpose set to 2"), "{text}");
+    assert!(text.contains("midi transpose: 2"), "{text}");
+    assert!(text.contains("midi transpose set to 0"), "{text}");
+    assert!(text.contains("midi transpose: 0"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_save_emits_midi_transpose() {
+    let dir = scratch("sesstranspose");
+    let outdir = dir.join("outsession");
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!("midi transpose +3\nsession save {}\n", outdir.display()),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+
+    let text = std::fs::read_to_string(outdir.join("session.spaph")).unwrap();
+    assert!(
+        text.contains("midi transpose 3"),
+        "expected midi transpose command, got:\n{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn session_round_trip_restores_gain() {
     let plugin = "/usr/lib/vst/amsynth_vst.so";
     if !std::path::Path::new(plugin).exists() {
