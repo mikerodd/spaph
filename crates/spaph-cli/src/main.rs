@@ -343,7 +343,7 @@ pub(crate) fn load_plugin(
     if auto {
         if let Ok(cfg) = config().read() {
             if let Some(port) = &cfg.defaults.midi_input {
-                midi_connect(port.clone(), id, None, None, MidiEventFilter::All);
+                midi_connect(port.clone(), id, None, None, MidiEventFilter::All, None);
                 println!("  midi: connected to {}", port);
             }
             if let Some(dev) = &cfg.defaults.audio_output {
@@ -591,6 +591,9 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
                 MidiEventFilter::NotesOnly => line.push_str(" NOCC"),
                 MidiEventFilter::CcOnly => line.push_str(" CC"),
                 MidiEventFilter::All => {}
+            }
+            if let Some(t) = c.transpose {
+                line.push_str(&format!(" transpose {}", t));
             }
             midi_lines.push(line);
         }
@@ -1045,7 +1048,7 @@ fn print_help_all() {
     println!("  midi list                     List MIDI input ports");
     println!("  midi listen <port> [ch]       Capture MIDI input, optional channel filter 1..=16");
     println!(
-        "  midi connect <port> <id> [only <range>] [ch] [NOCC|CC|ALL]  Connect MIDI with optional note-range and event filter"
+        "  midi connect <port> <id> [only <range>] [ch] [NOCC|CC|ALL] [transpose <offset>]  Connect MIDI"
     );
     println!("  midi disconnect               Stop all MIDI connections");
     println!("  midi stats [reset]            Show or reset MIDI event counters");
@@ -1136,7 +1139,7 @@ fn print_help_midi() {
     println!("  midi list                     List MIDI input ports");
     println!("  midi listen <port> [ch]       Capture MIDI input, optional channel filter 1..=16");
     println!(
-        "  midi connect <port> <id> [only <range>] [ch] [NOCC|CC|ALL]  Connect MIDI with optional note-range and event filter"
+        "  midi connect <port> <id> [only <range>] [ch] [NOCC|CC|ALL] [transpose <offset>]  Connect MIDI"
     );
     println!("  midi disconnect               Stop all MIDI connections");
     println!("  midi stats [reset]            Show or reset MIDI event counters");
@@ -1431,6 +1434,7 @@ pub(crate) fn midi_connect(
     channel: Option<u8>,
     note_range: Option<(u8, u8)>,
     event_filter: MidiEventFilter,
+    transpose: Option<i8>,
 ) {
     use std::sync::atomic::{AtomicBool, Ordering};
     let mgr = manager().lock().unwrap();
@@ -1452,6 +1456,15 @@ pub(crate) fn midi_connect(
         port.clone()
     };
     // reject duplicate connection (same port + same channel filter) with a warning
+    let existing = {
+        let mgr = manager().lock().unwrap();
+        mgr.midi_connections(plugin_id).iter().any(|c| {
+            c.port == port_name
+                && c.channel == channel
+                && c.note_range == note_range
+                && c.event_filter == event_filter
+        })
+    };
     {
         let mut mgr = manager().lock().unwrap();
         if let Err(e) = mgr.add_midi_connection(
@@ -1460,11 +1473,31 @@ pub(crate) fn midi_connect(
             channel,
             note_range,
             event_filter,
+            transpose,
         ) {
             eprintln!("warning: {}", e);
             return;
         }
     }
+    if existing {
+        let conns = midi_connections().lock().unwrap();
+        if let Some(conn) = conns.iter().find(|c| {
+            c.port == port_name && c.plugin_id == plugin_id && c.channel == channel
+                && c.note_range == note_range && c.event_filter == event_filter
+        }) {
+            conn.has_transpose_override
+                .store(transpose.is_some(), Ordering::Relaxed);
+            conn.transpose_override
+                .store(transpose.unwrap_or(0), Ordering::Relaxed);
+        }
+        drop(conns);
+        println!("midi connection updated (port {}) for plugin {}", port, plugin_id);
+        return;
+    }
+    let route_transpose = Arc::new(AtomicI8::new(transpose.unwrap_or(0)));
+    let route_has_transpose = Arc::new(AtomicBool::new(transpose.is_some()));
+    let route_transpose_for_conn = route_transpose.clone();
+    let route_has_transpose_for_conn = route_has_transpose.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let port_clone = port.clone();
     let port_name_for_thread = port_name.clone();
@@ -1512,7 +1545,11 @@ pub(crate) fn midi_connect(
                         )
                     {
                         spaph_audio::midi_stats::on_queued();
-                        let offset = MIDI_TRANSPOSE.load(Ordering::Relaxed);
+                        let offset = if route_has_transpose.load(Ordering::Relaxed) {
+                            route_transpose.load(Ordering::Relaxed)
+                        } else {
+                            MIDI_TRANSPOSE.load(Ordering::Relaxed)
+                        };
                         let mut ev = ev;
                         if offset != 0 {
                             ev.data = transpose_midi_event(&ev.data, offset);
@@ -1532,6 +1569,10 @@ pub(crate) fn midi_connect(
         port: port_name.clone(),
         plugin_id,
         channel,
+        note_range,
+        event_filter,
+        transpose_override: route_transpose_for_conn,
+        has_transpose_override: route_has_transpose_for_conn,
         stop: stop_for_conn,
         handle,
     });
@@ -1583,6 +1624,10 @@ struct MidiConn {
     port: String,
     plugin_id: u32,
     channel: Option<u8>,
+    note_range: Option<(u8, u8)>,
+    event_filter: MidiEventFilter,
+    transpose_override: std::sync::Arc<std::sync::atomic::AtomicI8>,
+    has_transpose_override: std::sync::Arc<std::sync::atomic::AtomicBool>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     handle: std::thread::JoinHandle<()>,
 }
@@ -2556,6 +2601,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                             let mut channel: Option<u8> = None;
                             let mut note_range: Option<(u8, u8)> = None;
                             let mut event_filter = MidiEventFilter::All;
+                            let mut transpose: Option<i8> = None;
                             let mut parse_error = false;
                             let mut i = 4;
                             // Fixed order: only <range>, then channel, then event filter.
@@ -2574,7 +2620,9 @@ pub(crate) fn run_line(line: &str) -> bool {
                             }
                             if !parse_error && i < parts.len() {
                                 let tok = parts[i].as_str();
-                                if tok != "NOCC" && tok != "CC" && tok != "ALL" {
+                                if tok == "transpose" {
+                                    // handled below
+                                } else if tok != "NOCC" && tok != "CC" && tok != "ALL" {
                                     match parse_midi_channel(tok) {
                                         Ok(c) => {
                                             channel = Some(c);
@@ -2598,7 +2646,27 @@ pub(crate) fn run_line(line: &str) -> bool {
                                         event_filter = MidiEventFilter::All;
                                         i += 1;
                                     }
+                                    "transpose" => {
+                                        // handled below
+                                    }
                                     _ => parse_error = true,
+                                }
+                            }
+                            if !parse_error && i < parts.len() {
+                                if parts[i] == "transpose" {
+                                    if i + 1 >= parts.len() {
+                                        parse_error = true;
+                                    } else {
+                                        match parts[i + 1].parse::<i8>() {
+                                            Ok(v) => {
+                                                transpose = Some(v);
+                                                i += 2;
+                                            }
+                                            Err(_) => parse_error = true,
+                                        }
+                                    }
+                                } else {
+                                    parse_error = true;
                                 }
                             }
                             if !parse_error && i != parts.len() {
@@ -2606,7 +2674,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                             }
                             if parse_error {
                                 cmd_err!(
-                                    "usage: midi connect <port> <plugin> [only <range>] [channel] [NOCC|CC|ALL]"
+                                    "usage: midi connect <port> <plugin> [only <range>] [channel] [NOCC|CC|ALL] [transpose <offset>]"
                                 );
                             } else {
                                 midi_connect(
@@ -2615,6 +2683,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                                     channel,
                                     note_range,
                                     event_filter,
+                                    transpose,
                                 );
                             }
                         } else {

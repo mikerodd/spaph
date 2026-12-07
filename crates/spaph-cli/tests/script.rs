@@ -1213,6 +1213,35 @@ fn midi_connect_filter_accepts_new_syntax() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn midi_connect_transpose_accepts_new_syntax() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = scratch("mctok");
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!("plugin load {plugin}\nmidi connect 0 1 transpose -5\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("panicked"), "must not panic: {err}");
+    assert!(!err.contains("usage: midi connect"), "must accept transpose syntax: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn run_script_text(name: &str, text: &str) -> (Option<i32>, String, String) {
     let dir = scratch(name);
     std::fs::write(dir.join("s.spaph"), text).unwrap();

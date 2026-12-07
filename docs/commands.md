@@ -67,7 +67,7 @@ prompt, in scripts (`*.spaph`), and over OSC (`/spaph/command`).
 |---|---|
 | `midi list` | List MIDI input ports. |
 | `midi listen <port> [channel]` | Capture MIDI input; optional channel filter (1..=16). |
-| `midi connect <port> <plugin> [only <range>] [channel] [NOCC\|CC\|ALL]` | Connect MIDI input to a plugin, with optional note range, channel, and event filter. |
+| `midi connect <port> <plugin> [only <range>] [channel] [NOCC\|CC\|ALL] [transpose <offset>]` | Connect MIDI input to a plugin, with optional note range, channel, event filter, and per-route transpose override. |
 | `midi disconnect` | Stop all MIDI connections. |
 | `midi disconnect <port> <plugin>` | Disconnect one MIDI connection. |
 | `midi disconnect <port> <plugin> <channel>` | Disconnect one MIDI connection on a channel. |

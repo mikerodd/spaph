@@ -42,6 +42,7 @@ pub struct MidiConnection {
     pub channel: Option<u8>,
     pub note_range: Option<(u8, u8)>,
     pub event_filter: MidiEventFilter,
+    pub transpose: Option<i8>,
 }
 
 /// Check that `alias` can be used as a plugin name: a plain word (ASCII letters, digits,
@@ -349,19 +350,21 @@ impl PluginManager {
         channel: Option<u8>,
         note_range: Option<(u8, u8)>,
         event_filter: MidiEventFilter,
+        transpose: Option<i8>,
     ) -> std::result::Result<(), String> {
         let p = self
             .plugins
             .iter_mut()
             .find(|p| p.id == id)
             .ok_or_else(|| format!("no plugin with id {}", id))?;
-        // Idempotent: an identical connection is a no-op, not an error.
-        for c in &p.midi_connections {
+        // Idempotent: an identical connection is updated with the new transpose, not duplicated.
+        for c in &mut p.midi_connections {
             if c.port == port
                 && c.channel == channel
                 && c.note_range == note_range
                 && c.event_filter == event_filter
             {
+                c.transpose = transpose;
                 return Ok(());
             }
         }
@@ -383,6 +386,7 @@ impl PluginManager {
             channel,
             note_range,
             event_filter,
+            transpose,
         });
         Ok(())
     }
@@ -901,8 +905,8 @@ mod tests {
     fn midi_connection_allows_different_channels() {
         let mut mgr = PluginManager::new();
         let id = insert_mock(&mut mgr);
-        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All).is_ok());
-        assert!(mgr.add_midi_connection(id, "port".into(), Some(2), None, MidiEventFilter::All).is_ok());
+        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All, None).is_ok());
+        assert!(mgr.add_midi_connection(id, "port".into(), Some(2), None, MidiEventFilter::All, None).is_ok());
         assert_eq!(mgr.midi_connections(id).len(), 2);
     }
 
@@ -910,9 +914,9 @@ mod tests {
     fn midi_connection_duplicate_channel_is_idempotent() {
         let mut mgr = PluginManager::new();
         let id = insert_mock(&mut mgr);
-        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All).is_ok());
+        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All, None).is_ok());
         // An identical connection is a no-op, not an error.
-        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All).is_ok());
+        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All, None).is_ok());
         assert_eq!(mgr.midi_connections(id).len(), 1);
     }
 
@@ -920,16 +924,16 @@ mod tests {
     fn midi_connection_all_conflicts_with_specific() {
         let mut mgr = PluginManager::new();
         let id = insert_mock(&mut mgr);
-        assert!(mgr.add_midi_connection(id, "port".into(), None, None, MidiEventFilter::All).is_ok());
-        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All).is_err());
+        assert!(mgr.add_midi_connection(id, "port".into(), None, None, MidiEventFilter::All, None).is_ok());
+        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All, None).is_err());
     }
 
     #[test]
     fn midi_connection_specific_conflicts_with_all() {
         let mut mgr = PluginManager::new();
         let id = insert_mock(&mut mgr);
-        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All).is_ok());
-        assert!(mgr.add_midi_connection(id, "port".into(), None, None, MidiEventFilter::All).is_err());
+        assert!(mgr.add_midi_connection(id, "port".into(), Some(1), None, MidiEventFilter::All, None).is_ok());
+        assert!(mgr.add_midi_connection(id, "port".into(), None, None, MidiEventFilter::All, None).is_err());
     }
 
     #[test]
@@ -937,7 +941,7 @@ mod tests {
         let mut mgr = PluginManager::new();
         let a = insert_mock(&mut mgr);
         let b = insert_mock(&mut mgr);
-        assert!(mgr.add_midi_connection(a, "port".into(), None, None, MidiEventFilter::All).is_ok());
-        assert!(mgr.add_midi_connection(b, "port".into(), None, None, MidiEventFilter::All).is_ok());
+        assert!(mgr.add_midi_connection(a, "port".into(), None, None, MidiEventFilter::All, None).is_ok());
+        assert!(mgr.add_midi_connection(b, "port".into(), None, None, MidiEventFilter::All, None).is_ok());
     }
 }

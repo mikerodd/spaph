@@ -38,7 +38,7 @@ preset_cmd  := "list" REF
 
 midi_cmd    := "list"
              | "listen" PORT (CHANNEL)?
-             | "connect" PORT REF ("only" RANGE)? (CHANNEL)? (NOCC | CC | ALL)?
+             | "connect" PORT REF ("only" RANGE)? (CHANNEL)? (NOCC | CC | ALL)? ("transpose" OFFSET)?
              | "disconnect"
              | "disconnect" PORT REF
              | "disconnect" PORT REF CHANNEL
