@@ -612,7 +612,7 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
         let g = mgr.get_gain(p.id).unwrap_or(1.0);
         if (g - 1.0).abs() > 1e-6 {
             let nid = id_map[&p.id];
-            vol_lines.push(format!("volume \"{}\" {}", nid, g));
+            vol_lines.push(format!("plugin gain \"{}\" {}", nid, g));
         }
     }
     if !vol_lines.is_empty() {
@@ -1001,20 +1001,20 @@ fn fav_list() -> Result<()> {
     Ok(())
 }
 
-fn print_help() {
+fn print_help_all() {
     println!("spaph - Simple Portable Audio Plugins Host");
     println!("Commands:");
     println!("  help                          Show this help");
     println!(
-        "  plugin load <path> [as <name>] [auto]  Load a plugin (editor opens); optional alias and auto-connect of defaults"
+        "  plugin load <path>[,<class>] [as <name>] [auto]  Load a plugin; optional class, alias, auto-connect"
     );
     println!("  plugin fav add <name-or-path>   Add a plugin to favorites");
     println!("  plugin fav remove <name-or-path> Remove a plugin from favorites");
-    println!("  plugin list fav                 List favorite plugins");
     println!("  plugin scan                    Scan plugin_dirs and build plugin-index.json");
-    println!("  plugin available [pattern]     List available plugins from the index");
     println!("  plugin classes <path>          List the plugin classes contained in a VST3 bundle");
     println!("  plugin list                   List loaded plugins");
+    println!("  plugin list avail [pattern]    List available plugins from the index");
+    println!("  plugin list fav [pattern]      List favorite plugins");
     println!(
         "  plugin unload <id|all>        Unload a plugin by id or alias, or all plugins (also disconnects MIDI and audio)"
     );
@@ -1033,7 +1033,8 @@ fn print_help() {
     println!("  plugin preset save <id> <file> Save current state as preset file");
     println!("  plugin param list <id>         List plugin parameters");
     println!("  plugin param get <id> <idx>   Get a parameter value");
-    println!("  plugin param set <id> <idx|volume> <value>  Set a parameter or volume");
+    println!("  plugin param set <id> <idx> <value>  Set a parameter value");
+    println!("  plugin gain <id> <level>      Set host-side output gain for a plugin");
     println!("  midi list                     List MIDI input ports");
     println!("  midi listen <port> [ch]       Capture MIDI input, optional channel filter 1..=16");
     println!(
@@ -1049,21 +1050,137 @@ fn print_help() {
         "  audio device <name|index>     Set the current audio output device (restarts stream)"
     );
     println!("  audio disconnect [id]         Disconnect audio (one or all)");
-    println!("  volume [<id>] <level>         Set host-side output gain (per plugin)");
-    println!("  master <level>                Set master output gain");
-    println!("  disconnect                    Stop all audio and MIDI connections");
+    println!("  audio master <level>          Set master output gain");
+    println!("  backing                      Show backing track status");
+    println!("  backing load <name>           Load a backing track (name may contain spaces)");
+    println!("  backing unload                Unload the backing track");
+    println!("  backing play                  Start playback");
+    println!("  backing pause                 Pause playback");
+    println!("  backing stop                  Stop playback");
+    println!("  backing begin                 Seek to the beginning");
+    println!("  backing seek <seconds>        Seek by a relative number of seconds");
+    println!("  backing gain <level>          Set backing track volume (absolute dB)");
+    println!("  disconnect all                Stop all audio and MIDI connections");
+    println!("  disconnect audio              Stop all audio connections");
+    println!("  disconnect midi               Stop all MIDI connections");
     println!(
         "  exec <script> [name=value...] Run a script file (relative to the config file folder), passing its parameters"
     );
     println!(
-        "  session save <name>           Save current session to a directory (or .zip if name ends in .zip)"
+        "  session save <name>           Save current session (directory, or .zip if name ends in .zip)"
     );
-    println!("  session overwrite <name>      Replace an existing saved session");
+    println!("  session overwrite <name>      Replace an existing saved session (force)");
     println!("  session load <name>           Load a saved session (directory or .zip)");
-    println!(
-        "  session save <dir> [--zip] [--force]  Save current session (plugins, connections, state) to a directory"
-    );
     println!("  quit | exit                   Exit the shell");
+}
+
+
+fn print_help() {
+    println!("spaph - Simple Portable Audio Plugins Host");
+    println!("Commands:");
+    println!("  help [topic|all]              Show this help, a topic, or all commands");
+    println!("  quit | exit                   Exit the shell");
+    println!("  disconnect all|audio|midi     Tear down connections");
+    println!("  backend list                  List audio backends");
+    println!("  exec <script> [name=value...]  Run a script");
+    println!("  session save|overwrite|load   Save, replace, or load a session");
+    println!();
+    println!("Topics: plugin, midi, audio, backing, session, disconnect, exec, all");
+    println!("Use 'help <topic>' for details, or 'help all' for the full list.");
+}
+
+fn print_help_plugin() {
+    println!("spaph - plugin commands:");
+    println!(
+        "  plugin load <path>[,<class>] [as <name>] [auto]  Load a plugin; optional class, alias, auto-connect"
+    );
+    println!("  plugin fav add <name-or-path>   Add a plugin to favorites");
+    println!("  plugin fav remove <name-or-path> Remove a plugin from favorites");
+    println!("  plugin scan                    Scan plugin_dirs and build plugin-index.json");
+    println!("  plugin classes <path>          List the plugin classes contained in a VST3 bundle");
+    println!("  plugin list                   List loaded plugins");
+    println!("  plugin list avail [pattern]    List available plugins from the index");
+    println!("  plugin list fav [pattern]      List favorite plugins");
+    println!(
+        "  plugin unload <id|all>        Unload a plugin by id or alias, or all plugins (also disconnects MIDI and audio)"
+    );
+    println!(
+        "  plugin show <id>              Open plugin editor window (VST2 and VST3); prompt stays usable"
+    );
+    println!("  plugin hide <id>              Close plugin editor window");
+    println!(
+        "  plugin connect <src> <dst>    Feed plugin <src>'s output into plugin <dst>'s audio input"
+    );
+    println!("  plugin disconnect <dst>       Remove the audio input link of plugin <dst>");
+    println!("  plugin preset list <id>       List presets of a plugin");
+    println!("  plugin preset select <id> <n> Select a preset (1-based)");
+    println!("  plugin preset scan <dir>      Scan a directory for preset files");
+    println!("  plugin preset load <id> <file> Load a preset file into a plugin");
+    println!("  plugin preset save <id> <file> Save current state as a preset file");
+    println!("  plugin param list <id>         List plugin parameters");
+    println!("  plugin param get <id> <idx>   Get a parameter value");
+    println!("  plugin param set <id> <idx> <value>  Set a parameter value");
+    println!("  plugin gain <id> <level>      Set host-side output gain for a plugin");
+}
+
+fn print_help_midi() {
+    println!("spaph - midi commands:");
+    println!("  midi list                     List MIDI input ports");
+    println!("  midi listen <port> [ch]       Capture MIDI input, optional channel filter 1..=16");
+    println!(
+        "  midi connect <port> <id> [only <range>] [ch] [NOCC|CC|ALL]  Connect MIDI with optional note-range and event filter"
+    );
+    println!("  midi disconnect               Stop all MIDI connections");
+    println!("  midi stats [reset]            Show or reset MIDI event counters");
+    println!("  midi disconnect <port> <id> [ch]  Disconnect one MIDI connection");
+}
+
+fn print_help_audio() {
+    println!("spaph - audio commands:");
+    println!("  audio list                    List audio output devices");
+    println!("  backend list                  List available audio backends");
+    println!("  audio connect <id>            Connect plugin output to the current audio device");
+    println!(
+        "  audio device <name|index>     Set the current audio output device (restarts stream)"
+    );
+    println!("  audio disconnect [id]         Disconnect audio (one or all)");
+    println!("  audio master <level>          Set master output gain");
+}
+
+fn print_help_backing() {
+    println!("spaph - backing commands:");
+    println!("  backing                      Show backing track status");
+    println!("  backing load <name>           Load a backing track (name may contain spaces)");
+    println!("  backing unload                Unload the backing track");
+    println!("  backing play                  Start playback");
+    println!("  backing pause                 Pause playback");
+    println!("  backing stop                  Stop playback");
+    println!("  backing begin                 Seek to the beginning");
+    println!("  backing seek <seconds>        Seek by a relative number of seconds");
+    println!("  backing gain <level>          Set backing track volume (absolute dB)");
+}
+
+fn print_help_session() {
+    println!("spaph - session commands:");
+    println!(
+        "  session save <name>           Save current session (directory, or .zip if name ends in .zip)"
+    );
+    println!("  session overwrite <name>      Replace an existing saved session (force)");
+    println!("  session load <name>           Load a saved session (directory or .zip)");
+}
+
+fn print_help_disconnect() {
+    println!("spaph - disconnect commands:");
+    println!("  disconnect all                Stop all audio and MIDI connections");
+    println!("  disconnect audio              Stop all audio connections");
+    println!("  disconnect midi               Stop all MIDI connections");
+}
+
+fn print_help_exec() {
+    println!("spaph - exec:");
+    println!(
+        "  exec <script> [name=value...] Run a script file (relative to the config file folder), passing its parameters"
+    );
 }
 
 fn midi_name(ev: &MidiEvent) -> String {
@@ -1845,7 +1962,26 @@ pub(crate) fn run_line(line: &str) -> bool {
         return true;
     }
     match parts[0].as_str() {
-        "help" => print_help(),
+        "help" => {
+            let topic = parts.get(1).map(String::as_str);
+            match topic {
+                None => print_help(),
+                Some("all") => print_help_all(),
+                Some("plugin" | "plugins") => print_help_plugin(),
+                Some("midi") => print_help_midi(),
+                Some("audio") => print_help_audio(),
+                Some("backing") => print_help_backing(),
+                Some("session") => print_help_session(),
+                Some("disconnect") => print_help_disconnect(),
+                Some("exec") => print_help_exec(),
+                Some(other) => {
+                    cmd_err!(
+                        "unknown help topic: {} (try: plugin, midi, audio, backing, session, disconnect, exec, all)",
+                        other
+                    );
+                }
+            }
+        }
         "plugin" => {
             if parts.len() < 2 {
                 cmd_err!(
@@ -1954,17 +2090,17 @@ pub(crate) fn run_line(line: &str) -> bool {
                         }
                     }
                     "list" => {
-                        let sub = parts.get(2).map(|s| s.as_str()).unwrap_or("loaded");
+                        let sub = parts.get(2).map(|s| s.as_str());
                         let pattern = parts.get(3).map(|s| s.as_str());
-                        if sub == "fav" || sub == "favourite" || sub == "favorite" {
+                        if sub == Some("fav") {
                             if let Err(e) = fav_list() {
                                 cmd_err!("error: {}", e);
                             }
-                        } else if sub == "available" || sub == "avail" {
+                        } else if sub == Some("avail") {
                             if let Err(e) = list_available(pattern) {
                                 cmd_err!("error: {}", e);
                             }
-                        } else {
+                        } else if sub.is_none() {
                             let mgr = manager().lock().unwrap();
                             let list = mgr.list();
                             // snapshot midi connections and audio armed status
@@ -2287,36 +2423,25 @@ pub(crate) fn run_line(line: &str) -> bool {
                                 "set" => {
                                     if parts.len() < 6 {
                                         cmd_err!(
-                                            "usage: plugin param set <plugin_id> <index|volume> <value>"
+                                            "usage: plugin param set <plugin_id> <index> <value>"
                                         );
-                                    } else if let (Some(pid), Ok(val)) =
-                                        (resolve_plugin_arg(&parts[3]), parts[5].parse::<f32>())
-                                    {
-                                        if parts[4] == "volume" {
-                                            let mgr = manager().lock().unwrap();
-                                            match mgr.set_gain(pid, val) {
-                                                Ok(_) => println!(
-                                                    "volume set to {} for plugin {}",
-                                                    val, pid
-                                                ),
-                                                Err(e) => cmd_err!("error: {}", e),
-                                            }
-                                        } else if let Ok(idx) = parts[4].parse::<u32>() {
-                                            let mgr = manager().lock().unwrap();
-                                            let inst = mgr.get_instance(pid);
-                                            drop(mgr);
-                                            if let Some(inst) = inst {
-                                                let mut inst = inst.lock().unwrap();
-                                                inst.set_param(idx, val as f64);
-                                                println!(
-                                                    "set param {} = {} for plugin {}",
-                                                    idx, val, pid
-                                                );
-                                            } else {
-                                                cmd_err!("plugin {} not found", pid);
-                                            }
+                                    } else if let (Some(pid), Ok(idx), Ok(val)) = (
+                                        resolve_plugin_arg(&parts[3]),
+                                        parts[4].parse::<u32>(),
+                                        parts[5].parse::<f32>(),
+                                    ) {
+                                        let mgr = manager().lock().unwrap();
+                                        let inst = mgr.get_instance(pid);
+                                        drop(mgr);
+                                        if let Some(inst) = inst {
+                                            let mut inst = inst.lock().unwrap();
+                                            inst.set_param(idx, val as f64);
+                                            println!(
+                                                "set param {} = {} for plugin {}",
+                                                idx, val, pid
+                                            );
                                         } else {
-                                            cmd_err!("invalid param index");
+                                            cmd_err!("plugin {} not found", pid);
                                         }
                                     } else {
                                         cmd_err!("invalid args");
@@ -2324,6 +2449,21 @@ pub(crate) fn run_line(line: &str) -> bool {
                                 }
                                 other => cmd_err!("unknown param action: {}", other),
                             }
+                        }
+                    }
+                    "gain" => {
+                        if parts.len() < 4 {
+                            cmd_err!("usage: plugin gain <plugin_id> <level>");
+                        } else if let (Some(pid), Ok(level)) =
+                            (resolve_plugin_arg(&parts[2]), parts[3].parse::<f32>())
+                        {
+                            let mgr = manager().lock().unwrap();
+                            match mgr.set_gain(pid, level) {
+                                Ok(_) => println!("volume set to {} for plugin {}", level, pid),
+                                Err(e) => cmd_err!("error: {}", e),
+                            }
+                        } else {
+                            cmd_err!("usage: plugin gain <plugin_id> <level>");
                         }
                     }
                     other => cmd_err!("unknown plugin action: {}", other),
@@ -2386,24 +2526,34 @@ pub(crate) fn run_line(line: &str) -> bool {
                             let mut event_filter = MidiEventFilter::All;
                             let mut parse_error = false;
                             let mut i = 4;
-                            while i < parts.len() {
-                                match parts[i].as_str() {
-                                    "only" => {
-                                        if i + 1 >= parts.len() {
-                                            parse_error = true;
-                                            break;
+                            // Fixed order: only <range>, then channel, then event filter.
+                            if i < parts.len() && parts[i] == "only" {
+                                if i + 1 >= parts.len() {
+                                    parse_error = true;
+                                } else {
+                                    match parse_note_range(&parts[i + 1]) {
+                                        Some(r) => {
+                                            note_range = Some(r);
+                                            i += 2;
                                         }
-                                        match parse_note_range(&parts[i + 1]) {
-                                            Some(r) => {
-                                                note_range = Some(r);
-                                                i += 2;
-                                            }
-                                            None => {
-                                                parse_error = true;
-                                                break;
-                                            }
-                                        }
+                                        None => parse_error = true,
                                     }
+                                }
+                            }
+                            if !parse_error && i < parts.len() {
+                                let tok = parts[i].as_str();
+                                if tok != "NOCC" && tok != "CC" && tok != "ALL" {
+                                    match parse_midi_channel(tok) {
+                                        Ok(c) => {
+                                            channel = Some(c);
+                                            i += 1;
+                                        }
+                                        Err(_) => parse_error = true,
+                                    }
+                                }
+                            }
+                            if !parse_error && i < parts.len() {
+                                match parts[i].as_str() {
                                     "NOCC" => {
                                         event_filter = MidiEventFilter::NotesOnly;
                                         i += 1;
@@ -2416,24 +2566,11 @@ pub(crate) fn run_line(line: &str) -> bool {
                                         event_filter = MidiEventFilter::All;
                                         i += 1;
                                     }
-                                    other => {
-                                        if channel.is_none() {
-                                            match parse_midi_channel(other) {
-                                                Ok(c) => {
-                                                    channel = Some(c);
-                                                    i += 1;
-                                                }
-                                                Err(_) => {
-                                                    parse_error = true;
-                                                    break;
-                                                }
-                                            }
-                                        } else {
-                                            parse_error = true;
-                                            break;
-                                        }
-                                    }
+                                    _ => parse_error = true,
                                 }
+                            }
+                            if !parse_error && i != parts.len() {
+                                parse_error = true;
                             }
                             if parse_error {
                                 cmd_err!(
@@ -2605,6 +2742,18 @@ pub(crate) fn run_line(line: &str) -> bool {
                             }
                         }
                     }
+                    "master" => {
+                        if parts.len() == 3 {
+                            if let Ok(level) = parts[2].parse::<f32>() {
+                                spaph_audio::set_master_gain(level);
+                                println!("master volume set to {}", level);
+                            } else {
+                                cmd_err!("usage: audio master <level>");
+                            }
+                        } else {
+                            cmd_err!("usage: audio master <level>");
+                        }
+                    }
                     "disconnect" => {
                         if parts.len() > 3 {
                             cmd_err!("usage: audio disconnect [plugin_id]");
@@ -2630,54 +2779,29 @@ pub(crate) fn run_line(line: &str) -> bool {
                 }
             }
         }
-        "volume" => {
-            if parts.len() == 2 {
-                if let Ok(level) = parts[1].parse::<f32>() {
-                    let active = spaph_audio::active_ids().into_iter().next();
-                    match active {
-                        Some(pid) => {
-                            let mgr = manager().lock().unwrap();
-                            match mgr.set_gain(pid, level) {
-                                Ok(_) => println!("volume set to {} for plugin {}", level, pid),
-                                Err(e) => cmd_err!("error: {}", e),
-                            }
-                        }
-                        None => cmd_err!("no active audio plugin; use: volume <plugin_id> <level>"),
-                    }
-                } else {
-                    cmd_err!("usage: volume [<plugin_id>] <level>");
-                }
-            } else if parts.len() == 3 {
-                if let (Some(pid), Ok(level)) =
-                    (resolve_plugin_arg(&parts[1]), parts[2].parse::<f32>())
-                {
-                    let mgr = manager().lock().unwrap();
-                    match mgr.set_gain(pid, level) {
-                        Ok(_) => println!("volume set to {} for plugin {}", level, pid),
-                        Err(e) => cmd_err!("error: {}", e),
-                    }
-                } else {
-                    cmd_err!("usage: volume [<plugin_id>] <level>");
-                }
-            } else {
-                cmd_err!("usage: volume [<plugin_id>] <level>");
-            }
-        }
-        "master" => {
-            if parts.len() == 2 {
-                if let Ok(level) = parts[1].parse::<f32>() {
-                    spaph_audio::set_master_gain(level);
-                    println!("master volume set to {}", level);
-                } else {
-                    cmd_err!("usage: master <level>");
-                }
-            } else {
-                cmd_err!("usage: master <level>");
-            }
-        }
         "disconnect" => {
-            cleanup_connections();
-            println!("disconnected");
+            if parts.len() == 1 {
+                disconnect_all_audio();
+                disconnect_all_midi();
+                println!("disconnected");
+            } else {
+                match parts[1].as_str() {
+                    "all" => {
+                        disconnect_all_audio();
+                        disconnect_all_midi();
+                        println!("disconnected");
+                    }
+                    "audio" => {
+                        disconnect_all_audio();
+                        println!("audio disconnected");
+                    }
+                    "midi" => {
+                        disconnect_all_midi();
+                        println!("midi disconnected");
+                    }
+                    other => cmd_err!("usage: disconnect <all|audio|midi> (got '{}')", other),
+                }
+            }
         }
         "backend" => {
             if parts.len() >= 2 && parts[1] == "list" {
@@ -2786,8 +2910,8 @@ pub(crate) fn run_line(line: &str) -> bool {
 
 /// `backing` commands: play a stereo file from `backing_dir` alongside the plugins.
 ///
-/// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <+/-seconds>`,
-/// `volume <dB>` (absolute) or `volume <+dB/-dB>` (relative), and `backing` alone for status.
+/// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
+/// `gain <dB>` (absolute), and `backing` alone for status.
 fn backing_command(parts: &[String]) {
     use spaph_types::SpaphError;
     let name = || parts[2..].join(" ");
@@ -2819,19 +2943,15 @@ fn backing_command(parts: &[String]) {
             Ok(secs) => spaph_backing::seek_relative(secs),
             Err(_) => Err(SpaphError::Audio(format!("seek: not a number: {}", parts[2]))),
         },
-        Some("volume") if parts.len() == 3 => match parts[2].parse::<f32>() {
-            Ok(db) if parts[2].starts_with(['+', '-']) => {
-                spaph_backing::change_volume_db(db);
-                Ok(())
-            }
+        Some("gain") if parts.len() == 3 => match parts[2].parse::<f32>() {
             Ok(db) => {
                 spaph_backing::set_volume_db(db);
                 Ok(())
             }
-            Err(_) => Err(SpaphError::Audio(format!("volume: not a number: {}", parts[2]))),
+            Err(_) => Err(SpaphError::Audio(format!("gain: not a number: {}", parts[2]))),
         },
         _ => Err(SpaphError::Audio(
-            "usage: backing [load <name> | play | pause | stop | begin | unload | seek <s> | volume <dB>]".into(),
+            "usage: backing [load <name> | play | pause | stop | begin | unload | seek <s> | gain <dB>]".into(),
         )),
     };
     if let Err(e) = result {

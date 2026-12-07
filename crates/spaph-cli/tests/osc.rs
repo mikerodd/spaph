@@ -148,7 +148,7 @@ impl Session {
 fn osc_command_output_reaches_console() {
     let dir = scratch("basic");
     let s = Session::start(&dir);
-    s.osc_expect("master 0.7", "master volume set to 0.7");
+    s.osc_expect("audio master 0.7", "master volume set to 0.7");
     let (code, _, _) = s.finish();
     assert_eq!(code, Some(0));
     let _ = std::fs::remove_dir_all(&dir);
@@ -174,9 +174,9 @@ fn osc_plugin_show_runs_on_console_thread() {
 fn osc_quit_is_ignored_and_does_not_end_program() {
     let dir = scratch("quit");
     let s = Session::start(&dir);
-    s.osc_expect("master 0.1", "master volume set to 0.1");
+    s.osc_expect("audio master 0.1", "master volume set to 0.1");
     s.osc_send("quit");
-    s.osc_expect("master 0.4", "master volume set to 0.4");
+    s.osc_expect("audio master 0.4", "master volume set to 0.4");
     assert!(
         s.output().contains("'quit' is ignored over OSC"),
         "{}",
@@ -200,7 +200,7 @@ fn osc_midi_listen_is_skipped() {
 #[test]
 fn osc_load_runs_script_from_config_dir() {
     let dir = scratch("load");
-    std::fs::write(dir.join("child.spaph"), "master 0.6\n").unwrap();
+    std::fs::write(dir.join("child.spaph"), "audio master 0.6\n").unwrap();
     let s = Session::start(&dir);
     s.osc_expect("exec child.spaph", "master volume set to 0.6");
     let (code, _, _) = s.finish();

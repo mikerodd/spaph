@@ -1,0 +1,70 @@
+line        := top
+top         := "help" | "quit" | "exit"
+             | "plugin" plugin_cmd
+             | "midi" midi_cmd
+             | "audio" audio_cmd
+             | "disconnect" disconnect_cmd
+             | "backend" "list"
+             | "exec" PATH (IDENT "=" value)*
+             | "session" session_cmd
+             | "backing" backing_cmd
+
+plugin_cmd  := "load" PATH ("," CLASS)? ("as" NAME)? ("auto")?
+             | "classes" PATH
+             | "scan"
+             | "list"
+             | "list" "avail" (PATTERN)?
+             | "list" "fav" (PATTERN)?
+             | "fav" "add" VALUE
+             | "fav" "remove" VALUE
+             | "connect" REF REF
+             | "disconnect" REF
+             | "unload" ("all" | REF)
+             | "show" REF
+             | "hide" REF
+             | "preset" preset_cmd
+             | "param" param_cmd
+             | "gain" REF NUMBER
+
+param_cmd   := "list" REF
+             | "get" REF INDEX
+             | "set" REF INDEX NUMBER
+
+preset_cmd  := "list" REF
+             | "select" REF INDEX
+             | "scan" PATH
+             | "load" REF PATH
+             | "save" REF PATH
+
+midi_cmd    := "list"
+             | "listen" PORT (CHANNEL)?
+             | "connect" PORT REF ("only" RANGE)? (CHANNEL)? (NOCC | CC | ALL)?
+             | "disconnect"
+             | "disconnect" PORT REF
+             | "disconnect" PORT REF CHANNEL
+             | "stats" ("reset")?
+
+audio_cmd   := "list"
+             | "connect" REF
+             | "disconnect"
+             | "disconnect" REF
+             | "device" REST
+             | "master" NUMBER
+
+disconnect_cmd := "all"
+                | "audio"
+                | "midi"
+
+backing_cmd := /* status when no subcommand */
+             | "load" REST
+             | "unload"
+             | "play"
+             | "pause"
+             | "stop"
+             | "begin"
+             | "seek" NUMBER
+             | "gain" NUMBER
+
+session_cmd := "save" NAME
+             | "overwrite" NAME
+             | "load" NAME

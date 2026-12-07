@@ -24,7 +24,8 @@ It is developed in Rust.
 
 ### Commande line interface
 
-Type `help` in the prompt for the full command list. A typical flow:
+Type `help` in the prompt for the full command list; see `docs/commands.md` for the
+comprehensive reference. A typical flow:
 
 ```
 plugin scan
@@ -37,12 +38,17 @@ session save mysession
 session load mysession
 ```
 
-- `plugin load <path> [as <name>] [auto]` loads a plugin (editor opens by default); `auto` connects the default MIDI/audio.
-- `midi connect <port> <id> [channel]` connects a MIDI input (channel 1–16, or all).
+- `plugin load <path>[,<class>] [as <name>] [auto]` loads a plugin (editor opens by default); optional class id, alias, and auto-connect of defaults.
+- `plugin gain <id> <level>` sets host-side output gain for a plugin.
+- `midi connect <port> <id> [only <range>] [channel] [NOCC|CC|ALL]` connects a MIDI input.
 - `audio device <name|index>` sets the current audio output (restarts the stream).
 - `audio connect <id>` connects a plugin to the current audio output.
+- `audio master <level>` sets the global master output gain.
 - `plugin connect <src> <dst>` chains plugins (src feeds dst).
+- `backing load <name>` / `backing gain <level>` load a backing track and set its volume (absolute dB).
+- `disconnect all|audio|midi` tears down connections.
 - `session save <name>` saves the session (`<name>.zip` → zip, otherwise a directory); `session overwrite <name>` replaces; `session load <name>` restores.
+- `plugin list`, `plugin list avail [pattern]`, `plugin list fav [pattern]` list loaded/available/favorite plugins.
 
 ### Web
 

@@ -1,0 +1,111 @@
+# spaph scripts
+
+Scripts are plain text files (conventionally `*.spaph`) containing one command
+per line. They are the normal way to store and recall setups.
+
+## Running scripts
+
+- **Startup script**: set `"script": "startup.spaph"` in the config file.
+- **`exec <script> [name=value...]`**: run a script from the prompt, OSC, or another
+  script. Paths are resolved relative to the executable file folder.
+- **`session load <name>`**: load a saved session, which is itself a generated script
+  (`session.spaph`).
+
+Scripts can be nested up to `MAX_LOAD_DEPTH` (8) levels.
+
+## Comments and parameters
+
+Lines starting with `#` are comments. A special comment declares a parameter:
+
+```
+# param name          # required parameter
+# param name=         # optional parameter, empty when not given
+# param name=default  # optional parameter with a default value
+```
+
+Parameters are passed by the caller as `name=value` tokens after the script name:
+
+```
+exec scripts/multiple/strum.spaph alias=strum2 midi=2 device="Scarlett"
+```
+
+Inside the script, use `$name`. It is replaced before the script runs:
+
+```
+# param alias
+# param device
+# param midi=
+plugin load "c:\program files\vstplugins\strum GS-2.dll" as $alias
+midi connect 0 $alias $midi
+audio connect $alias $device
+```
+
+Rules:
+
+- Every parameter is `key=value`. No positional arguments.
+- A parameter without a default (`# param alias`) is required.
+- A parameter with `=` (`# param midi=`) is optional. When it is not given, the
+  `$midi` token disappears from the command, so the command behaves as if that
+  argument had been omitted.
+- A parameter the script does not declare is an error.
+- `$name` is substituted only in script files, not in OSC strings.
+- Values for `alias` go through alias validation.
+- Child `exec` calls do not inherit parameters.
+
+
+## Device and backend notes
+
+- The audio backend is chosen at startup (`--audio-backend`, or `audio.backend` in
+  the config). Indices differ between backends and machines, so scripts should
+  prefer device names.
+- `audio device <name...>` and `audio connect <id>` accept an index from
+  `audio list`, or part of a device name (case-insensitive). A name must match
+  exactly one device.
+- ASIO enumeration may differ from other hosts; investigate before relying on it
+  for gigs.
+
+## Generated sessions
+
+`session save <name>` writes a `session.spaph` plus sidecar preset files. The
+generated script uses the current command grammar, for example:
+
+```
+plugin unload all
+
+plugin load "/path/to/plugin.so" as "name"
+plugin preset load "1" "plugin_1.fxp"
+
+plugin connect "1" "2"
+midi connect "port" "1" only C3-G4 1 NOCC
+audio connect "1"
+plugin gain "1" 0.8
+```
+
+`session load <name>` then runs that script.
+
+
+## Examples
+
+Parameterised script (`scripts/multiple/strum.spaph`):
+
+```
+# param alias
+# param device
+# param midi=
+plugin load "c:\program files\vstplugins\strum GS-2.dll" as $alias
+midi connect 0 $alias $midi
+audio connect $alias $device
+```
+
+Caller:
+
+```
+exec scripts/multiple/strum.spaph alias=strum1 device="Scarlett"
+exec scripts/multiple/strum.spaph alias=strum2 midi=2 device="Scarlett"
+```
+
+## Related files
+
+- `docs/commands.md` — command reference.
+- `docs/grammar.txt` — formal grammar.
+
