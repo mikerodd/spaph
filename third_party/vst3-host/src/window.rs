@@ -122,6 +122,7 @@ struct XcbWindowState {
     window: xcb::x::Window,
     wm_protocols: xcb::x::Atom,
     wm_delete_window: xcb::x::Atom,
+    children_mapped: AtomicBool,
     close_requested: AtomicBool,
 }
 
@@ -394,6 +395,40 @@ impl PluginWindow {
                 .wait_for_reply(wm_delete_window_request)
                 .map_err(|e| Error::Other(format!("Failed to intern WM_DELETE_WINDOW: {e}")))?
                 .atom();
+
+            let net_wm_pid_cookie = connection.send_request(&xcb::x::InternAtom {
+                only_if_exists: false,
+                name: b"_NET_WM_PID",
+            });
+            let net_wm_pid = connection
+                .wait_for_reply(net_wm_pid_cookie)
+                .map_err(|e| Error::Other(format!("Failed to intern _NET_WM_PID: {e}")))?
+                .atom();
+            let net_wm_window_type_cookie = connection.send_request(&xcb::x::InternAtom {
+                only_if_exists: false,
+                name: b"_NET_WM_WINDOW_TYPE",
+            });
+            let net_wm_window_type = connection
+                .wait_for_reply(net_wm_window_type_cookie)
+                .map_err(|e| Error::Other(format!("Failed to intern _NET_WM_WINDOW_TYPE: {e}")))?
+                .atom();
+            let net_wm_window_type_dialog_cookie = connection.send_request(&xcb::x::InternAtom {
+                only_if_exists: false,
+                name: b"_NET_WM_WINDOW_TYPE_DIALOG",
+            });
+            let net_wm_window_type_dialog = connection
+                .wait_for_reply(net_wm_window_type_dialog_cookie)
+                .map_err(|e| Error::Other(format!("Failed to intern _NET_WM_WINDOW_TYPE_DIALOG: {e}")))?
+                .atom();
+            let net_wm_window_type_normal_cookie = connection.send_request(&xcb::x::InternAtom {
+                only_if_exists: false,
+                name: b"_NET_WM_WINDOW_TYPE_NORMAL",
+            });
+            let net_wm_window_type_normal = connection
+                .wait_for_reply(net_wm_window_type_normal_cookie)
+                .map_err(|e| Error::Other(format!("Failed to intern _NET_WM_WINDOW_TYPE_NORMAL: {e}")))?
+                .atom();
+
             let setup = connection.get_setup();
             let screen = setup
                 .roots()
@@ -416,7 +451,11 @@ impl PluginWindow {
                     value_list: &[
                         xcb::x::Cw::BackPixel(screen.white_pixel()),
                         xcb::x::Cw::EventMask(
-                            xcb::x::EventMask::EXPOSURE | xcb::x::EventMask::KEY_PRESS,
+                            xcb::x::EventMask::KEY_PRESS
+                                | xcb::x::EventMask::KEY_RELEASE
+                                | xcb::x::EventMask::FOCUS_CHANGE
+                                | xcb::x::EventMask::STRUCTURE_NOTIFY
+                                | xcb::x::EventMask::SUBSTRUCTURE_NOTIFY,
                         ),
                     ],
                 })
@@ -445,21 +484,71 @@ impl PluginWindow {
                 })
                 .map_err(|e| Error::Other(format!("Failed to enable X11 window close: {e}")))?;
 
-            // Show the window, then attach the plugin editor to its X11 id.
-            connection.send_request(&xcb::x::MapWindow { window });
-            let _ = connection.flush();
-
+            // Match Carla's window attributes.
+            let pid = std::process::id();
+            connection.send_request(&xcb::x::ChangeProperty {
+                mode: xcb::x::PropMode::Replace,
+                window,
+                property: net_wm_pid,
+                r#type: xcb::x::ATOM_CARDINAL,
+                data: &[pid],
+            });
+            connection.send_request(&xcb::x::ChangeProperty {
+                mode: xcb::x::PropMode::Replace,
+                window,
+                property: net_wm_window_type,
+                r#type: xcb::x::ATOM_ATOM,
+                data: &[net_wm_window_type_dialog, net_wm_window_type_normal],
+            });
+            // Attach the plugin editor before mapping the window, like Carla.
             let handle = crate::plugin::WindowHandle::from_x11(window.resource_id());
             self.plugin
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .open_editor(handle)?;
 
+            // Query the editor size after attach, then resize the host window to match.
+            let (width, height) = self
+                .plugin
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get_editor_size()
+                .unwrap_or((width, height));
+            if width > 1 && height > 1 {
+                connection.send_request(&xcb::x::ConfigureWindow {
+                    window,
+                    value_list: &[
+                        xcb::x::ConfigWindow::Width(width as u32),
+                        xcb::x::ConfigWindow::Height(height as u32),
+                    ],
+                });
+            }
+
+            // Map the plugin's child window if it has already been created.
+            let qcookie = connection.send_request(&xcb::x::QueryTree { window });
+            let mapped_children = if let Ok(reply) = connection.wait_for_reply(qcookie) {
+                for &child in reply.children() {
+                    connection.send_request(&xcb::x::MapWindow { window: child });
+                }
+                !reply.children().is_empty()
+            } else {
+                false
+            };
+
+            // Show and raise the window only after the editor has been attached.
+            connection.send_request(&xcb::x::MapWindow { window });
+            connection.send_request(&xcb::x::ConfigureWindow {
+                window,
+                value_list: &[xcb::x::ConfigWindow::StackMode(xcb::x::StackMode::Above)],
+            });
+            let _ = connection.flush();
+
             self.native_window = Some(XcbWindowState {
                 connection,
                 window,
                 wm_protocols,
                 wm_delete_window,
+                children_mapped: AtomicBool::new(mapped_children),
                 close_requested: AtomicBool::new(false),
             });
         }
@@ -545,6 +634,21 @@ impl PluginWindow {
         let Some(state) = self.native_window.as_ref() else {
             return Ok(());
         };
+        // Some plugins create their child window asynchronously. Map it when it appears.
+        if !state.children_mapped.load(Ordering::Acquire) {
+            let qcookie = state.connection.send_request(&xcb::x::QueryTree { window: state.window });
+            if let Ok(reply) = state.connection.wait_for_reply(qcookie) {
+                let mut mapped = false;
+                for &child in reply.children() {
+                    state.connection.send_request(&xcb::x::MapWindow { window: child });
+                    mapped = true;
+                }
+                if mapped {
+                    let _ = state.connection.flush();
+                    state.children_mapped.store(true, Ordering::Release);
+                }
+            }
+        }
         while let Some(event) = state
             .connection
             .poll_for_event()

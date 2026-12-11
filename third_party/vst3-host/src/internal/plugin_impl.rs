@@ -321,6 +321,11 @@ struct TypedSampleBuffers<T> {
     outputs: Vec<Vec<T>>,
     input_channel_ptrs: SendChannelPtrs<T>,
     output_channel_ptrs: SendChannelPtrs<T>,
+    /// Backing storage for inactive buses' channel pointers, so a plugin that touches an
+    /// inactive bus dereferences a real (silent) buffer instead of null and cannot crash.
+    #[allow(dead_code)] // retained for the lifetime of the pointers into it
+    input_dummy: Vec<Vec<T>>,
+    output_dummy: Vec<Vec<T>>,
 }
 
 enum HostSampleBuffers {
@@ -417,7 +422,7 @@ fn build_typed_sample_buffers<T: Default + Clone>(
         block_size: usize,
         buses: &[AudioBusBuffers],
         active: &[bool],
-    ) -> (Vec<Vec<T>>, SendChannelPtrs<T>) {
+    ) -> (Vec<Vec<T>>, SendChannelPtrs<T>, Vec<Vec<T>>) {
         let channel_count: usize = buses
             .iter()
             .zip(active.iter().copied().chain(std::iter::repeat(false)))
@@ -425,6 +430,10 @@ fn build_typed_sample_buffers<T: Default + Clone>(
             .map(|(bus, _)| bus.numChannels.max(0) as usize)
             .sum();
         let mut buffers = vec![vec![T::default(); block_size]; channel_count];
+        // Backing storage for inactive buses: real, zeroed channel buffers instead of null
+        // pointers, so a plugin that (non-conformingly) dereferences an inactive bus reads
+        // silence instead of crashing. These buffers are never fed or read by the host.
+        let mut dummy: Vec<Vec<T>> = Vec::new();
         let mut next_channel = 0usize;
         let mut pointers = Vec::with_capacity(buses.len());
         for (index, bus) in buses.iter().enumerate() {
@@ -436,24 +445,26 @@ fn build_typed_sample_buffers<T: Default + Clone>(
                     next_channel += 1;
                 }
             } else {
-                // VST3 requires the host to supply the channel-buffer *array* for every bus
-                // whether or not the bus is active; only the sample addresses inside it may be
-                // null while a bus is inactive. `numChannels` stays as reported, so a plugin
-                // that walks the array sees the shape it expects.
-                bus_pointers.resize(channels, ptr::null_mut());
+                // Provide real (silent) buffers instead of null pointers.
+                for _ in 0..channels {
+                    dummy.push(vec![T::default(); block_size]);
+                    bus_pointers.push(dummy.last_mut().unwrap().as_mut_ptr());
+                }
             }
             pointers.push(bus_pointers);
         }
-        (buffers, SendChannelPtrs(pointers))
+        (buffers, SendChannelPtrs(pointers), dummy)
     }
 
-    let (inputs, input_channel_ptrs) = side(block_size, input_buses, input_active);
-    let (outputs, output_channel_ptrs) = side(block_size, output_buses, output_active);
+    let (inputs, input_channel_ptrs, input_dummy) = side(block_size, input_buses, input_active);
+    let (outputs, output_channel_ptrs, output_dummy) = side(block_size, output_buses, output_active);
     TypedSampleBuffers {
         inputs,
         outputs,
         input_channel_ptrs,
         output_channel_ptrs,
+        input_dummy,
+        output_dummy,
     }
 }
 
@@ -558,9 +569,15 @@ impl HostSampleBuffers {
                 for channel in &mut samples.outputs {
                     channel.fill(0.0);
                 }
+                for channel in &mut samples.output_dummy {
+                    channel.fill(0.0);
+                }
             }
             Self::F64(samples) => {
                 for channel in &mut samples.outputs {
+                    channel.fill(0.0);
+                }
+                for channel in &mut samples.output_dummy {
                     channel.fill(0.0);
                 }
             }
@@ -1943,12 +1960,16 @@ impl PluginImpl {
                         outputs: Vec::new(),
                         input_channel_ptrs: SendChannelPtrs(Vec::new()),
                         output_channel_ptrs: SendChannelPtrs(Vec::new()),
+                        input_dummy: Vec::new(),
+                        output_dummy: Vec::new(),
                     }),
                     ProcessingSampleSize::F64 => HostSampleBuffers::F64(TypedSampleBuffers {
                         inputs: Vec::new(),
                         outputs: Vec::new(),
                         input_channel_ptrs: SendChannelPtrs(Vec::new()),
                         output_channel_ptrs: SendChannelPtrs(Vec::new()),
+                        input_dummy: Vec::new(),
+                        output_dummy: Vec::new(),
                     }),
                 },
                 input_bus_buffers: Vec::new(),
@@ -5207,11 +5228,12 @@ mod process_buffer_tests {
         assert_eq!(counts, vec![1, 6]);
     }
 
-    /// An inactive bus still gets a full channel-pointer array — the spec requires the array
-    /// itself for every bus and only permits the *addresses* in it to be null. Sample storage is
-    /// allocated for active channels only.
+    /// An inactive bus still gets a full channel-pointer array, and its channel pointers now
+    /// point at real, zeroed (silent) backing storage instead of null, so a plugin that
+    /// (non-conformingly) dereferences an inactive bus reads silence instead of crashing.
+    /// Sample storage is allocated for active channels only.
     #[test]
-    fn typed_buffers_give_inactive_buses_an_array_of_null_channel_pointers() {
+    fn typed_buffers_give_inactive_buses_an_array_of_silent_channel_pointers() {
         let inputs = buses(&[2, 1, 4]);
         let outputs = buses(&[2]);
         let samples =
@@ -5227,7 +5249,8 @@ mod process_buffer_tests {
                 .collect::<Vec<_>>(),
             [2, 1, 4]
         );
-        assert!(samples.input_channel_ptrs.0[1].iter().all(|p| p.is_null()));
+        // Inactive bus (index 1) pointers are non-null now (silent dummy storage).
+        assert!(samples.input_channel_ptrs.0[1].iter().all(|p| !p.is_null()));
         assert!(samples.input_channel_ptrs.0[0]
             .iter()
             .chain(&samples.input_channel_ptrs.0[2])
