@@ -3588,7 +3588,9 @@ dependencies = [
 
 [[package]]
 name = "vst3-host"
-version = "0.11.1"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a03392f52110c7e131294bc214c857229c0425bdd3c6a543e5ed204ef0d9fef"
 dependencies = [
  "core-foundation",
  "cpal 0.18.2 (registry+https://github.com/rust-lang/crates.io-index)",
