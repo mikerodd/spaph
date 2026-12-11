@@ -12,6 +12,8 @@ use crate::{
 use crossbeam_queue::ArrayQueue;
 use std::sync::{Arc, Mutex};
 
+pub use crate::internal::plugin_impl::{BuiltCaches, CacheRebuild, ReplacedCaches};
+
 /// A `Send` + `Sync` handle for draining the MIDI a plugin emits (arpeggiators, MPE, MIDI
 /// thru, …) without locking the audio thread.
 ///
@@ -314,7 +316,32 @@ pub struct PluginUnit {
     pub program_list_id: Option<i32>,
     /// Program names in this unit's program list (empty if the unit has none).
     pub programs: Vec<String>,
+    /// Per program, in [`programs`](Self::programs)' order, the attributes of
+    /// [`PROGRAM_ATTRIBUTES`] that `IUnitInfo::getProgramInfo` answers, as `(attribute,
+    /// value)`; an attribute the plugin refuses or leaves empty is left out. Empty for a
+    /// unit with no program list.
+    #[serde(default)]
+    pub program_attributes: Vec<Vec<(String, String)>>,
 }
+
+/// The root unit: id `0`, parent `-1`, no name and no program list. For a struct literal that
+/// names only the fields it sets: `PluginUnit { id: 1, parent_id: 0, ..Default::default() }`.
+impl Default for PluginUnit {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            parent_id: -1,
+            name: String::new(),
+            program_list_id: None,
+            programs: Vec::new(),
+            program_attributes: Vec::new(),
+        }
+    }
+}
+
+/// The `PresetAttributes` a unit's programs are asked for: the musical instrument, style
+/// and character a plugin files each program under, often `|`-joined (`Synth|Pad`).
+pub const PROGRAM_ATTRIBUTES: [&str; 3] = ["MusicalInstrument", "MusicalStyle", "MusicalCharacter"];
 
 /// A plugin-provided name for a MIDI pitch in a particular program.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -354,6 +381,148 @@ pub enum ParameterEditKind {
     ValueChange,
     /// The user finished editing this parameter (`IComponentHandler::endEdit`).
     EndGesture,
+}
+
+/// What a control thread does for a loaded plugin without holding the [`Plugin`], from
+/// [`Plugin::control_link`].
+///
+/// A host whose audio thread holds the `Plugin` would otherwise take it from that thread for
+/// two chores, and a block that arrives meanwhile cannot render. [`service`](Self::service)
+/// applies to the edit controller the values `process` was handed off the control thread,
+/// which the `Plugin`'s own control-thread calls otherwise apply; call it on the thread that
+/// loaded the plugin, each UI frame, so the plugin's editor follows automation.
+/// [`take_dirty`](Self::take_dirty) reports `setDirty(true)`, and
+/// [`take_host_notifications`](Self::take_host_notifications) drains the plugin's requests so
+/// their queue never fills and refuses them. The link may outlive the plugin: after the plugin
+/// is dropped `service` does nothing.
+#[derive(Clone)]
+pub struct ControlLink {
+    shared: std::sync::Arc<crate::internal::plugin_impl::ControlShared>,
+}
+
+impl ControlLink {
+    pub(crate) fn new(shared: std::sync::Arc<crate::internal::plugin_impl::ControlShared>) -> Self {
+        Self { shared }
+    }
+
+    /// Apply the values waiting for the edit controller and return how many. On the thread
+    /// that loaded the plugin only; anywhere else, and once the plugin is dropped, nothing.
+    /// It never takes the `Plugin`, and the audio thread never takes the lock it takes.
+    pub fn service(&self) -> usize {
+        self.shared.service()
+    }
+
+    /// Whether the plugin called `IComponentHandler2::setDirty(true)` since the last call, and
+    /// clears it, on any thread. It is raised even when the notification queue
+    /// [`Plugin::take_host_notifications`] drains is full and refuses the call.
+    pub fn take_dirty(&self) -> bool {
+        self.shared.take_dirty()
+    }
+
+    /// Drain the requests [`Plugin::take_host_notifications`] drains, from the same queues, on
+    /// any thread, without the `Plugin`; each request is drained by one or the other. A request
+    /// that invalidates the unit cache is acted on at the `Plugin`'s next control-thread call,
+    /// a [`Plugin::take_host_notifications`] among them, since only the `Plugin` holds the
+    /// cache. Never takes a lock the audio thread takes. Allocates the returned `Vec`.
+    pub fn take_host_notifications(&self) -> Vec<HostNotification> {
+        self.shared.take_host_notifications()
+    }
+
+    /// Take the `restartComponent` flags [`Plugin::take_restart_flags`] takes, from the same
+    /// word, on any thread, without the `Plugin`; each flag is taken by one or the other. Marks
+    /// the MIDI-mapping and program-change tables a flag leaves stale, for
+    /// [`Self::take_cache_rebuild`], and the unit list a flag leaves stale, which the `Plugin`
+    /// forgets at its next control-thread call. Atomic swaps and ors: it neither waits on nor
+    /// takes a lock, and allocates nothing.
+    ///
+    /// A latency or IO restart taken here is applied by the `Plugin`'s next
+    /// [`Plugin::service_host_requests`], which stops, reconfigures and restarts processing for
+    /// it but does not report it again. So a host that takes the flags here must still call
+    /// `service_host_requests` on the thread that loaded the plugin, which also delivers the
+    /// messages the plugin's halves sent each other.
+    pub fn take_restart_flags(&self) -> RestartFlags {
+        self.shared.take_link_restart_flags()
+    }
+
+    /// Take the MIDI-mapping and program-change tables marked stale since the last rebuild was
+    /// taken, here or by [`Plugin::take_cache_rebuild`], without the `Plugin`: `None` when none
+    /// is, off the thread that loaded the plugin, or once the plugin is dropped. A restart, a
+    /// host-request drain, and after [`Plugin::defer_cache_rebuilds`] a restore of state, program
+    /// data or unit data, mark them. Build it with [`CacheRebuild::build`] and install it with
+    /// [`Plugin::install_caches`]. Reads the event input bus count under a lock the audio thread
+    /// never takes.
+    pub fn take_cache_rebuild(&self) -> Option<CacheRebuild> {
+        self.shared.take_cache_rebuild()
+    }
+
+    /// Whether the plugin has an editor, without the `Plugin`: its load-time answer, an open
+    /// editor, or else a probe view built and released. On the thread that loaded the plugin.
+    pub fn has_editor(&self) -> bool {
+        self.shared.has_editor()
+    }
+
+    /// Build the editor's view and attach it to `parent`, as [`Plugin::open_editor`] does, but
+    /// without the `Plugin`: VST 3 runs the view on the UI thread beside `process`, so the
+    /// audio thread's lock is not held across `createView` or `attached`. On the thread that
+    /// loaded the plugin. Refuses an editor already open, by this link or the `Plugin`.
+    pub fn open_editor(&self, parent: WindowHandle) -> Result<()> {
+        self.shared.open_editor(parent.0)
+    }
+
+    /// [`Self::open_editor`], calling `fit` with the size the view reports just before it is
+    /// attached, when it reports a usable one, so the window can size `parent` to it first.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn open_editor_fitting(
+        &self,
+        parent: WindowHandle,
+        fit: impl FnOnce((i32, i32)),
+    ) -> Result<()> {
+        self.shared.open_editor_fitting(parent.0, fit)
+    }
+
+    /// Detach and release the editor's view, as [`Plugin::close_editor`] does, without the
+    /// `Plugin`. Nothing when no editor is open.
+    pub fn close_editor(&self) -> Result<()> {
+        self.shared.close_editor()
+    }
+
+    /// Drive the Linux `IRunLoop` timers and file-descriptor events the editor registered, as
+    /// [`Plugin::service_run_loop`] does, without the `Plugin`. VSTGUI editors on Linux paint
+    /// and respond only while this runs: call it on the UI thread every frame while an editor
+    /// is open. Nothing when nothing is registered, and on other platforms, whose editors run on
+    /// the platform's own event loop.
+    pub fn service_run_loop(&self) {
+        self.shared.service_run_loop();
+    }
+
+    /// The open editor's size in pixels, or `None` when no editor is open.
+    pub fn editor_size(&self) -> Option<Result<(i32, i32)>> {
+        self.shared.open_editor_size()
+    }
+
+    /// Take the size the editor last asked its window for, as
+    /// [`Plugin::take_editor_resize_request`] does, without the `Plugin`.
+    pub fn take_editor_resize_request(&self) -> Option<(i32, i32)> {
+        self.shared.editor.take_resize_request()
+    }
+
+    /// Write the plugin's state to `path` as a `.vstpreset`, as [`Plugin::save_vstpreset`]
+    /// does, without the `Plugin`: VST 3 lets `getState` run on the UI thread beside
+    /// `process`, so an audio thread holding the `Plugin` never waits on a save. On the thread
+    /// that loaded the plugin. A load still goes through the `Plugin`, since `setState` stops
+    /// processing first.
+    pub fn save_vstpreset<P: AsRef<std::path::Path>>(&self, path: P) -> Result<()> {
+        let (uid, state) = self.shared.state()?;
+        let bytes = vstpreset::build(uid, &state.component, state.controller.as_deref())?;
+        std::fs::write(path, bytes).map_err(|e| Error::Other(format!("write vstpreset: {e}")))?;
+        Ok(())
+    }
+
+    /// Offer the open editor a content scale, kept for the next open, as
+    /// [`Plugin::set_editor_scale_factor`] does, without the `Plugin`.
+    pub fn set_editor_scale_factor(&self, factor: f32) -> Result<bool> {
+        self.shared.set_editor_scale_factor(factor)
+    }
 }
 
 /// A single parameter-edit gesture event reported by a plugin's own editor.
@@ -910,6 +1079,33 @@ pub(crate) trait PluginInternal: Send {
     fn reserve_sysex(&mut self, _messages: usize, _bytes: usize) -> Result<()> {
         Ok(())
     }
+    /// Bound the processor's output parameter pool. Defaults to doing nothing, for
+    /// implementations whose output path does not run in this process.
+    fn reserve_output_parameters(&mut self, _queues: usize, _points: usize) -> Result<()> {
+        Ok(())
+    }
+    /// Output parameter writes refused by the bounded pool. Defaults to 0.
+    fn output_parameter_refusals(&self) -> u64 {
+        0
+    }
+    /// Have `process` move the editor's gesture log into a buffer of `capacity`. Defaults to
+    /// doing nothing, for implementations whose `process` does not run in this process; their
+    /// gestures stay with [`Self::take_parameter_edits`].
+    fn capture_parameter_edits(&mut self, _capacity: usize) -> Result<()> {
+        Ok(())
+    }
+    /// Hand `each` the gestures `process` captured, oldest first. Defaults to none.
+    fn drain_heard_parameter_edits(&mut self, _each: &mut dyn FnMut(i32, &ParameterEdit)) -> usize {
+        0
+    }
+    /// Gestures lost at the log's cap or past the capture's buffer. Defaults to 0.
+    fn parameter_edit_refusals(&self) -> u64 {
+        0
+    }
+    /// The control-thread half reachable without the plugin. Defaults to none.
+    fn control_link(&self) -> Option<ControlLink> {
+        None
+    }
     /// Queue a copy of a SysEx message. Defaults to an owned copy through
     /// [`Self::send_plugin_event`], which allocates.
     fn send_sysex_from_slice_at(&mut self, bytes: &[u8], sample_offset: i32) -> bool {
@@ -1040,6 +1236,17 @@ pub(crate) trait PluginInternal: Send {
     fn take_restart_flags(&mut self) -> RestartFlags {
         RestartFlags::default()
     }
+    /// Leave stale controller-derived tables for [`Self::take_cache_rebuild`]. Defaults to
+    /// nothing, for implementations that keep no tables.
+    fn defer_cache_rebuilds(&mut self) {}
+    /// Take the stale tables for a rebuild off the caller's lock. Defaults to none.
+    fn take_cache_rebuild(&mut self) -> Option<CacheRebuild> {
+        None
+    }
+    /// Install tables a rebuild built. Defaults to handing them back.
+    fn install_caches(&mut self, built: BuiltCaches) -> ReplacedCaches {
+        built.into()
+    }
     /// Drain and service restart requests which require a component lifecycle transition.
     fn service_host_requests(&mut self) -> Result<RestartFlags> {
         Ok(self.take_restart_flags())
@@ -1145,6 +1352,10 @@ pub(crate) trait PluginInternal: Send {
     /// Resolve a MIDI controller `(bus, channel, cc)` to a parameter id via `IMidiMapping`.
     /// Defaults to `None` (plugin doesn't implement the interface, or no mapping).
     fn midi_cc_to_parameter(&self, _bus: i32, _channel: i16, _cc: u16) -> Option<u32> {
+        None
+    }
+    /// Resolve a unit to its program-change parameter and program count. Defaults to `None`.
+    fn program_change_parameter(&self, _unit_id: i32) -> Option<(u32, i32)> {
         None
     }
     /// Serialize the plugin's current state to an opaque byte blob.
@@ -1782,6 +1993,19 @@ impl Plugin {
             .midi_cc_to_parameter(bus, channel, cc)
     }
 
+    /// Resolve a unit to the parameter that selects its program, and how many programs its list
+    /// holds, from the table `IUnitInfo` filled at load and after a restart.
+    ///
+    /// Program `n` of a count-`c` list is the parameter at `n / (c - 1)`, `0` for a one-program
+    /// list; that is the point a `MidiEvent::ProgramChange` queues, on unit `0`, and that
+    /// [`select_program`](Self::select_program) sets. Returns `None` for a unit with no
+    /// program list, a plugin without `IUnitInfo`, or a plugin under process isolation. It reads
+    /// the table and neither allocates nor calls the plugin, so the audio thread may use it to
+    /// queue a program change through [`set_parameter_at`](Self::set_parameter_at).
+    pub fn program_change_parameter(&self, unit_id: i32) -> Option<(u32, i32)> {
+        self.internal.as_ref()?.program_change_parameter(unit_id)
+    }
+
     /// Get a parameter value by ID
     pub fn get_parameter(&self, id: u32) -> Result<f64> {
         self.internal
@@ -1930,6 +2154,89 @@ impl Plugin {
             .as_mut()
             .ok_or_else(|| Error::Other("Plugin not initialized".to_string()))?
             .reserve_sysex(messages, bytes)
+    }
+
+    /// Preallocate the queues the processor writes `outputParameterChanges` into, `queues` of
+    /// them with `points` points each, and stop them growing.
+    ///
+    /// Without it the pool grows inside `process` the first time a plugin names more output
+    /// parameters in one block than any block before, or writes more points to one, which
+    /// allocates on the audio thread. After it, a parameter past `queues` in one block, or a
+    /// point past `points` on one parameter, is refused (`addParameterData` returns null,
+    /// `addPoint` `kResultFalse`) and counted in
+    /// [`output_parameter_refusals`](Self::output_parameter_refusals). It allocates, so call it
+    /// before the audio thread runs, for instance right after loading; a later call replaces
+    /// the pool. An isolated plugin reserves nothing.
+    pub fn reserve_output_parameters(&mut self, queues: usize, points: usize) -> Result<()> {
+        self.internal
+            .as_mut()
+            .ok_or_else(|| Error::Other("Plugin not initialized".to_string()))?
+            .reserve_output_parameters(queues, points)
+    }
+
+    /// How many output parameter writes the pool
+    /// [`reserve_output_parameters`](Self::reserve_output_parameters) made has refused since
+    /// the plugin loaded: one per parameter refused a queue, and one per point refused. It
+    /// reads an atomic, so the audio thread may call it after a block.
+    pub fn output_parameter_refusals(&self) -> u64 {
+        self.internal
+            .as_ref()
+            .map_or(0, |internal| internal.output_parameter_refusals())
+    }
+
+    /// Have `process` take the editor's gesture log as it hears the values, into a buffer of
+    /// `capacity` gestures reserved here, for the audio thread to read after each block with
+    /// [`drain_heard_parameter_edits`](Self::drain_heard_parameter_edits).
+    ///
+    /// Without it a host reads the gestures with [`take_parameter_edits`](Self::take_parameter_edits),
+    /// on its own thread and with no block to place them in. After it, each block moves the log
+    /// into the buffer in the chunk whose processor took the values, so a gesture is placed at
+    /// the block, and the frame of the block, the plugin heard it in; a gesture is never placed
+    /// before then, and is placed a block late only when `performEdit` was between its two
+    /// pushes as the block started. `take_parameter_edits` then finds only what no block has
+    /// taken yet. A gesture past `capacity` in one block, or past the log's own cap of 4096
+    /// between two blocks, is dropped and counted in
+    /// [`parameter_edit_refusals`](Self::parameter_edit_refusals). It allocates, so call it
+    /// before the audio thread runs; a later call replaces the buffer and its gestures, and a
+    /// `capacity` of 0 stops the capture. An isolated plugin captures nothing.
+    pub fn capture_parameter_edits(&mut self, capacity: usize) -> Result<()> {
+        self.internal
+            .as_mut()
+            .ok_or_else(|| Error::Other("Plugin not initialized".to_string()))?
+            .capture_parameter_edits(capacity)
+    }
+
+    /// Hand `each` the gestures the last block's `process` heard, oldest first, with the frame
+    /// of that block each one's value reached the processor at, and empty the buffer. Returns
+    /// how many. For the audio thread, after `process_audio`: it takes no lock and allocates and
+    /// frees nothing. None unless [`capture_parameter_edits`](Self::capture_parameter_edits) was
+    /// called.
+    pub fn drain_heard_parameter_edits(
+        &mut self,
+        mut each: impl FnMut(i32, &ParameterEdit),
+    ) -> usize {
+        self.internal.as_mut().map_or(0, |internal| {
+            internal.drain_heard_parameter_edits(&mut each)
+        })
+    }
+
+    /// How many of the editor's gestures were lost since the plugin loaded: refused because
+    /// the log held 4096 that nothing had taken, or past the buffer
+    /// [`capture_parameter_edits`](Self::capture_parameter_edits) reserved in one block. It
+    /// reads an atomic, so the audio thread may call it after a block.
+    pub fn parameter_edit_refusals(&self) -> u64 {
+        self.internal
+            .as_ref()
+            .map_or(0, |internal| internal.parameter_edit_refusals())
+    }
+
+    /// The control thread's link to this plugin, for a host whose audio thread holds the
+    /// `Plugin` (behind a lock it only `try_lock`s, say): see [`ControlLink`]. Call it on the
+    /// thread that loaded the plugin. `None` for an isolated plugin.
+    pub fn control_link(&self) -> Option<ControlLink> {
+        self.internal
+            .as_ref()
+            .and_then(|internal| internal.control_link())
     }
 
     /// Queue a copy of the SysEx message `bytes` at a sample offset within the next process
@@ -2426,11 +2733,52 @@ impl Plugin {
             .unwrap_or_default()
     }
 
+    /// Stop rebuilding the MIDI-mapping and program-change tables inside this `Plugin`'s calls,
+    /// for a host that holds it behind a lock the audio thread takes. A restart, a request that
+    /// invalidates them, a state restore, [`Self::set_program_data`], [`Self::set_unit_data`]
+    /// and a [`Self::select_program`] of a unit the table lacks only mark them stale, and the
+    /// host rebuilds them without the lock: [`ControlLink::take_cache_rebuild`] or
+    /// [`Self::take_cache_rebuild`], [`CacheRebuild::build`] with the lock released, and
+    /// [`Self::install_caches`] under it. Until then MIDI is routed by the old tables, and such
+    /// a `select_program` fails as for an unknown unit. Call it on the thread that loaded the
+    /// plugin. Does nothing for an isolated plugin.
+    pub fn defer_cache_rebuilds(&mut self) {
+        if let Some(internal) = self.internal.as_mut() {
+            internal.defer_cache_rebuilds();
+        }
+    }
+
+    /// Take the tables marked stale since the last rebuild, or `None` when none is, the plugin
+    /// is isolated, or the call is off the thread that loaded it. Call
+    /// [`Self::take_restart_flags`] first, which marks them. Reads the event input bus count.
+    pub fn take_cache_rebuild(&mut self) -> Option<CacheRebuild> {
+        self.internal.as_mut()?.take_cache_rebuild()
+    }
+
+    /// Swap in the tables `built` holds, each only over an older one, and hand back what they
+    /// replaced, to be dropped after releasing the lock. A table that could not be built, and
+    /// one a restart marked stale again while it was being built, stays stale for the next
+    /// [`Self::take_cache_rebuild`]. Neither allocates nor frees, so it holds the lock only for
+    /// the swap.
+    pub fn install_caches(&mut self, built: BuiltCaches) -> ReplacedCaches {
+        match self.internal.as_mut() {
+            Some(internal) => internal.install_caches(built),
+            None => built.into(),
+        }
+    }
+
     /// Service pending restart requests on the caller's control thread.
+    ///
+    /// First delivers the component↔controller messages the plugin sent from other threads
+    /// since the last call (they wait in a bounded queue until then), so a restart the
+    /// controller raises in answer to one is included in the returned flags. Call it each UI
+    /// tick. See `docs/explanation/threading.md`.
     ///
     /// Latency and I/O requests are applied through the required stop/deactivate/reactivate
     /// lifecycle. The returned flags still describe every request; in particular,
     /// [`RestartFlags::reload_component`] means the caller must replace this plugin instance.
+    /// A latency or IO restart [`ControlLink::take_restart_flags`] took is applied here too,
+    /// though it is not returned again: the link reported it.
     pub fn service_host_requests(&mut self) -> Result<RestartFlags> {
         self.internal
             .as_mut()
@@ -3233,6 +3581,23 @@ mod public_surface_tests {
             audio_callback: None,
             internal: None,
         }
+    }
+
+    /// A struct literal that ends in `..Default::default()` builds a unit of the root, and the
+    /// default itself is the root: parent `-1`, no program list. Breaks by a default parented
+    /// to unit `0`, which makes the root its own child.
+    #[test]
+    fn a_default_unit_is_the_root() {
+        let root = PluginUnit::default();
+        assert_eq!((root.id, root.parent_id), (0, -1));
+        assert_eq!(root.program_list_id, None);
+        let child = PluginUnit {
+            id: 1,
+            parent_id: 0,
+            name: "Osc".to_string(),
+            ..Default::default()
+        };
+        assert!(child.programs.is_empty() && child.program_attributes.is_empty());
     }
 
     /// The "not processing" rejection happens once per block on the audio thread, so it must

@@ -12,6 +12,7 @@ use crate::{
 };
 use crossbeam_queue::ArrayQueue;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::thread::{self, ThreadId};
 use vst3::Steinberg::Vst::BusDirections_::*;
@@ -30,7 +31,7 @@ use super::{
         create_memory_stream_from_with_metadata, create_memory_stream_with_metadata,
         create_state_restore_stream, ComponentHandler, ConnectionPair, HostApplication,
         HostEventList, HostPlugFrame, ParameterChanges, StreamStateType, MAX_EDITOR_FEEDBACK,
-        MAX_QUEUED_EVENTS,
+        MAX_HOST_NOTIFICATIONS, MAX_QUEUED_EVENTS,
     },
     module_loader::{load_module, VstModule},
 };
@@ -79,11 +80,59 @@ struct MidiMappingCache {
 ///
 /// Rebuilding either one is a burst of `IEditController` calls, which belong to the main-thread
 /// domain — but notifications arrive on whichever thread the plugin chose. So an off-control
-/// thread only records what went stale here, and the next control-thread entry point rebuilds.
+/// thread only records what went stale, in [`ControlShared`]'s word, and the next control-thread
+/// entry point or a control link's [`ControlShared::take_cache_rebuild`] rebuilds.
 #[derive(Default, Clone, Copy)]
 struct DirtyCaches {
     midi_mapping: bool,
     program_change: bool,
+}
+
+const STALE_MIDI_MAPPING: u8 = 1;
+const STALE_PROGRAM_CHANGE: u8 = 2;
+
+impl DirtyCaches {
+    const PROGRAM_CHANGE: Self = Self {
+        midi_mapping: false,
+        program_change: true,
+    };
+    const BOTH: Self = Self {
+        midi_mapping: true,
+        program_change: true,
+    };
+
+    fn from_bits(bits: u8) -> Self {
+        Self {
+            midi_mapping: bits & STALE_MIDI_MAPPING != 0,
+            program_change: bits & STALE_PROGRAM_CHANGE != 0,
+        }
+    }
+
+    fn bits(self) -> u8 {
+        let midi_mapping = if self.midi_mapping {
+            STALE_MIDI_MAPPING
+        } else {
+            0
+        };
+        let program_change = if self.program_change {
+            STALE_PROGRAM_CHANGE
+        } else {
+            0
+        };
+        midi_mapping | program_change
+    }
+
+    /// The tables a `restartComponent` with `flags` leaves stale.
+    fn from_restart(flags: crate::plugin::RestartFlags) -> Self {
+        let bits = flags.bits();
+        let params = bits
+            & (RestartFlags_::kParamIDMappingChanged | RestartFlags_::kParamTitlesChanged)
+            != 0;
+        Self {
+            midi_mapping: params || bits & RestartFlags_::kMidiCCAssignmentChanged != 0,
+            program_change: params,
+        }
+    }
 }
 
 impl MidiMappingCache {
@@ -105,6 +154,262 @@ impl MidiMappingCache {
 /// Negative counts read as none, and the total is capped at [`MAX_MIDI_MAPPING_BUSES`].
 fn midi_mapping_bus_count(reported: i32) -> usize {
     (reported.max(0) as usize).min(MAX_MIDI_MAPPING_BUSES)
+}
+
+/// The generation each installed controller-derived table was built at, issued by
+/// [`ControlShared::issue_generation`]. A table built off the lock is installed only over an
+/// older one, so a rebuild that finished late never replaces a newer.
+#[derive(Default)]
+struct CacheGenerations {
+    midi_mapping: u64,
+    program_change: u64,
+}
+
+/// Controller-derived tables, either of which may be absent.
+#[derive(Default)]
+struct CacheTables {
+    midi_mapping: Option<MidiMappingCache>,
+    program_change: Option<Vec<ProgramChangeMapping>>,
+}
+
+/// The stale marks a rebuild clears when it is taken, carried from the take to the install.
+/// Dropped before an install, by an early return or a failed `try_lock`, it marks its tables
+/// stale again, so the next take rebuilds them instead of MIDI being routed by the old tables
+/// until something else marks them.
+struct RebuildMarks {
+    shared: Arc<ControlShared>,
+    wanted: DirtyCaches,
+    installed: bool,
+}
+
+impl Drop for RebuildMarks {
+    fn drop(&mut self) {
+        if !self.installed {
+            self.shared.mark_stale(self.wanted);
+        }
+    }
+}
+
+/// The stale tables of a plugin, taken under its lock by
+/// [`crate::plugin::Plugin::take_cache_rebuild`] to be rebuilt without it by [`Self::build`].
+/// Dropped unbuilt, it leaves the tables marked stale for the next take.
+#[must_use = "the plugin keeps its old tables until a built rebuild is installed"]
+pub struct CacheRebuild {
+    marks: RebuildMarks,
+    generation: u64,
+    midi_buses: Option<usize>,
+}
+
+impl CacheRebuild {
+    /// Build the tables this rebuild was taken for from the controller, without the `Plugin`:
+    /// the MIDI map's `buses × 16 × 130` lookups and the program-change scan. On the thread that
+    /// loaded the plugin only; anywhere else nothing is built, and the install leaves the tables
+    /// stale. Takes the control link's controller lock, which the audio thread never takes.
+    pub fn build(self) -> BuiltCaches {
+        let mut tables = CacheTables::default();
+        let shared = &self.marks.shared;
+        if thread::current().id() == shared.control_thread {
+            let controller = shared
+                .controller
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let controller = controller.as_ref();
+            if let Some(buses) = self.midi_buses {
+                tables.midi_mapping = Some(unsafe { build_midi_mapping(controller, buses) });
+            }
+            if self.marks.wanted.program_change {
+                tables.program_change = Some(unsafe { build_program_change(controller) });
+            }
+        }
+        BuiltCaches {
+            marks: self.marks,
+            generation: self.generation,
+            tables,
+        }
+    }
+}
+
+/// Tables built by [`CacheRebuild::build`], for [`crate::plugin::Plugin::install_caches`].
+/// Dropped uninstalled, they leave the tables marked stale for the next take.
+#[must_use = "the plugin keeps its old tables until these are installed"]
+pub struct BuiltCaches {
+    marks: RebuildMarks,
+    generation: u64,
+    tables: CacheTables,
+}
+
+/// The tables an install replaced. Drop them after releasing the plugin's lock, so neither the
+/// lock's holder nor the audio thread frees them.
+#[derive(Default)]
+pub struct ReplacedCaches {
+    _tables: CacheTables,
+}
+
+impl From<BuiltCaches> for ReplacedCaches {
+    /// Tables that were not installed: the plugin's stay marked stale.
+    fn from(built: BuiltCaches) -> Self {
+        Self {
+            _tables: built.tables,
+        }
+    }
+}
+
+/// Look up every `(bus, channel, controller)` assignment the controller's MIDI mapping makes
+/// for `buses` event inputs, preferring the 3.8 `IMidiMapping2` listing and falling back to
+/// `IMidiMapping`. An empty table of that size when there is no mapping. Controller calls:
+/// control thread only.
+unsafe fn build_midi_mapping(
+    controller: Option<&ComPtr<IEditController>>,
+    buses: usize,
+) -> MidiMappingCache {
+    let mut cache = MidiMappingCache {
+        buses,
+        assignments: vec![None; buses * MIDI_CHANNEL_COUNT * MIDI_CONTROLLER_COUNT],
+        mapped: Vec::new(),
+        output: Vec::new(),
+    };
+    let Some(controller) = controller else {
+        return cache;
+    };
+    if let Some(mapped) = super::midi_mapping::assignments(controller, kInput) {
+        for item in &mapped {
+            if let crate::midi::MidiController::Midi1(cc) = item.controller {
+                if let Some(index) = cache.index(item.bus, item.channel.as_index() as i16, cc) {
+                    if let Some(slot) = cache.assignments.get_mut(index) {
+                        *slot = Some(item.parameter_id);
+                    }
+                }
+            }
+        }
+        cache.mapped = mapped;
+        cache.output = super::midi_mapping::assignments(controller, kOutput).unwrap_or_default();
+        return cache;
+    }
+    let Some(mapping) = controller.cast::<IMidiMapping>() else {
+        return cache;
+    };
+    unsafe {
+        for bus in 0..buses {
+            for channel in 0..MIDI_CHANNEL_COUNT {
+                for controller in 0..MIDI_CONTROLLER_COUNT {
+                    let mut id = 0;
+                    if mapping.getMidiControllerAssignment(
+                        bus as i32,
+                        channel as i16,
+                        controller as CtrlNumber,
+                        &mut id,
+                    ) == kResultOk
+                    {
+                        let index = (bus * MIDI_CHANNEL_COUNT + channel) * MIDI_CONTROLLER_COUNT
+                            + controller;
+                        cache.assignments[index] = Some(id);
+                        if let Some(channel) = MidiChannel::from_index(channel as u8) {
+                            cache.mapped.push(crate::midi::MidiControllerAssignment {
+                                bus: bus as i32,
+                                channel,
+                                controller: crate::midi::MidiController::Midi1(controller as u16),
+                                parameter_id: id,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cache
+}
+
+/// Each unit's program-change parameter and its program count, from the controller's
+/// `IUnitInfo`. Controller calls: control thread only.
+unsafe fn build_program_change(
+    controller: Option<&ComPtr<IEditController>>,
+) -> Vec<ProgramChangeMapping> {
+    let mut table = Vec::new();
+    let Some(controller) = controller else {
+        return table;
+    };
+    let Some(unit_info) = controller.cast::<IUnitInfo>() else {
+        return table;
+    };
+    unsafe {
+        let mut unit_lists = Vec::new();
+        for index in 0..unit_info.getUnitCount() {
+            let mut unit: UnitInfo = std::mem::zeroed();
+            if unit_info.getUnitInfo(index, &mut unit) == kResultOk {
+                unit_lists.push((unit.id, unit.programListId));
+            }
+        }
+        let mut list_counts = Vec::new();
+        for index in 0..unit_info.getProgramListCount() {
+            let mut list: ProgramListInfo = std::mem::zeroed();
+            if unit_info.getProgramListInfo(index, &mut list) == kResultOk {
+                list_counts.push((list.id, list.programCount));
+            }
+        }
+        for index in 0..controller.getParameterCount() {
+            let mut parameter: ParameterInfo = std::mem::zeroed();
+            if controller.getParameterInfo(index, &mut parameter) != kResultOk
+                || parameter.flags & ParameterInfo_::ParameterFlags_::kIsProgramChange == 0
+            {
+                continue;
+            }
+            let Some((_, list_id)) = unit_lists
+                .iter()
+                .find(|(unit_id, _)| *unit_id == parameter.unitId)
+            else {
+                continue;
+            };
+            let Some((_, program_count)) = list_counts.iter().find(|(id, _)| id == list_id) else {
+                continue;
+            };
+            if *program_count > 0 {
+                table.push(ProgramChangeMapping {
+                    unit_id: parameter.unitId,
+                    param_id: parameter.id,
+                    program_count: *program_count,
+                });
+            }
+        }
+    }
+    table
+}
+
+/// Swap each table in `built` into its place where it is newer than what is there, and return what it
+/// replaced, or the built table itself when it was not newer. A table that was wanted and not
+/// built is marked stale again; a mark a restart left meanwhile is kept, so the installed table
+/// is rebuilt once more. Swaps and atomics only, so it neither allocates, frees nor waits.
+fn install_tables(
+    midi_mapping: &mut MidiMappingCache,
+    program_change: &mut Vec<ProgramChangeMapping>,
+    generations: &mut CacheGenerations,
+    mut built: BuiltCaches,
+) -> ReplacedCaches {
+    let mut replaced = CacheTables::default();
+    let mut unbuilt = DirtyCaches::default();
+    let wanted = built.marks.wanted;
+    if wanted.midi_mapping {
+        match built.tables.midi_mapping.take() {
+            Some(table) if built.generation > generations.midi_mapping => {
+                generations.midi_mapping = built.generation;
+                replaced.midi_mapping = Some(std::mem::replace(midi_mapping, table));
+            }
+            Some(table) => replaced.midi_mapping = Some(table),
+            None => unbuilt.midi_mapping = true,
+        }
+    }
+    if wanted.program_change {
+        match built.tables.program_change.take() {
+            Some(table) if built.generation > generations.program_change => {
+                generations.program_change = built.generation;
+                replaced.program_change = Some(std::mem::replace(program_change, table));
+            }
+            Some(table) => replaced.program_change = Some(table),
+            None => unbuilt.program_change = true,
+        }
+    }
+    built.marks.installed = true;
+    built.marks.shared.mark_stale(unbuilt);
+    ReplacedCaches { _tables: replaced }
 }
 
 #[derive(Clone, Copy)]
@@ -135,6 +440,18 @@ struct BusActivationState {
     audio_outputs: Vec<bool>,
     event_inputs: Vec<bool>,
     event_outputs: Vec<bool>,
+}
+
+/// Whether a bus starts active at load (see `PluginImpl::activate_default_buses`): flagged
+/// `kDefaultActive`, or the first `kMain` bus in its media type and direction. `main_seen`
+/// tracks that "first" across one direction's buses, in index order.
+#[allow(clippy::unnecessary_cast)]
+fn activates_at_load(bus_type: BusType, flags: u32, main_seen: &mut bool) -> bool {
+    let first_main = bus_type == BusTypes_::kMain as BusType && !*main_seen;
+    if bus_type == BusTypes_::kMain as BusType {
+        *main_seen = true;
+    }
+    first_main || (flags & BusInfo_::BusFlags_::kDefaultActive as u32) != 0
 }
 
 /// Internal plugin implementation that handles all VST3 COM interactions
@@ -197,8 +514,11 @@ pub struct PluginImpl {
     // the callback; `restartComponent` merely records invalidation flags atomically.
     midi_mapping_cache: MidiMappingCache,
     program_change_cache: Vec<ProgramChangeMapping>,
-    dirty_caches: DirtyCaches,
     live_controllers: ArrayQueue<(MidiChannel, crate::midi::MidiController)>,
+    cache_generations: CacheGenerations,
+    // Set by `defer_cache_rebuilds`: a control-thread entry leaves stale tables for
+    // `take_cache_rebuild` rather than rebuilding them under the caller's lock.
+    defer_cache_rebuilds: bool,
     unit_cache: Mutex<Option<Vec<crate::plugin::PluginUnit>>>,
 
     // Host data structures
@@ -221,14 +541,25 @@ pub struct PluginImpl {
     // (`component_handler.parameter_changes`) so feeding the DSP and updating the display are
     // not two consumers racing to drain the same buffer.
     gui_param_changes_for_host: Arc<Mutex<Vec<(u32, f64)>>>,
+    // The editor's gesture log as `process` heard it, each with the frame of the caller's block
+    // its value reached the processor at, for the host to drain after the block. Empty, and
+    // never filled, until `capture_parameter_edits` reserves it; never grown past that.
+    heard_edits: Vec<(i32, crate::plugin::ParameterEdit)>,
     // Processor-originated output parameter points. Bounded and lock-free: process() pushes,
     // the host/UI drains through get_parameter_changes().
     output_param_feedback: Arc<ArrayQueue<(u32, f64)>>,
+    // The processor's `outputParameterChanges`. Held here rather than in the process data, which
+    // is rebuilt on a reconfigure, so a pool `reserve_output_parameters` made, and its refusal
+    // count, outlive a reconfigure.
+    output_param_changes: ComWrapper<ParameterChanges>,
     // Parameter values that reached the processor queue from a thread that must not call
     // `IEditController` (the audio callback, via the playback handles). Bounded, lock-free and
     // drop-oldest; the control-thread service paths drain it into setParamNormalized so the
     // plugin's own editor, get_parameter/format_parameter and saved state track the DSP.
-    deferred_controller_sync: ArrayQueue<(u32, f64)>,
+    deferred_controller_sync: Arc<ArrayQueue<(u32, f64)>>,
+    // What `Plugin::control_link` hands out: the controller, the queue above and the dirty flag,
+    // for a control thread that does not hold the `Plugin`.
+    control: Arc<ControlShared>,
 
     // Event handling
     input_events: ComWrapper<HostEventList>,
@@ -244,14 +575,7 @@ pub struct PluginImpl {
     // the oldest event is dropped (bounded memory if the host never polls).
     output_events_owned: Arc<ArrayQueue<PluginEvent>>,
 
-    // Plugin view
-    plugin_view: Option<ComPtr<IPlugView>>,
-    editor_scale_factor: f32,
-
-    // Editor resize plumbing: the IPlugFrame handed to the plugin's view, and the slot it
-    // writes requested sizes into (drained via take_editor_resize_request).
-    plug_frame: ComWrapper<HostPlugFrame>,
-    editor_resize: Arc<Mutex<Option<(i32, i32)>>>,
+    // The plugin's view lives in `control.editor`, where a link reaches it without the `Plugin`.
     // Linux IRunLoop registrations from the plugin's editor (fd handlers +
     // timers), serviced on the host UI thread via `service_run_loop`.
     #[cfg(target_os = "linux")]
@@ -283,7 +607,6 @@ struct HostProcessData {
     process_context_requirements: Option<u32>,
     transport_tempo: f64,
     input_param_changes: ComWrapper<ParameterChanges>,
-    output_param_changes: ComWrapper<ParameterChanges>,
     // Preallocated channel-pointer arrays, built once in prepare_buffers. The audio buffers'
     // addresses are stable after allocation, so process() reuses these instead of rebuilding
     // them every block — keeping the steady-state audio path allocation-free.
@@ -319,13 +642,15 @@ impl CallerAudioBuffers<'_> {
 struct TypedSampleBuffers<T> {
     inputs: Vec<Vec<T>>,
     outputs: Vec<Vec<T>>,
+    /// One block every channel of an inactive input bus points at, never written by the host.
+    /// Read only through those pointers, so it is held and never named.
+    #[allow(dead_code)]
+    input_scratch: Vec<T>,
+    /// One block every channel of an inactive output bus points at; what lands here is discarded.
+    #[allow(dead_code)]
+    output_scratch: Vec<T>,
     input_channel_ptrs: SendChannelPtrs<T>,
     output_channel_ptrs: SendChannelPtrs<T>,
-    /// Backing storage for inactive buses' channel pointers, so a plugin that touches an
-    /// inactive bus dereferences a real (silent) buffer instead of null and cannot crash.
-    #[allow(dead_code)] // retained for the lifetime of the pointers into it
-    input_dummy: Vec<Vec<T>>,
-    output_dummy: Vec<Vec<T>>,
 }
 
 enum HostSampleBuffers {
@@ -391,26 +716,6 @@ fn restore_process_audio_io(process_data: &mut ProcessData, saved: Option<SavedP
     }
 }
 
-/// Make sure every bus the host will hand to the plugin has real channel buffers.
-///
-/// A bus that is active but reports zero channels would get a null channel-pointer array,
-/// which a plugin that writes its output unconditionally dereferences. Give such a bus stereo
-/// buffers as a last resort. If no bus advertises any channels at all, do the same for the
-/// main bus so the plugin is still usable.
-fn fill_missing_bus_channels(label: &str, counts: &mut [i32], active: &[bool]) {
-    let any_channels = counts.iter().any(|&count| count > 0);
-    for (index, count) in counts.iter_mut().enumerate() {
-        let is_active = active.get(index).copied().unwrap_or(false);
-        if *count <= 0 && (is_active || (!any_channels && index == 0)) {
-            log::warn!(
-                "{label} bus {index} reports no channels; allocating stereo so the plugin \
-                 gets valid buffers"
-            );
-            *count = 2;
-        }
-    }
-}
-
 fn build_typed_sample_buffers<T: Default + Clone>(
     block_size: usize,
     input_buses: &[AudioBusBuffers],
@@ -422,7 +727,7 @@ fn build_typed_sample_buffers<T: Default + Clone>(
         block_size: usize,
         buses: &[AudioBusBuffers],
         active: &[bool],
-    ) -> (Vec<Vec<T>>, SendChannelPtrs<T>, Vec<Vec<T>>) {
+    ) -> (Vec<Vec<T>>, Vec<T>, SendChannelPtrs<T>) {
         let channel_count: usize = buses
             .iter()
             .zip(active.iter().copied().chain(std::iter::repeat(false)))
@@ -430,10 +735,7 @@ fn build_typed_sample_buffers<T: Default + Clone>(
             .map(|(bus, _)| bus.numChannels.max(0) as usize)
             .sum();
         let mut buffers = vec![vec![T::default(); block_size]; channel_count];
-        // Backing storage for inactive buses: real, zeroed channel buffers instead of null
-        // pointers, so a plugin that (non-conformingly) dereferences an inactive bus reads
-        // silence instead of crashing. These buffers are never fed or read by the host.
-        let mut dummy: Vec<Vec<T>> = Vec::new();
+        let mut scratch = vec![T::default(); block_size];
         let mut next_channel = 0usize;
         let mut pointers = Vec::with_capacity(buses.len());
         for (index, bus) in buses.iter().enumerate() {
@@ -445,26 +747,26 @@ fn build_typed_sample_buffers<T: Default + Clone>(
                     next_channel += 1;
                 }
             } else {
-                // Provide real (silent) buffers instead of null pointers.
-                for _ in 0..channels {
-                    dummy.push(vec![T::default(); block_size]);
-                    bus_pointers.push(dummy.last_mut().unwrap().as_mut_ptr());
-                }
+                // An inactive bus keeps its reported `numChannels` and gets a real address for
+                // each channel, all one scratch block: a plugin may clear every bus it declares
+                // whatever its activation (HALion 7 does, into a null address otherwise).
+                bus_pointers.resize(channels, scratch.as_mut_ptr());
             }
             pointers.push(bus_pointers);
         }
-        (buffers, SendChannelPtrs(pointers), dummy)
+        (buffers, scratch, SendChannelPtrs(pointers))
     }
 
-    let (inputs, input_channel_ptrs, input_dummy) = side(block_size, input_buses, input_active);
-    let (outputs, output_channel_ptrs, output_dummy) = side(block_size, output_buses, output_active);
+    let (inputs, input_scratch, input_channel_ptrs) = side(block_size, input_buses, input_active);
+    let (outputs, output_scratch, output_channel_ptrs) =
+        side(block_size, output_buses, output_active);
     TypedSampleBuffers {
         inputs,
         outputs,
+        input_scratch,
+        output_scratch,
         input_channel_ptrs,
         output_channel_ptrs,
-        input_dummy,
-        output_dummy,
     }
 }
 
@@ -569,15 +871,9 @@ impl HostSampleBuffers {
                 for channel in &mut samples.outputs {
                     channel.fill(0.0);
                 }
-                for channel in &mut samples.output_dummy {
-                    channel.fill(0.0);
-                }
             }
             Self::F64(samples) => {
                 for channel in &mut samples.outputs {
-                    channel.fill(0.0);
-                }
-                for channel in &mut samples.output_dummy {
                     channel.fill(0.0);
                 }
             }
@@ -891,6 +1187,109 @@ fn view_rect_size(rect: &ViewRect) -> Result<(i32, i32)> {
     Ok((width, height))
 }
 
+/// The component's state and, unless `controller` is `None`, the controller's, each read by
+/// `getState` into a memory stream. A single-component plugin passes no controller: its
+/// controller is the component, whose blob would come twice.
+unsafe fn read_state(
+    component: &ComPtr<IComponent>,
+    controller: Option<&ComPtr<IEditController>>,
+) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+    let component_stream = create_memory_stream_with_metadata(None, StreamStateType::Project);
+    let component_ptr = component_stream
+        .to_com_ptr::<IBStream>()
+        .ok_or_else(|| Error::InterfaceError("Failed to create component state stream".into()))?;
+    let result = component.getState(component_ptr.as_ptr());
+    if result != kResultOk {
+        return Err(Error::Other(format!(
+            "Plugin does not provide state (getState: {result:#x})"
+        )));
+    }
+
+    // A single-component plugin's "controller" is the component itself, so asking it for
+    // its state returns the blob above a second time: the envelope would carry the same
+    // bytes twice, the combined size cap would effectively halve, and `load_state` would
+    // apply `setState` twice. `load_state` has the matching guard.
+    let controller = if let Some(controller) = controller {
+        let stream = create_memory_stream_with_metadata(None, StreamStateType::Project);
+        let stream_ptr = stream.to_com_ptr::<IBStream>().ok_or_else(|| {
+            Error::InterfaceError("Failed to create controller state stream".into())
+        })?;
+        let result = controller.getState(stream_ptr.as_ptr());
+        if result == kResultOk {
+            Some(stream.to_vec())
+        } else if result == kNotImplemented || result == kResultFalse {
+            None
+        } else {
+            return Err(Error::Other(format!(
+                "Failed to save controller state (getState: {result:#x})"
+            )));
+        }
+    } else {
+        None
+    };
+    Ok((component_stream.to_vec(), controller))
+}
+
+/// Fit an open view to `width` x `height` as far as it allows, returning the size it took.
+unsafe fn resize_view(view: &ComPtr<IPlugView>, width: i32, height: i32) -> Result<(i32, i32)> {
+    if view.canResize() != kResultTrue {
+        let mut current = ViewRect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if view.getSize(&mut current) != kResultOk {
+            return Err(Error::Other(
+                "Plugin editor is fixed-size and its size could not be queried".to_string(),
+            ));
+        }
+        return view_rect_size(&current);
+    }
+
+    let mut requested = ViewRect {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    // The view constrains `requested` in place. `kResultFalse` means it left the rect
+    // alone (nothing to constrain, or it wants a different size than asked for) — a
+    // refusal to adapt, not a broken call — so take whatever rect it ended up with and
+    // only reject result codes that mean the call itself failed.
+    let constraint_result = view.checkSizeConstraint(&mut requested);
+    let constrained = constraint_result == kResultOk
+        || constraint_result == kResultTrue
+        || constraint_result == kResultFalse
+        || constraint_result == kNotImplemented;
+    if !constrained {
+        return Err(Error::Other(format!(
+            "Plugin failed to check the editor size constraint: {constraint_result:#x}"
+        )));
+    }
+    let accepted = view_rect_size(&requested)?;
+
+    // The SDK calls onSize only when the size actually changes; re-sending the current
+    // one makes VSTGUI-based editors rebuild their frame for nothing.
+    let mut current = ViewRect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if view.getSize(&mut current) == kResultOk && view_rect_size(&current).ok() == Some(accepted) {
+        return Ok(accepted);
+    }
+
+    let resize_result = view.onSize(&mut requested);
+    if resize_result != kResultOk && resize_result != kResultTrue {
+        return Err(Error::Other(format!(
+            "Plugin rejected editor resize: {resize_result:#x}"
+        )));
+    }
+    Ok(accepted)
+}
+
 /// Offer a content scale factor to an editor view.
 ///
 /// `Ok(true)` means the view took the factor. `Ok(false)` means it declined — either it does not
@@ -1087,15 +1486,8 @@ impl PluginImpl {
     /// automation on real plugins. Log it and carry on; `log` skips the formatting entirely when
     /// the level is disabled.
     fn apply_controller_parameter(&self, id: u32, value: f64) {
-        let Some(controller) = self.controller.as_ref() else {
-            return;
-        };
-        let result = unsafe { controller.setParamNormalized(id, value) };
-        if result != kResultOk && result != kResultTrue {
-            log::debug!(
-                "setParamNormalized({id}) returned {result:#x}; applying anyway \
-                 (many plugins report kResultFalse on success)"
-            );
+        if let Some(controller) = self.controller.as_ref() {
+            set_controller_parameter(controller, id, value);
         }
     }
 
@@ -1131,11 +1523,44 @@ impl PluginImpl {
         if thread::current().id() != self.control_thread {
             return;
         }
+        self.adopt_stale_units();
         self.drain_deferred_controller_sync();
-        if std::mem::take(&mut self.dirty_caches.midi_mapping) {
+        if self.defer_cache_rebuilds {
+            return;
+        }
+        let stale = self.control.take_stale();
+        if stale.midi_mapping {
             self.refresh_midi_mapping_cache();
         }
-        if std::mem::take(&mut self.dirty_caches.program_change) {
+        if stale.program_change {
+            self.refresh_program_change_cache();
+        }
+    }
+
+    /// Take the mark a drain of the host requests left when it passed one that invalidates the
+    /// unit cache, and forget the units; the drain marked the program-change table stale itself.
+    /// Control thread.
+    fn adopt_stale_units(&mut self) {
+        if self.control.take_units_stale() {
+            *self
+                .unit_cache
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = None;
+        }
+    }
+
+    /// A call on the control thread left `stale` out of date: rebuild them here, or, after
+    /// `defer_cache_rebuilds`, mark them for `take_cache_rebuild`, so the caller's lock is not
+    /// held across the controller calls. Until then MIDI is routed by the old tables.
+    fn controller_tables_changed(&mut self, stale: DirtyCaches) {
+        if self.defer_cache_rebuilds {
+            self.control.mark_stale(stale);
+            return;
+        }
+        if stale.midi_mapping {
+            self.refresh_midi_mapping_cache();
+        }
+        if stale.program_change {
             self.refresh_program_change_cache();
         }
     }
@@ -1144,123 +1569,37 @@ impl PluginImpl {
         let buses = unsafe {
             midi_mapping_bus_count(self.component.getBusCount(kEvent as i32, kInput as i32))
         };
-        let mut cache = MidiMappingCache {
-            buses,
-            assignments: vec![None; buses * MIDI_CHANNEL_COUNT * MIDI_CONTROLLER_COUNT],
-            mapped: Vec::new(),
-            output: Vec::new(),
-        };
-        if let Some(controller) = self.controller.as_ref() {
-            if let Some(mapped) = super::midi_mapping::assignments(controller, kInput) {
-                for item in &mapped {
-                    if let crate::midi::MidiController::Midi1(cc) = item.controller {
-                        if let Some(index) =
-                            cache.index(item.bus, item.channel.as_index() as i16, cc)
-                        {
-                            if let Some(slot) = cache.assignments.get_mut(index) {
-                                *slot = Some(item.parameter_id);
-                            }
-                        }
-                    }
-                }
-                cache.mapped = mapped;
-                cache.output =
-                    super::midi_mapping::assignments(controller, kOutput).unwrap_or_default();
-                self.midi_mapping_cache = cache;
-                return;
-            }
-        }
-        let Some(mapping) = self
-            .controller
-            .as_ref()
-            .and_then(|controller| controller.cast::<IMidiMapping>())
-        else {
-            self.midi_mapping_cache = cache;
-            return;
-        };
-        unsafe {
-            for bus in 0..buses {
-                for channel in 0..MIDI_CHANNEL_COUNT {
-                    for controller in 0..MIDI_CONTROLLER_COUNT {
-                        let mut id = 0;
-                        if mapping.getMidiControllerAssignment(
-                            bus as i32,
-                            channel as i16,
-                            controller as CtrlNumber,
-                            &mut id,
-                        ) == kResultOk
-                        {
-                            let index = (bus * MIDI_CHANNEL_COUNT + channel)
-                                * MIDI_CONTROLLER_COUNT
-                                + controller;
-                            cache.assignments[index] = Some(id);
-                            if let Some(channel) = MidiChannel::from_index(channel as u8) {
-                                cache.mapped.push(crate::midi::MidiControllerAssignment {
-                                    bus: bus as i32,
-                                    channel,
-                                    controller: crate::midi::MidiController::Midi1(
-                                        controller as u16,
-                                    ),
-                                    parameter_id: id,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        self.midi_mapping_cache = cache;
+        self.midi_mapping_cache = unsafe { build_midi_mapping(self.controller.as_ref(), buses) };
+        self.cache_generations.midi_mapping = self.control.issue_generation();
     }
 
     fn refresh_program_change_cache(&mut self) {
-        self.program_change_cache.clear();
-        let Some(controller) = self.controller.as_ref() else {
-            return;
-        };
-        let Some(unit_info) = controller.cast::<IUnitInfo>() else {
-            return;
-        };
-        unsafe {
-            let mut unit_lists = Vec::new();
-            for index in 0..unit_info.getUnitCount() {
-                let mut unit: UnitInfo = std::mem::zeroed();
-                if unit_info.getUnitInfo(index, &mut unit) == kResultOk {
-                    unit_lists.push((unit.id, unit.programListId));
-                }
-            }
-            let mut list_counts = Vec::new();
-            for index in 0..unit_info.getProgramListCount() {
-                let mut list: ProgramListInfo = std::mem::zeroed();
-                if unit_info.getProgramListInfo(index, &mut list) == kResultOk {
-                    list_counts.push((list.id, list.programCount));
-                }
-            }
-            for index in 0..controller.getParameterCount() {
-                let mut parameter: ParameterInfo = std::mem::zeroed();
-                if controller.getParameterInfo(index, &mut parameter) != kResultOk
-                    || parameter.flags & ParameterInfo_::ParameterFlags_::kIsProgramChange == 0
-                {
-                    continue;
-                }
-                let Some((_, list_id)) = unit_lists
-                    .iter()
-                    .find(|(unit_id, _)| *unit_id == parameter.unitId)
-                else {
-                    continue;
-                };
-                let Some((_, program_count)) = list_counts.iter().find(|(id, _)| id == list_id)
-                else {
-                    continue;
-                };
-                if *program_count > 0 {
-                    self.program_change_cache.push(ProgramChangeMapping {
-                        unit_id: parameter.unitId,
-                        param_id: parameter.id,
-                        program_count: *program_count,
-                    });
-                }
-            }
+        self.program_change_cache = unsafe { build_program_change(self.controller.as_ref()) };
+        self.cache_generations.program_change = self.control.issue_generation();
+    }
+
+    /// Take the stale tables for a rebuild off the caller's lock, forgetting first the units a
+    /// host-request drain left stale. `None` when nothing is stale or off the control thread.
+    fn take_stale_tables(&mut self) -> Option<CacheRebuild> {
+        if thread::current().id() != self.control_thread {
+            return None;
         }
+        self.adopt_stale_units();
+        self.control.take_cache_rebuild()
+    }
+
+    /// Install tables a rebuild of this plugin built; see `install_tables`. Tables built for
+    /// another plugin are handed back, and that plugin's stay marked stale.
+    fn install_built_tables(&mut self, built: BuiltCaches) -> ReplacedCaches {
+        if !Arc::ptr_eq(&built.marks.shared, &self.control) {
+            return built.into();
+        }
+        install_tables(
+            &mut self.midi_mapping_cache,
+            &mut self.program_change_cache,
+            &mut self.cache_generations,
+            built,
+        )
     }
 
     fn cached_program_change(&self, unit_id: i32) -> Option<ProgramChangeMapping> {
@@ -1392,15 +1731,19 @@ impl PluginImpl {
 
             // VST3 3.7 requires hosts to query this after initialize and before activation.
             // Older processors do not expose it; `None` selects the safe legacy context.
+            // A zero mask (`kNeedNothing`) is also treated as unspecified: Steinberg's
+            // `AudioEffect` / `SingleComponentEffect` base classes implement
+            // `IProcessContextRequirements` with `flags == 0` by default, so frameworks like
+            // iPlug2 expose the interface without opting into any flags while still reading
+            // `ProcessContext::tempo` (and dividing by 0 if left zeroed).
             let process_context_requirements = component
                 .cast::<IProcessContextRequirements>()
-                .map(|requirements| requirements.getProcessContextRequirements());
+                .and_then(|requirements| {
+                    normalize_process_context_requirements(
+                        requirements.getProcessContextRequirements(),
+                    )
+                });
             let prefetchable_support = Self::query_prefetchable_support(&component);
-
-            // Establish the component's declared default bus state while it is inactive.
-            log::debug!("Step 6: Activating default buses...");
-            let bus_activation = Self::activate_default_buses(&component)?;
-            log::debug!("Default buses activated");
 
             // Get processor interface
             log::debug!("Step 7: Getting IAudioProcessor interface...");
@@ -1554,6 +1897,35 @@ impl PluginImpl {
                 updated_info.vendor
             );
 
+            let deferred_controller_sync = Arc::new(ArrayQueue::new(MAX_DEFERRED_CONTROLLER_SYNC));
+            let control = Arc::new(ControlShared {
+                controller: Mutex::new(controller.clone()),
+                deferred: Arc::clone(&deferred_controller_sync),
+                dirty: component_handler.dirty_flag(),
+                notifications: component_handler.notification_queue(),
+                spare: Mutex::new(Vec::with_capacity(MAX_HOST_NOTIFICATIONS)),
+                units_stale: AtomicBool::new(false),
+                component: Mutex::new(Some(component.clone())),
+                restart: component_handler.restart_word(),
+                lifecycle: AtomicI32::new(0),
+                stale: AtomicU8::new(0),
+                generation: AtomicU64::new(0),
+                control_thread: thread::current().id(),
+                editor: EditorShared {
+                    view: Mutex::new(EditorView {
+                        view: None,
+                        scale: 1.0,
+                    }),
+                    plug_frame,
+                    editor_resize,
+                    #[cfg(target_os = "linux")]
+                    run_loop: run_loop.clone(),
+                    has_gui: updated_info.has_gui,
+                },
+                class_uid: updated_info.uid.clone(),
+                single_component,
+            });
+
             let mut plugin = Self {
                 component,
                 processor,
@@ -1574,14 +1946,15 @@ impl PluginImpl {
                 process_context_requirements,
                 prefetchable_support,
                 sample_size,
-                bus_activation,
+                bus_activation: BusActivationState::default(),
                 next_note_id: 1,
                 active_notes: Vec::with_capacity(MAX_TRACKED_NOTES),
                 ordinary_note_counts: [0; MIDI_CHANNEL_COUNT * 128],
                 midi_mapping_cache: MidiMappingCache::default(),
                 program_change_cache: Vec::new(),
-                dirty_caches: DirtyCaches::default(),
                 live_controllers: ArrayQueue::new(256),
+                cache_generations: CacheGenerations::default(),
+                defer_cache_rebuilds: false,
                 unit_cache: Mutex::new(None),
                 process_data: None,
                 component_handler: Some(component_handler),
@@ -1591,16 +1964,15 @@ impl PluginImpl {
                 gui_param_changes_for_host: Arc::new(Mutex::new(Vec::with_capacity(
                     MAX_EDITOR_FEEDBACK,
                 ))),
+                heard_edits: Vec::new(),
                 output_param_feedback: Arc::new(ArrayQueue::new(MAX_OUTPUT_PARAMETER_FEEDBACK)),
-                deferred_controller_sync: ArrayQueue::new(MAX_DEFERRED_CONTROLLER_SYNC),
+                output_param_changes: ComWrapper::new(ParameterChanges::default()),
+                deferred_controller_sync,
+                control,
                 input_events,
                 output_events,
                 chunk_events: Vec::with_capacity(MAX_QUEUED_EVENTS),
                 output_events_owned: Arc::new(ArrayQueue::new(MAX_OUTPUT_MIDI)),
-                plugin_view: None,
-                editor_scale_factor: 1.0,
-                plug_frame,
-                editor_resize,
                 #[cfg(target_os = "linux")]
                 run_loop,
                 _module: module,
@@ -1620,10 +1992,17 @@ impl PluginImpl {
             plugin.refresh_midi_mapping_cache();
             plugin.refresh_program_change_cache();
 
-            // Give the processor its own currently-advertised arrangements before the first
-            // setup. A refusal is legitimate (the plugin keeps its layout); other failures are
-            // surfaced instead of being silently discarded.
+            // Give the processor its own currently-advertised arrangements before activating
+            // buses and running the first setup. A refusal is legitimate (the plugin keeps its
+            // layout); other failures are surfaced instead of being silently discarded.
+            //
+            // Bus activation MUST happen *after* `setBusArrangements`: plugins built on
+            // frameworks like iPlug2 rebuild their audio `BusList` inside `setBusArrangements`,
+            // which resets `bus->isActive()` to false on any bus activated beforehand.
             plugin.negotiate_default_bus_arrangements()?;
+            log::debug!("Activating default buses...");
+            plugin.bus_activation = Self::activate_default_buses(&plugin.component)?;
+            log::debug!("Default buses activated");
 
             // VST3 lifecycle: `setupProcessing` and bus activation require an INACTIVE
             // component, and a plugin sizes its DSP buffers when it goes active, from the
@@ -1858,42 +2237,15 @@ impl PluginImpl {
     }
 
     unsafe fn negotiate_default_bus_arrangements(&self) -> Result<()> {
-        use crate::audio::SpeakerArrangement;
-
         let arrangements = self.bus_arrangements()?;
-        log::debug!(
-            "plugin bus arrangements: inputs {:?}, outputs {:?}",
-            arrangements.inputs.iter().map(|a| a.raw()).collect::<Vec<_>>(),
-            arrangements.outputs.iter().map(|a| a.raw()).collect::<Vec<_>>()
-        );
-
-        // Some builds advertise an empty arrangement for the main bus until the host proposes
-        // one (OB-Xd on Windows does this). Echoing the empty arrangement back is accepted but
-        // leaves the bus with zero channels, so the plugin later gets a null channel-pointer
-        // array. Propose stereo for an empty main bus instead.
-        let propose = |arrangements: &[SpeakerArrangement]| -> Vec<u64> {
-            arrangements
-                .iter()
-                .enumerate()
-                .map(|(index, arrangement)| {
-                    if arrangement.raw() == 0 && index == 0 {
-                        SpeakerArrangement::STEREO.raw()
-                    } else {
-                        arrangement.raw()
-                    }
-                })
-                .collect()
-        };
-        let mut inputs = propose(&arrangements.inputs);
-        let mut outputs = propose(&arrangements.outputs);
-        log::debug!("proposed default bus arrangements: inputs {inputs:?}, outputs {outputs:?}");
+        let mut inputs: Vec<u64> = arrangements.inputs.iter().map(|a| a.raw()).collect();
+        let mut outputs: Vec<u64> = arrangements.outputs.iter().map(|a| a.raw()).collect();
         let result = self.processor.setBusArrangements(
             inputs.as_mut_ptr(),
             inputs.len() as i32,
             outputs.as_mut_ptr(),
             outputs.len() as i32,
         );
-        log::debug!("default setBusArrangements result: {result:#x}");
         if result == kResultOk || result == kResultTrue || result == kResultFalse {
             if result == kResultFalse {
                 log::debug!("plugin declined its advertised default bus arrangements");
@@ -1958,18 +2310,18 @@ impl PluginImpl {
                     ProcessingSampleSize::F32 => HostSampleBuffers::F32(TypedSampleBuffers {
                         inputs: Vec::new(),
                         outputs: Vec::new(),
+                        input_scratch: Vec::new(),
+                        output_scratch: Vec::new(),
                         input_channel_ptrs: SendChannelPtrs(Vec::new()),
                         output_channel_ptrs: SendChannelPtrs(Vec::new()),
-                        input_dummy: Vec::new(),
-                        output_dummy: Vec::new(),
                     }),
                     ProcessingSampleSize::F64 => HostSampleBuffers::F64(TypedSampleBuffers {
                         inputs: Vec::new(),
                         outputs: Vec::new(),
+                        input_scratch: Vec::new(),
+                        output_scratch: Vec::new(),
                         input_channel_ptrs: SendChannelPtrs(Vec::new()),
                         output_channel_ptrs: SendChannelPtrs(Vec::new()),
-                        input_dummy: Vec::new(),
-                        output_dummy: Vec::new(),
                     }),
                 },
                 input_bus_buffers: Vec::new(),
@@ -1978,7 +2330,6 @@ impl PluginImpl {
                 process_context_requirements: self.process_context_requirements,
                 transport_tempo: self.tempo,
                 input_param_changes: ComWrapper::new(ParameterChanges::default()),
-                output_param_changes: ComWrapper::new(ParameterChanges::default()),
             });
 
             // Initialize process context
@@ -2033,7 +2384,7 @@ impl PluginImpl {
                 .as_com_ref::<IParameterChanges>()
                 .map(|ptr| ptr.as_ptr())
                 .unwrap_or(ptr::null_mut());
-            data.process_data.outputParameterChanges = data
+            data.process_data.outputParameterChanges = self
                 .output_param_changes
                 .as_com_ref::<IParameterChanges>()
                 .map(|ptr| ptr.as_ptr())
@@ -2054,61 +2405,37 @@ impl PluginImpl {
         data.input_bus_buffers.clear();
         data.output_bus_buffers.clear();
 
-        let advertised_channel_count = |direction: i32, bus_idx: i32| -> i32 {
+        let channel_count = |direction: i32, bus_idx: i32| {
             let mut bus_info: BusInfo = std::mem::zeroed();
             if self
                 .component
                 .getBusInfo(kAudio as i32, direction, bus_idx, &mut bus_info)
                 == kResultOk
-                && bus_info.channelCount > 0
             {
-                return bus_info.channelCount;
+                return bus_info.channelCount.max(0);
             }
-            // A failed or zero-channel getBusInfo must not remove the slot and shift every
-            // later bus index. Fall back to the processor's arrangement, whose set bits define
-            // its channels.
+            // A failed getBusInfo must not remove the slot and shift every later bus index.
+            // Fall back to the processor's arrangement, whose set bits define its channels.
             let mut arrangement = 0u64;
             if self
                 .processor
                 .getBusArrangement(direction, bus_idx, &mut arrangement)
                 == kResultOk
-                && arrangement != 0
             {
-                return arrangement.count_ones() as i32;
+                arrangement.count_ones() as i32
+            } else {
+                0
             }
-            0
         };
 
-        let mut input_counts: Vec<i32> = (0..input_bus_count)
-            .map(|bus_idx| advertised_channel_count(kInput as i32, bus_idx))
-            .collect();
-        let mut output_counts: Vec<i32> = (0..output_bus_count)
-            .map(|bus_idx| advertised_channel_count(kOutput as i32, bus_idx))
-            .collect();
-
-        // A bus that is active and reports zero channels would get a null channel-pointer
-        // array, which a plugin that writes its output unconditionally dereferences. Give an
-        // active zero-channel bus stereo buffers as a last resort. If no bus advertises any
-        // channels at all, do the same for the main bus so the plugin is still usable.
-        fill_missing_bus_channels(
-            "input",
-            &mut input_counts,
-            &self.bus_activation.audio_inputs,
-        );
-        fill_missing_bus_channels(
-            "output",
-            &mut output_counts,
-            &self.bus_activation.audio_outputs,
-        );
-
-        for count in input_counts {
+        for bus_idx in 0..input_bus_count {
             let mut bus: AudioBusBuffers = std::mem::zeroed();
-            bus.numChannels = count;
+            bus.numChannels = channel_count(kInput as i32, bus_idx);
             data.input_bus_buffers.push(bus);
         }
-        for count in output_counts {
+        for bus_idx in 0..output_bus_count {
             let mut bus: AudioBusBuffers = std::mem::zeroed();
-            bus.numChannels = count;
+            bus.numChannels = channel_count(kOutput as i32, bus_idx);
             data.output_bus_buffers.push(bus);
         }
 
@@ -2231,7 +2558,7 @@ impl PluginImpl {
                 // Without this, addParameterData()/addPoint() would keep appending to queues
                 // from prior blocks, mixing stale points into new ones, growing point storage
                 // unbounded, and risking a reallocation on the audio thread long after warm-up.
-                data.output_param_changes.clear_all();
+                self.output_param_changes.clear_all();
 
                 // VST3 allows numSamples to vary up to the maximum given to setupProcessing; the
                 // caller's block may be shorter (BufferSize::Default gives variable sizes) or, if
@@ -2259,10 +2586,18 @@ impl PluginImpl {
                 // twice in the same block, which is idempotent.) Drained here at offset 0 and
                 // stashed for the host's display poll (get_parameter_changes).
                 if let Some(ref handler) = self.component_handler {
+                    // The gestures go with the values only when a host asked for them here;
+                    // otherwise they stay in the log for `take_parameter_edits`.
+                    let heard = (self.heard_edits.capacity() > 0).then(|| HeardEdits {
+                        handler,
+                        heard: &mut self.heard_edits,
+                        offset: i32::try_from(frame_offset).unwrap_or(i32::MAX),
+                    });
                     drain_editor_edits(
                         &handler.parameter_changes,
                         &data.input_param_changes,
                         &self.gui_param_changes_for_host,
+                        heard,
                     );
                 }
 
@@ -2338,11 +2673,11 @@ impl PluginImpl {
                 // bounded lock-free feedback queue, then clear it on both success and failure
                 // so stale points can never be re-reported.
                 let feedback = &self.output_param_feedback;
-                data.output_param_changes
+                self.output_param_changes
                     .for_each_active_point(|id, _offset, value| {
                         feedback.force_push((id, value));
                     });
-                data.output_param_changes.clear_all();
+                self.output_param_changes.clear_all();
 
                 // Capture any MIDI the plugin emitted this block (arpeggiators, MPE, etc.).
                 // Drain the event list in place (no `mem::take`) and push each converted event
@@ -2711,6 +3046,7 @@ impl PluginInternal for PluginImpl {
                             is_bypass: (info.flags & ParameterInfo_::ParameterFlags_::kIsBypass)
                                 != 0,
                             flags: info.flags as u32,
+                            unit_id: info.unitId,
                         };
                         params.push(param);
                     }
@@ -2908,6 +3244,11 @@ impl PluginInternal for PluginImpl {
                     "setBusArrangements failed: {arrangement_result:#x}"
                 )));
             }
+
+            // Plugins such as iPlug2 recreate their audio bus list inside `setBusArrangements`,
+            // clearing `isActive` on every bus. Re-apply our active audio bus state while the
+            // component is still inactive, before `setupProcessing`.
+            self.reapply_audio_bus_activation()?;
 
             self.setup_processing()?;
 
@@ -3146,6 +3487,42 @@ impl PluginInternal for PluginImpl {
         Ok(())
     }
 
+    fn reserve_output_parameters(&mut self, queues: usize, points: usize) -> Result<()> {
+        self.output_param_changes.reserve_bounded(queues, points);
+        Ok(())
+    }
+
+    fn output_parameter_refusals(&self) -> u64 {
+        self.output_param_changes.refused()
+    }
+
+    fn capture_parameter_edits(&mut self, capacity: usize) -> Result<()> {
+        // A replacement, not a `reserve` on top: a host shrinking the buffer gets what it asked.
+        self.heard_edits = Vec::with_capacity(capacity);
+        Ok(())
+    }
+
+    fn drain_heard_parameter_edits(
+        &mut self,
+        each: &mut dyn FnMut(i32, &crate::plugin::ParameterEdit),
+    ) -> usize {
+        let drained = self.heard_edits.len();
+        for (offset, edit) in self.heard_edits.drain(..) {
+            each(offset, &edit);
+        }
+        drained
+    }
+
+    fn parameter_edit_refusals(&self) -> u64 {
+        self.component_handler
+            .as_ref()
+            .map_or(0, |handler| handler.edit_refusals())
+    }
+
+    fn control_link(&self) -> Option<crate::plugin::ControlLink> {
+        Some(crate::plugin::ControlLink::new(Arc::clone(&self.control)))
+    }
+
     fn send_sysex_from_slice_at(&mut self, bytes: &[u8], sample_offset: i32) -> bool {
         self.input_events
             .add_data_from_slice(0, sample_offset, 0, bytes)
@@ -3215,7 +3592,7 @@ impl PluginInternal for PluginImpl {
 
         // An open editor is proof enough, and probing for a second view while one is attached
         // upsets plugins that assume a single live view.
-        if self.plugin_view.is_some() {
+        if self.control.editor.is_open() {
             return true;
         }
 
@@ -3241,202 +3618,21 @@ impl PluginInternal for PluginImpl {
     }
 
     fn open_editor(&mut self, parent: *mut std::ffi::c_void) -> Result<()> {
-        if self.plugin_view.is_some() {
-            return Err(Error::Other("Editor already open".to_string()));
-        }
-        if parent.is_null() {
-            return Err(Error::Other(
-                "editor parent window handle is null".to_string(),
-            ));
-        }
-
-        if let Some(ref controller) = self.controller {
-            unsafe {
-                // Create editor view
-                let view_type = c"editor".as_ptr();
-                let view_ptr = controller.createView(view_type);
-                if view_ptr.is_null() {
-                    return Err(Error::Other("Failed to create editor view".to_string()));
-                }
-
-                let view = ComPtr::<IPlugView>::from_raw(view_ptr)
-                    .ok_or_else(|| Error::Other("Failed to wrap view".to_string()))?;
-
-                // Offer the current scale factor before querying the size: zoom-capable views
-                // (e.g. Kontakt) report no size until a content scale has been set. A decline
-                // never decides whether the editor opens.
-                let _ = set_view_scale_factor(&view, self.editor_scale_factor);
-
-                // Hand the plugin an IPlugFrame (before attach, per the SDK) so it can
-                // request host-side resizes; requests land in `editor_resize`.
-                let frame = self.plug_frame.to_com_ptr::<IPlugFrame>().ok_or_else(|| {
-                    Error::Other("Failed to create editor plug frame".to_string())
-                })?;
-                let frame_result = view.setFrame(frame.as_ptr());
-                if frame_result != kResultOk && frame_result != kResultTrue {
-                    return Err(Error::Other(format!(
-                        "Plugin rejected editor plug frame: {frame_result:#x}"
-                    )));
-                }
-
-                // Get view size
-                let mut view_rect = ViewRect {
-                    left: 0,
-                    top: 0,
-                    right: 400,
-                    bottom: 300,
-                };
-
-                if view.getSize(&mut view_rect) != kResultOk {
-                    // Some plugins (e.g. Kontakt) reject the size query; attach with the default.
-                    view_rect = ViewRect {
-                        left: 0,
-                        top: 0,
-                        right: 400,
-                        bottom: 300,
-                    };
-                }
-                view_rect_size(&view_rect)?;
-
-                // Platform-specific attachment
-                #[cfg(target_os = "macos")]
-                let platform_type = kPlatformTypeNSView;
-                #[cfg(target_os = "windows")]
-                let platform_type = kPlatformTypeHWND;
-                #[cfg(target_os = "linux")]
-                let platform_type = kPlatformTypeX11EmbedWindowID;
-                #[cfg(target_os = "android")]
-                {
-                    view.setFrame(std::ptr::null_mut());
-                    return Err(Error::Other(
-                        "embedded VST3 editors are not supported on Android".to_string(),
-                    ));
-                }
-
-                // Check platform support
-                #[cfg(not(target_os = "android"))]
-                if view.isPlatformTypeSupported(platform_type) != kResultOk {
-                    view.setFrame(std::ptr::null_mut());
-                    return Err(Error::Other("Platform type not supported".to_string()));
-                }
-
-                // Attach to parent window
-                #[cfg(not(target_os = "android"))]
-                let attach_result = view.attached(parent, platform_type);
-                #[cfg(not(target_os = "android"))]
-                if attach_result != kResultOk {
-                    view.setFrame(std::ptr::null_mut());
-                    return Err(Error::Other(format!(
-                        "Failed to attach view: {:#x}",
-                        attach_result
-                    )));
-                }
-
-                #[cfg(not(target_os = "android"))]
-                {
-                    self.plugin_view = Some(view);
-                    Ok(())
-                }
-            }
-        } else {
-            Err(Error::Other("No controller available".to_string()))
-        }
+        self.control.open_editor(parent)
     }
 
     fn close_editor(&mut self) -> Result<()> {
-        let mut close_error = None;
-        if let Some(view) = self.plugin_view.take() {
-            unsafe {
-                let removed_result = view.removed();
-                // Break the view -> host-frame reference before releasing the view. The frame
-                // intentionally never retains the view, so this also avoids a COM retain cycle.
-                let frame_result = view.setFrame(std::ptr::null_mut());
-                if removed_result != kResultOk && removed_result != kResultTrue {
-                    close_error = Some(Error::Other(format!(
-                        "Failed to detach editor view: {removed_result:#x}"
-                    )));
-                } else if frame_result != kResultOk && frame_result != kResultTrue {
-                    close_error = Some(Error::Other(format!(
-                        "Failed to clear editor plug frame: {frame_result:#x}"
-                    )));
-                }
-            }
-        }
-        // Drop any run-loop registrations the editor left behind. A well-behaved plugin
-        // unregisters its own handlers and timers during `removed()`, but one that doesn't would
-        // otherwise leave live ComPtrs into a view that no longer exists — and since
-        // `Plugin::service_run_loop` is public with no editor-open guard, a host driving it from
-        // its frame loop would then dispatch straight into the removed view.
-        #[cfg(target_os = "linux")]
-        if let Ok(mut reg) = self.run_loop.lock() {
-            reg.handlers.clear();
-            reg.timers.clear();
-        }
-        close_error.map_or(Ok(()), Err)
+        self.control.close_editor()
     }
 
     #[cfg(target_os = "linux")]
     fn service_run_loop(&mut self) {
-        use vst3::Steinberg::Linux::{IEventHandlerTrait, ITimerHandlerTrait};
-
-        // Fire due timers. Snapshot the handlers, then invoke with the lock
-        // RELEASED: a callback may re-enter registerTimer/unregisterTimer
-        // (VSTGUI does), which takes the same lock.
-        let now = std::time::Instant::now();
-        let mut due = Vec::new();
-        if let Ok(mut reg) = self.run_loop.lock() {
-            for timer in reg.timers.iter_mut() {
-                if now >= timer.due {
-                    timer.due = now + std::time::Duration::from_millis(timer.interval_ms);
-                    due.push(timer.handler.clone());
-                }
-            }
-        }
-        for handler in due {
-            unsafe { handler.onTimer() };
-        }
-
-        // Poll registered fds (zero timeout - never blocks the UI thread)
-        // and notify ready ones. Same snapshot-then-invoke pattern.
-        let handlers: Vec<_> = match self.run_loop.lock() {
-            Ok(reg) => reg.handlers.clone(),
-            Err(_) => return,
-        };
-        if handlers.is_empty() {
-            return;
-        }
-        let mut fds: Vec<libc::pollfd> = handlers
-            .iter()
-            .map(|&(_, fd)| libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            })
-            .collect();
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 0) };
-        if ready > 0 {
-            for (pfd, (handler, fd)) in fds.iter().zip(handlers.iter()) {
-                if pfd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP) != 0 {
-                    unsafe { handler.onFDIsSet(*fd) };
-                }
-            }
-        }
+        service_editor_run_loop(&self.run_loop);
     }
 
     fn get_editor_size(&self) -> Result<(i32, i32)> {
-        if let Some(view) = self.plugin_view.as_ref() {
-            unsafe {
-                let mut view_rect = ViewRect {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                };
-                if view.getSize(&mut view_rect) != kResultOk {
-                    return Err(Error::Other("Failed to query open editor size".to_string()));
-                }
-                return view_rect_size(&view_rect);
-            }
+        if let Some(size) = self.control.open_editor_size() {
+            return size;
         }
 
         if let Some(ref controller) = self.controller {
@@ -3478,40 +3674,43 @@ impl PluginInternal for PluginImpl {
     }
 
     fn is_editor_open(&self) -> bool {
-        self.plugin_view.is_some()
+        self.control.editor.is_open()
     }
 
     fn attached_editor_size(&self) -> Result<Option<(i32, i32)>> {
-        let Some(view) = self.plugin_view.as_ref() else {
-            return Ok(None);
-        };
-
-        unsafe {
-            let mut view_rect = ViewRect {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            if view.getSize(&mut view_rect) != kResultOk {
-                return Err(Error::Other(
-                    "Failed to query attached editor size".to_string(),
-                ));
-            }
-            view_rect_size(&view_rect).map(Some)
-        }
+        self.control
+            .editor
+            .with_view(|view| unsafe {
+                let mut view_rect = ViewRect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if view.getSize(&mut view_rect) != kResultOk {
+                    return Err(Error::Other(
+                        "Failed to query attached editor size".to_string(),
+                    ));
+                }
+                view_rect_size(&view_rect).map(Some)
+            })
+            .unwrap_or(Ok(None))
     }
 
     fn attached_editor_can_resize(&self) -> Option<bool> {
-        self.plugin_view
-            .as_ref()
-            .map(|view| unsafe { view.canResize() == kResultTrue })
+        self.control
+            .editor
+            .with_view(|view| unsafe { view.canResize() == kResultTrue })
     }
 
     fn editor_can_resize(&self) -> bool {
         unsafe {
-            if let Some(view) = self.plugin_view.as_ref() {
-                return view.canResize() == kResultTrue;
+            if let Some(can) = self
+                .control
+                .editor
+                .with_view(|view| view.canResize() == kResultTrue)
+            {
+                return can;
             }
 
             let Some(controller) = self.controller.as_ref() else {
@@ -3531,71 +3730,10 @@ impl PluginInternal for PluginImpl {
                 "editor dimensions must be greater than zero".to_string(),
             ));
         }
-        let view = self
-            .plugin_view
-            .as_ref()
-            .ok_or_else(|| Error::Other("Plugin editor is not open".to_string()))?;
-
-        unsafe {
-            if view.canResize() != kResultTrue {
-                let mut current = ViewRect {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                };
-                if view.getSize(&mut current) != kResultOk {
-                    return Err(Error::Other(
-                        "Plugin editor is fixed-size and its size could not be queried".to_string(),
-                    ));
-                }
-                return view_rect_size(&current);
-            }
-
-            let mut requested = ViewRect {
-                left: 0,
-                top: 0,
-                right: width,
-                bottom: height,
-            };
-            // The view constrains `requested` in place. `kResultFalse` means it left the rect
-            // alone (nothing to constrain, or it wants a different size than asked for) — a
-            // refusal to adapt, not a broken call — so take whatever rect it ended up with and
-            // only reject result codes that mean the call itself failed.
-            let constraint_result = view.checkSizeConstraint(&mut requested);
-            let constrained = constraint_result == kResultOk
-                || constraint_result == kResultTrue
-                || constraint_result == kResultFalse
-                || constraint_result == kNotImplemented;
-            if !constrained {
-                return Err(Error::Other(format!(
-                    "Plugin failed to check the editor size constraint: {constraint_result:#x}"
-                )));
-            }
-            let accepted = view_rect_size(&requested)?;
-
-            // The SDK calls onSize only when the size actually changes; re-sending the current
-            // one makes VSTGUI-based editors rebuild their frame for nothing.
-            let mut current = ViewRect {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            if view.getSize(&mut current) == kResultOk
-                && view_rect_size(&current).ok() == Some(accepted)
-            {
-                return Ok(accepted);
-            }
-
-            let resize_result = view.onSize(&mut requested);
-            if resize_result != kResultOk && resize_result != kResultTrue {
-                return Err(Error::Other(format!(
-                    "Plugin rejected editor resize: {resize_result:#x}"
-                )));
-            }
-            Ok(accepted)
-        }
+        self.control
+            .editor
+            .with_view(|view| unsafe { resize_view(view, width, height) })
+            .ok_or_else(|| Error::Other("Plugin editor is not open".to_string()))?
     }
 
     fn set_editor_scale_factor(&mut self, factor: f32) -> Result<bool> {
@@ -3604,12 +3742,7 @@ impl PluginInternal for PluginImpl {
                 "editor scale factor must be finite and greater than zero".to_string(),
             ));
         }
-        let supported = match self.plugin_view.as_ref() {
-            Some(view) => unsafe { set_view_scale_factor(view, factor)? },
-            None => false,
-        };
-        self.editor_scale_factor = factor;
-        Ok(supported)
+        self.control.set_editor_scale_factor(factor)
     }
 
     fn get_parameter_changes(&self) -> Vec<(u32, f64)> {
@@ -3625,24 +3758,9 @@ impl PluginInternal for PluginImpl {
     }
 
     fn take_host_notifications(&mut self) -> Vec<crate::plugin::HostNotification> {
-        let notifications = self
-            .component_handler
-            .as_ref()
-            .map(|handler| handler.take_host_notifications())
-            .unwrap_or_default();
-        if notifications
-            .iter()
-            .any(crate::plugin::HostNotification::invalidates_unit_cache)
-        {
-            *self
-                .unit_cache
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner()) = None;
-            // Mark the program-change table stale rather than clearing it: an emptied table
-            // silently turns every MIDI ProgramChange into a no-op until something else happens
-            // to rebuild it, whereas a stale table still routes to the previous parameter.
-            self.dirty_caches.program_change = true;
-        }
+        // The control link drains the same queue, so either drain sees every request once, and
+        // either leaves its unit-cache mark for `service_control_thread_caches`.
+        let notifications = self.control.take_host_notifications();
         self.service_control_thread_caches();
         notifications
     }
@@ -3666,28 +3784,23 @@ impl PluginInternal for PluginImpl {
     }
 
     fn take_restart_flags(&mut self) -> crate::plugin::RestartFlags {
-        let flags = self
-            .component_handler
-            .as_ref()
-            .map(|h| h.take_restart_flags())
-            .unwrap_or_default();
-        let bits = flags.bits();
-        if bits & (RestartFlags_::kParamTitlesChanged | RestartFlags_::kReloadComponent) != 0 {
-            *self.unit_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        }
-        // `restartComponent` can arrive on any thread, and rebuilding these tables is a burst of
-        // main-thread-domain controller calls (the MIDI map alone is buses × 16 × 130 of them).
-        // So record what went stale and let the control thread rebuild.
-        if bits & RestartFlags_::kMidiCCAssignmentChanged != 0 {
-            self.dirty_caches.midi_mapping = true;
-        }
-        if bits & (RestartFlags_::kParamIDMappingChanged | RestartFlags_::kParamTitlesChanged) != 0
-        {
-            self.dirty_caches.midi_mapping = true;
-            self.dirty_caches.program_change = true;
-        }
+        // The control link takes the same word, so each flag is taken by one or the other, and
+        // either marks the tables it leaves stale.
+        let flags = self.control.take_restart_flags();
         self.service_control_thread_caches();
         flags
+    }
+
+    fn defer_cache_rebuilds(&mut self) {
+        self.defer_cache_rebuilds = true;
+    }
+
+    fn take_cache_rebuild(&mut self) -> Option<CacheRebuild> {
+        self.take_stale_tables()
+    }
+
+    fn install_caches(&mut self, built: BuiltCaches) -> ReplacedCaches {
+        self.install_built_tables(built)
     }
 
     fn service_host_requests(&mut self) -> Result<crate::plugin::RestartFlags> {
@@ -3697,6 +3810,13 @@ impl PluginInternal for PluginImpl {
             ));
         }
 
+        // Messages the plugin sent between its halves from another thread. Delivered first:
+        // a controller often answers one with `restartComponent` (LSP Plugins reports its
+        // latency this way), and the flags read below should include that answer.
+        if let Some(connection) = &self.connection {
+            connection.deliver_queued();
+        }
+
         for _ in 0..self.live_controllers.capacity() {
             let Some((channel, controller)) = self.live_controllers.pop() else {
                 break;
@@ -3704,7 +3824,12 @@ impl PluginInternal for PluginImpl {
             let _ = self.notify_live_midi_controller(0, channel, controller)?;
         }
         let flags = self.take_restart_flags();
-        if !flags.latency_changed() && !flags.io_changed() {
+        // A control link that took a latency or IO restart reported it itself and left it here
+        // to apply; it is applied, and not reported a second time.
+        let act = crate::plugin::RestartFlags::from_bits(
+            flags.bits() | self.control.take_lifecycle_restarts(),
+        );
+        if !act.latency_changed() && !act.io_changed() {
             return Ok(flags);
         }
 
@@ -3736,15 +3861,13 @@ impl PluginInternal for PluginImpl {
                 self.is_active = false;
             }
 
-            let apply_result = if flags.io_changed() {
-                match Self::activate_default_buses(&self.component) {
-                    Ok(activation) => {
+            let apply_result = if act.io_changed() {
+                self.negotiate_default_bus_arrangements()
+                    .and_then(|()| Self::activate_default_buses(&self.component))
+                    .and_then(|activation| {
                         self.bus_activation = activation;
-                        self.negotiate_default_bus_arrangements()
-                            .and_then(|()| self.setup_processing())
-                    }
-                    Err(error) => Err(error),
-                }
+                        self.setup_processing()
+                    })
             } else {
                 Ok(())
             };
@@ -3796,7 +3919,7 @@ impl PluginInternal for PluginImpl {
     }
 
     fn take_editor_resize_request(&self) -> Option<(i32, i32)> {
-        self.editor_resize.lock().ok().and_then(|mut s| s.take())
+        self.control.editor.take_resize_request()
     }
 
     fn latency_samples(&self) -> u32 {
@@ -3809,6 +3932,11 @@ impl PluginInternal for PluginImpl {
 
     fn midi_cc_to_parameter(&self, bus: i32, channel: i16, cc: u16) -> Option<u32> {
         self.midi_mapping_cache.get(bus, channel, cc)
+    }
+
+    fn program_change_parameter(&self, unit_id: i32) -> Option<(u32, i32)> {
+        self.cached_program_change(unit_id)
+            .map(|mapping| (mapping.param_id, mapping.program_count))
     }
 
     fn note_on(
@@ -3940,13 +4068,7 @@ impl PluginInternal for PluginImpl {
                 "unit metadata must be queried on the plugin control thread".to_string(),
             ));
         }
-        if let Some(units) = self
-            .unit_cache
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .as_ref()
-            .cloned()
-        {
+        if let Some(units) = fresh_cached_units(&self.control, &self.unit_cache) {
             return Ok(units);
         }
         let Some(ref controller) = self.controller else {
@@ -3957,9 +4079,15 @@ impl PluginInternal for PluginImpl {
             return Ok(Vec::new());
         };
         unsafe {
-            // First resolve program lists (id -> program names), then attach to units.
-            let mut lists: std::collections::HashMap<i32, Vec<String>> =
+            // First resolve program lists (id -> program names and attributes), then attach
+            // to units.
+            type Attributes = Vec<Vec<(String, String)>>;
+            let mut lists: std::collections::HashMap<i32, (Vec<String>, Attributes)> =
                 std::collections::HashMap::new();
+            let attribute_ids: Vec<std::ffi::CString> = crate::plugin::PROGRAM_ATTRIBUTES
+                .iter()
+                .map(|id| std::ffi::CString::new(*id).expect("no NUL in an attribute id"))
+                .collect();
             let list_count = unit_info.getProgramListCount();
             for i in 0..list_count {
                 let mut pl: ProgramListInfo = std::mem::zeroed();
@@ -3967,6 +4095,7 @@ impl PluginInternal for PluginImpl {
                     continue;
                 }
                 let mut programs = Vec::with_capacity(pl.programCount.max(0) as usize);
+                let mut attributes = Vec::with_capacity(pl.programCount.max(0) as usize);
                 for p in 0..pl.programCount {
                     let mut name: String128 = std::mem::zeroed();
                     let s = if unit_info.getProgramName(pl.id, p, &mut name) == kResultOk {
@@ -3975,8 +4104,21 @@ impl PluginInternal for PluginImpl {
                         String::new()
                     };
                     programs.push(s);
+                    let mut said = Vec::new();
+                    for (id, c_id) in crate::plugin::PROGRAM_ATTRIBUTES.iter().zip(&attribute_ids) {
+                        let mut value: String128 = std::mem::zeroed();
+                        if unit_info.getProgramInfo(pl.id, p, c_id.as_ptr(), &mut value)
+                            == kResultOk
+                        {
+                            let value = crate::internal::utils::vst_string_to_string(&value);
+                            if !value.is_empty() {
+                                said.push(((*id).to_string(), value));
+                            }
+                        }
+                    }
+                    attributes.push(said);
                 }
-                lists.insert(pl.id, programs);
+                lists.insert(pl.id, (programs, attributes));
             }
 
             let unit_count = unit_info.getUnitCount();
@@ -3986,13 +4128,15 @@ impl PluginInternal for PluginImpl {
                 if unit_info.getUnitInfo(i, &mut ui) != kResultOk {
                     continue;
                 }
-                let programs = lists.get(&ui.programListId).cloned().unwrap_or_default();
+                let (programs, program_attributes) =
+                    lists.get(&ui.programListId).cloned().unwrap_or_default();
                 units.push(PluginUnit {
                     id: ui.id,
                     parent_id: ui.parentUnitId,
                     name: crate::internal::utils::vst_string_to_string(&ui.name),
                     program_list_id: (ui.programListId >= 0).then_some(ui.programListId),
                     programs,
+                    program_attributes,
                 });
             }
             *self
@@ -4008,7 +4152,7 @@ impl PluginInternal for PluginImpl {
         if self.cached_program_change(unit_id).is_none()
             && thread::current().id() == self.control_thread
         {
-            self.refresh_program_change_cache();
+            self.controller_tables_changed(DirtyCaches::PROGRAM_CHANGE);
         }
         let mapping = self.cached_program_change(unit_id).ok_or_else(|| {
             Error::InvalidParameter(format!(
@@ -4198,7 +4342,7 @@ impl PluginInternal for PluginImpl {
                     .unit_cache
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner()) = None;
-                self.refresh_program_change_cache();
+                self.controller_tables_changed(DirtyCaches::PROGRAM_CHANGE);
                 Ok(())
             } else {
                 Err(Error::Other(format!(
@@ -4264,7 +4408,7 @@ impl PluginInternal for PluginImpl {
                     .unit_cache
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner()) = None;
-                self.refresh_program_change_cache();
+                self.controller_tables_changed(DirtyCaches::PROGRAM_CHANGE);
                 Ok(())
             } else {
                 Err(Error::Other(format!(
@@ -4467,49 +4611,12 @@ impl PluginInternal for PluginImpl {
 
     fn save_state(&self) -> Result<Vec<u8>> {
         self.drain_deferred_controller_sync();
-        unsafe {
-            let component_stream =
-                create_memory_stream_with_metadata(None, StreamStateType::Project);
-            let component_ptr = component_stream.to_com_ptr::<IBStream>().ok_or_else(|| {
-                Error::InterfaceError("Failed to create component state stream".into())
-            })?;
-            let result = self.component.getState(component_ptr.as_ptr());
-            if result != kResultOk {
-                return Err(Error::Other(format!(
-                    "Plugin does not provide state (getState: {result:#x})"
-                )));
-            }
-
-            // A single-component plugin's "controller" is the component itself, so asking it for
-            // its state returns the blob above a second time: the envelope would carry the same
-            // bytes twice, the combined size cap would effectively halve, and `load_state` would
-            // apply `setState` twice. `load_state` has the matching guard.
-            let controller = if let Some(controller) =
-                self.controller.as_ref().filter(|_| !self.single_component)
-            {
-                let stream = create_memory_stream_with_metadata(None, StreamStateType::Project);
-                let stream_ptr = stream.to_com_ptr::<IBStream>().ok_or_else(|| {
-                    Error::InterfaceError("Failed to create controller state stream".into())
-                })?;
-                let result = controller.getState(stream_ptr.as_ptr());
-                if result == kResultOk {
-                    Some(stream.to_vec())
-                } else if result == kNotImplemented || result == kResultFalse {
-                    None
-                } else {
-                    return Err(Error::Other(format!(
-                        "Failed to save controller state (getState: {result:#x})"
-                    )));
-                }
-            } else {
-                None
-            };
-
-            encode_state_snapshot(&StateSnapshot {
-                component: component_stream.to_vec(),
-                controller,
-            })
-        }
+        let controller = self.controller.as_ref().filter(|_| !self.single_component);
+        let (component, controller) = unsafe { read_state(&self.component, controller)? };
+        encode_state_snapshot(&StateSnapshot {
+            component,
+            controller,
+        })
     }
 
     fn load_state_with_context(&mut self, data: &[u8], context: &StateContext) -> Result<()> {
@@ -4595,8 +4702,7 @@ impl PluginInternal for PluginImpl {
                     .unit_cache
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner()) = None;
-                self.refresh_midi_mapping_cache();
-                self.refresh_program_change_cache();
+                self.controller_tables_changed(DirtyCaches::BOTH);
                 Ok(())
             })();
 
@@ -4720,56 +4826,72 @@ impl PluginImpl {
     }
 
     #[allow(clippy::unnecessary_cast)]
+    unsafe fn reapply_audio_bus_activation(&self) -> Result<()> {
+        let reapply = |direction: i32, states: &[bool]| -> Result<()> {
+            let count = self.component.getBusCount(kAudio as i32, direction).max(0) as usize;
+            for (index, &active) in states.iter().take(count).enumerate() {
+                if active {
+                    let result =
+                        self.component
+                            .activateBus(kAudio as i32, direction, index as i32, 1);
+                    if result != kResultOk {
+                        return Err(Error::InterfaceError(format!(
+                            "activateBus failed while re-applying audio bus \
+                             ({direction}, {index}) after setBusArrangements: {result:#x}"
+                        )));
+                    }
+                }
+            }
+            Ok(())
+        };
+
+        reapply(kInput as i32, &self.bus_activation.audio_inputs)?;
+        reapply(kOutput as i32, &self.bus_activation.audio_outputs)?;
+        Ok(())
+    }
+
+    /// Activate the buses a plugin should start with: every bus flagged `kDefaultActive`,
+    /// plus the first `kMain` bus of each media type and direction even when unflagged.
+    ///
+    /// The main-bus rule exists because `kDefaultActive` is not universal. IK Multimedia's
+    /// TR5 effects, for one, report their stereo main input and output with `flags == 0`;
+    /// honouring the flag alone left both inactive, so `output_channel_count()` read 0 and
+    /// the plugin was handed null channel pointers — an effect that silenced its track.
+    /// Mainstream hosts always run the main buses, and plugins are written against that.
+    /// Aux buses (sidechains, extra outputs) are still left to `Plugin::set_bus_active`.
+    #[allow(clippy::unnecessary_cast)]
     unsafe fn activate_default_buses(component: &ComPtr<IComponent>) -> Result<BusActivationState> {
         let read_and_activate = |media: i32, direction: i32| -> Result<Vec<bool>> {
             let count = component.getBusCount(media, direction);
             let mut states = Vec::with_capacity(count.max(0) as usize);
+            let mut main_seen = false;
             for index in 0..count {
                 let mut info: BusInfo = std::mem::zeroed();
-                let info_result = component.getBusInfo(media, direction, index, &mut info);
-                let default_active = info_result == kResultOk
-                    && (info.flags & BusInfo_::BusFlags_::kDefaultActive as u32) != 0;
-                let mut active = false;
-                if default_active {
+                let known = component.getBusInfo(media, direction, index, &mut info) == kResultOk;
+                let mut active =
+                    known && activates_at_load(info.busType, info.flags, &mut main_seen);
+                if active {
                     let result = component.activateBus(media, direction, index, 1);
                     if result != kResultOk {
-                        return Err(Error::InterfaceError(format!(
-                            "activateBus failed for default-active bus \
-                             ({media}, {direction}, {index}): {result:#x}"
-                        )));
+                        // The plugin asked for a flagged bus, so refusing it fails the load. A
+                        // main bus activated only by the host's own rule stays inactive instead.
+                        if info.flags & BusInfo_::BusFlags_::kDefaultActive as u32 != 0 {
+                            return Err(Error::InterfaceError(format!(
+                                "activateBus failed for default-active bus \
+                                 ({media}, {direction}, {index}): {result:#x}"
+                            )));
+                        }
+                        active = false;
                     }
-                    active = true;
                 }
-                log::debug!(
-                    "bus media {media} direction {direction} index {index}: \
-                     getBusInfo {info_result:#x}, channels {}, flags {:#x}, \
-                     default active {default_active}, active {active}",
-                    info.channelCount,
-                    info.flags
-                );
                 states.push(active);
             }
             Ok(states)
         };
 
-        let audio_inputs = read_and_activate(kAudio as i32, kInput as i32)?;
-        let mut audio_outputs = read_and_activate(kAudio as i32, kOutput as i32)?;
-        // A main output bus that is not flagged default-active would leave the plugin with no
-        // usable output buffers. If the plugin has output buses but none is active, activate
-        // the main one: the host is asking this plugin for audio.
-        if !audio_outputs.is_empty() && !audio_outputs.iter().any(|&active| active) {
-            let result = component.activateBus(kAudio as i32, kOutput as i32, 0, 1);
-            log::debug!(
-                "main audio output was inactive by default; activateBus result {result:#x}"
-            );
-            if result == kResultOk {
-                audio_outputs[0] = true;
-            }
-        }
-
         Ok(BusActivationState {
-            audio_inputs,
-            audio_outputs,
+            audio_inputs: read_and_activate(kAudio as i32, kInput as i32)?,
+            audio_outputs: read_and_activate(kAudio as i32, kOutput as i32)?,
             event_inputs: read_and_activate(kEvent as i32, kInput as i32)?,
             event_outputs: read_and_activate(kEvent as i32, kOutput as i32)?,
         })
@@ -4853,6 +4975,634 @@ impl PluginImpl {
     }
 }
 
+/// Push a value to the edit controller, tolerating the result codes real plugins return.
+///
+/// The SDK's reference `EditController` answers `kResultTrue` on success and `kResultFalse`
+/// for an id it doesn't own, which makes the code look like a usable success signal — but
+/// shipping plugins don't honour it. Dexed (JUCE) returns `kResultFalse` for parameter ids
+/// 0/1/2 that it then applies correctly, so refusing to apply on a false would break
+/// automation on real plugins. Log it and carry on; `log` skips the formatting entirely when
+/// the level is disabled.
+fn set_controller_parameter(controller: &ComPtr<IEditController>, id: u32, value: f64) {
+    let result = unsafe { controller.setParamNormalized(id, value) };
+    if result != kResultOk && result != kResultTrue {
+        log::debug!(
+            "setParamNormalized({id}) returned {result:#x}; applying anyway \
+             (many plugins report kResultFalse on success)"
+        );
+    }
+}
+
+/// The part of a loaded plugin a control thread reaches through [`crate::plugin::ControlLink`]
+/// while another thread holds the `Plugin`: the controller, the values the audio thread parked
+/// for it, the dirty flag, and the host-request queue.
+pub(crate) struct ControlShared {
+    // `PluginImpl::drop` takes it out before the teardown, so a link that outlives the plugin
+    // never calls a terminated controller, nor releases it after the module is unloaded. Only
+    // control-thread calls and that drop take this lock; the audio thread never does.
+    controller: Mutex<Option<ComPtr<IEditController>>>,
+    deferred: Arc<ArrayQueue<(u32, f64)>>,
+    dirty: Arc<AtomicBool>,
+    // The handler's request queue (`IComponentHandler2`, `IUnitHandler`, `IProgress`, context
+    // menus), behind its own lock, which the plugin takes to push and the audio thread never
+    // takes.
+    notifications: Arc<Mutex<Vec<crate::plugin::HostNotification>>>,
+    // What a drain swaps into the queue, empty between drains and as large as the queue's cap,
+    // so the plugin's next push into the queue it swapped in never reallocates.
+    spare: Mutex<Vec<crate::plugin::HostNotification>>,
+    // Raised by a drain that passed a request invalidating the unit cache, or a restart that
+    // does; the `Plugin` takes it at its next control-thread entry, since only it holds the unit
+    // cache.
+    units_stale: AtomicBool,
+    // Taken out with `controller`, and for the same reason: read for the event input bus count
+    // a MIDI-mapping rebuild sizes its table by.
+    component: Mutex<Option<ComPtr<IComponent>>>,
+    // The handler's `restartComponent` word.
+    restart: Arc<AtomicI32>,
+    // The latency and IO restarts a link took from `restart`, which only the `Plugin` can apply,
+    // through the processing lifecycle, at its next `service_host_requests`.
+    lifecycle: AtomicI32,
+    // `STALE_*` bits: the controller-derived tables out of date since the last rebuild was
+    // taken. Atomic, so any thread marks it and a link takes it without the `Plugin`.
+    stale: AtomicU8,
+    // The last generation a rebuild or an in-call refresh was issued.
+    generation: AtomicU64,
+    control_thread: ThreadId,
+    pub(crate) editor: EditorShared,
+    // Read for a state save through a link: the plugin's class id, and whether its controller
+    // is its component.
+    class_uid: String,
+    single_component: bool,
+}
+
+/// The plugin's editor view and what it is built with, behind a lock the audio thread never
+/// takes, so the `Plugin` and a [`crate::plugin::ControlLink`] open and close it alike and
+/// neither holds the `Plugin` across the view's calls.
+pub(crate) struct EditorShared {
+    view: Mutex<EditorView>,
+    // The IPlugFrame handed to the view, and the slot it writes requested sizes into.
+    plug_frame: ComWrapper<HostPlugFrame>,
+    editor_resize: Arc<Mutex<Option<(i32, i32)>>>,
+    #[cfg(target_os = "linux")]
+    run_loop: Arc<Mutex<RunLoopRegistry>>,
+    has_gui: bool,
+}
+
+struct EditorView {
+    view: Option<ComPtr<IPlugView>>,
+    scale: f32,
+}
+
+impl EditorShared {
+    /// An editor with no view and a frame of its own, for a test's `ControlShared`.
+    #[cfg(test)]
+    fn unattached() -> Self {
+        let editor_resize = Arc::new(Mutex::new(None));
+        #[cfg(target_os = "linux")]
+        let run_loop = Arc::new(Mutex::new(RunLoopRegistry::new()));
+        Self {
+            view: Mutex::new(EditorView {
+                view: None,
+                scale: 1.0,
+            }),
+            #[cfg(target_os = "linux")]
+            plug_frame: create_host_plug_frame(editor_resize.clone(), run_loop.clone()),
+            #[cfg(not(target_os = "linux"))]
+            plug_frame: create_host_plug_frame(editor_resize.clone()),
+            editor_resize,
+            #[cfg(target_os = "linux")]
+            run_loop,
+            has_gui: false,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, EditorView> {
+        self.view
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.lock().view.is_some()
+    }
+
+    /// `call` on the open view, or `None` when no editor is open.
+    pub(crate) fn with_view<T>(&self, call: impl FnOnce(&ComPtr<IPlugView>) -> T) -> Option<T> {
+        self.lock().view.as_ref().map(call)
+    }
+
+    pub(crate) fn take_resize_request(&self) -> Option<(i32, i32)> {
+        self.editor_resize.lock().ok().and_then(|mut s| s.take())
+    }
+}
+
+impl ControlShared {
+    /// Build the editor's view and attach it to `parent`, holding only the editor's lock.
+    pub(crate) fn open_editor(&self, parent: *mut std::ffi::c_void) -> Result<()> {
+        self.open_editor_fitting(parent, |_| {})
+    }
+
+    /// [`Self::open_editor`], calling `fit` with the size the view reports just before it is
+    /// attached, so the host can size `parent` to it first: JUCE 6.0 and older place their view
+    /// from the parent's height at attach time, and land offset when the parent is resized
+    /// after. Not called when the view cannot report a usable size before it is attached.
+    pub(crate) fn open_editor_fitting(
+        &self,
+        parent: *mut std::ffi::c_void,
+        fit: impl FnOnce((i32, i32)),
+    ) -> Result<()> {
+        let mut editor = self.editor.lock();
+        if editor.view.is_some() {
+            return Err(Error::Other("Editor already open".to_string()));
+        }
+        if parent.is_null() {
+            return Err(Error::Other(
+                "editor parent window handle is null".to_string(),
+            ));
+        }
+
+        // A clone, so the controller's lock is not held across the plugin's view calls.
+        let controller = self
+            .controller
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        if let Some(ref controller) = controller {
+            unsafe {
+                // Create editor view
+                let view_type = c"editor".as_ptr();
+                let view_ptr = controller.createView(view_type);
+                if view_ptr.is_null() {
+                    return Err(Error::Other("Failed to create editor view".to_string()));
+                }
+
+                let view = ComPtr::<IPlugView>::from_raw(view_ptr)
+                    .ok_or_else(|| Error::Other("Failed to wrap view".to_string()))?;
+
+                // Ask the view for its size, for `fit`. This is not a gate.
+                //
+                // A usable size is handed to `fit` just before the view is attached; the host
+                // reads the size back with `get_editor_size` once it is. A view that cannot
+                // answer yet is behaving normally. Plugins that build their UI in `attached()`
+                // have no size before that point: the newer Native Instruments framework
+                // (Kontakt 7, Massive X, Raum, Guitar Rig 6) fails the call outright, and
+                // Battery 4 succeeds with an empty rect. Both then report their real size
+                // through `IPlugFrame::resizeView` right after attaching.
+                //
+                // Treating either answer as fatal took the editor away from half the plugins
+                // on a stock Windows install, so it no longer does.
+                let mut view_rect = ViewRect {
+                    left: 0,
+                    top: 0,
+                    right: 400,
+                    bottom: 300,
+                };
+
+                let size_result = view.getSize(&mut view_rect);
+                let reported = if size_result != kResultOk {
+                    log::debug!(
+                        "IPlugView::getSize failed before attach ({size_result:#x}); opening \
+                         anyway and waiting for the view to report its size"
+                    );
+                    None
+                } else {
+                    view_rect_size(&view_rect)
+                        .inspect_err(|error| {
+                            log::debug!(
+                                "IPlugView::getSize returned an unusable rect before attach: \
+                                 {error}"
+                            )
+                        })
+                        .ok()
+                };
+
+                // Hand the plugin an IPlugFrame (before attach, per the SDK) so it can
+                // request host-side resizes; requests land in `editor_resize`.
+                //
+                // A view is allowed to decline: `setFrame` is optional, and one that answers
+                // `kNotImplemented` (IK Multimedia's Philharmonik 2) simply never asks the
+                // host to resize it. Losing resize requests is a much smaller loss than
+                // losing the editor, so this is reported and not raised.
+                let frame = self
+                    .editor
+                    .plug_frame
+                    .to_com_ptr::<IPlugFrame>()
+                    .ok_or_else(|| {
+                        Error::Other("Failed to create editor plug frame".to_string())
+                    })?;
+                let frame_result = view.setFrame(frame.as_ptr());
+                if frame_result != kResultOk && frame_result != kResultTrue {
+                    log::debug!(
+                        "plugin declined the editor plug frame ({frame_result:#x}); \
+                         host-side resize requests will not arrive"
+                    );
+                }
+
+                // Offer the current scale factor, but never let the answer decide whether the
+                // editor opens: a view that declines simply renders at its own scale.
+                let _ = set_view_scale_factor(&view, editor.scale);
+
+                // Platform-specific attachment
+                #[cfg(target_os = "macos")]
+                let platform_type = kPlatformTypeNSView;
+                #[cfg(target_os = "windows")]
+                let platform_type = kPlatformTypeHWND;
+                #[cfg(target_os = "linux")]
+                let platform_type = kPlatformTypeX11EmbedWindowID;
+                #[cfg(target_os = "android")]
+                {
+                    let _ = (fit, reported);
+                    view.setFrame(std::ptr::null_mut());
+                    return Err(Error::Other(
+                        "embedded VST3 editors are not supported on Android".to_string(),
+                    ));
+                }
+
+                // Check platform support
+                #[cfg(not(target_os = "android"))]
+                if view.isPlatformTypeSupported(platform_type) != kResultOk {
+                    view.setFrame(std::ptr::null_mut());
+                    return Err(Error::Other("Platform type not supported".to_string()));
+                }
+
+                #[cfg(not(target_os = "android"))]
+                if let Some(size) = reported {
+                    fit(size);
+                }
+
+                // Attach to parent window
+                #[cfg(not(target_os = "android"))]
+                let attach_result = view.attached(parent, platform_type);
+                #[cfg(not(target_os = "android"))]
+                if attach_result != kResultOk {
+                    view.setFrame(std::ptr::null_mut());
+                    return Err(Error::Other(format!(
+                        "Failed to attach view: {:#x}",
+                        attach_result
+                    )));
+                }
+
+                #[cfg(not(target_os = "android"))]
+                {
+                    editor.view = Some(view);
+                    Ok(())
+                }
+            }
+        } else {
+            Err(Error::Other("No controller available".to_string()))
+        }
+    }
+
+    /// Detach and release the editor's view, holding only the editor's lock.
+    pub(crate) fn close_editor(&self) -> Result<()> {
+        let mut editor = self.editor.lock();
+        let mut close_error = None;
+        if let Some(view) = editor.view.take() {
+            unsafe {
+                let removed_result = view.removed();
+                // Break the view -> host-frame reference before releasing the view. The frame
+                // intentionally never retains the view, so this also avoids a COM retain cycle.
+                let frame_result = view.setFrame(std::ptr::null_mut());
+                if removed_result != kResultOk && removed_result != kResultTrue {
+                    close_error = Some(Error::Other(format!(
+                        "Failed to detach editor view: {removed_result:#x}"
+                    )));
+                } else if frame_result != kResultOk && frame_result != kResultTrue {
+                    // Same reasoning as `open_editor`: a view that never accepted a frame
+                    // cannot clear one, and a plugin that opened must be able to close.
+                    log::debug!(
+                        "plugin declined clearing the editor plug frame: {frame_result:#x}"
+                    );
+                }
+            }
+        }
+        // Drop any run-loop registrations the editor left behind. A well-behaved plugin
+        // unregisters its own handlers and timers during `removed()`, but one that doesn't would
+        // otherwise leave live ComPtrs into a view that no longer exists — and since
+        // `Plugin::service_run_loop` and `ControlLink::service_run_loop` are public with no
+        // editor-open guard, a host driving either from its frame loop would then dispatch
+        // straight into the removed view.
+        #[cfg(target_os = "linux")]
+        if let Ok(mut reg) = self.editor.run_loop.lock() {
+            reg.handlers.clear();
+            reg.timers.clear();
+        }
+        close_error.map_or(Ok(()), Err)
+    }
+
+    /// The plugin's class id and its state, the component's and the controller's, read
+    /// without the `Plugin`: VST 3 lets `getState` run on the UI thread beside `process`.
+    /// Applies the controller's parked values first, as `PluginImpl::save_state` does.
+    pub(crate) fn state(&self) -> Result<(&str, StateSnapshot)> {
+        self.service();
+        let component = self
+            .component
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+            .ok_or_else(|| Error::Other("the plugin is gone".to_string()))?;
+        let controller = self
+            .controller
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+            .filter(|_| !self.single_component);
+        let (component, controller) = unsafe { read_state(&component, controller.as_ref())? };
+        Ok((
+            &self.class_uid,
+            StateSnapshot {
+                component,
+                controller,
+            },
+        ))
+    }
+
+    /// Fire the editor's due run-loop timers and notify its ready file descriptors, as
+    /// `PluginImpl::service_run_loop` does, from the same registry. Nothing off Linux, where the
+    /// host keeps no run loop for the editor.
+    pub(crate) fn service_run_loop(&self) {
+        #[cfg(target_os = "linux")]
+        service_editor_run_loop(&self.editor.run_loop);
+    }
+
+    /// The open view's size, or `None` when no editor is open.
+    pub(crate) fn open_editor_size(&self) -> Option<Result<(i32, i32)>> {
+        self.editor.with_view(|view| unsafe {
+            let mut view_rect = ViewRect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if view.getSize(&mut view_rect) != kResultOk {
+                return Err(Error::Other("Failed to query open editor size".to_string()));
+            }
+            view_rect_size(&view_rect)
+        })
+    }
+
+    /// Offer the open view `factor`, and keep it for the next open.
+    pub(crate) fn set_editor_scale_factor(&self, factor: f32) -> Result<bool> {
+        if !factor.is_finite() || factor <= 0.0 {
+            return Err(Error::Other(
+                "editor scale factor must be finite and greater than zero".to_string(),
+            ));
+        }
+        let mut editor = self.editor.lock();
+        let supported = match editor.view.as_ref() {
+            Some(view) => unsafe { set_view_scale_factor(view, factor)? },
+            None => false,
+        };
+        editor.scale = factor;
+        Ok(supported)
+    }
+
+    /// Whether the plugin has an editor: its load-time answer, an open view, or a probe view
+    /// built and released.
+    pub(crate) fn has_editor(&self) -> bool {
+        if self.editor.has_gui || self.editor.is_open() {
+            return true;
+        }
+        let controller = self
+            .controller
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let Some(controller) = controller else {
+            return false;
+        };
+        // Released unattached, so never `removed()`, as `PluginImpl::has_editor`'s probe.
+        unsafe {
+            ComPtr::<IPlugView>::from_raw(controller.createView(c"editor".as_ptr())).is_some()
+        }
+    }
+
+    /// Apply the parked values to the controller, oldest first, and return how many. Nothing
+    /// off the control thread, where an `IEditController` call does not belong, or once the
+    /// plugin is gone.
+    pub(crate) fn service(&self) -> usize {
+        if thread::current().id() != self.control_thread {
+            return 0;
+        }
+        let controller = self
+            .controller
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let Some(controller) = controller.as_ref() else {
+            return 0;
+        };
+        let mut applied = 0;
+        while let Some((id, value)) = self.deferred.pop() {
+            set_controller_parameter(controller, id, value);
+            applied += 1;
+        }
+        applied
+    }
+
+    /// Whether `setDirty(true)` was called since the last take; clears it.
+    pub(crate) fn take_dirty(&self) -> bool {
+        self.dirty.swap(false, Ordering::AcqRel)
+    }
+
+    /// Drain the handler's requests on any thread, and mark the unit cache stale when one of
+    /// them invalidates it. Takes neither the `Plugin` nor a lock the audio thread takes, and
+    /// holds the one a plugin pushes under only to swap the queue for the spare.
+    pub(crate) fn take_host_notifications(&self) -> Vec<crate::plugin::HostNotification> {
+        self.take_host_notifications_probed(|| {})
+    }
+
+    // `collecting` runs after the swap, just before the queue is collected: a test seam.
+    fn take_host_notifications_probed(
+        &self,
+        collecting: impl FnOnce(),
+    ) -> Vec<crate::plugin::HostNotification> {
+        // Only drains take the spare's lock, so a plugin never waits on it.
+        let mut spare = self
+            .spare
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        std::mem::swap(
+            &mut *self
+                .notifications
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()),
+            &mut *spare,
+        );
+        collecting();
+        #[allow(clippy::drain_collect)]
+        let taken: Vec<_> = spare.drain(..).collect();
+        if taken
+            .iter()
+            .any(crate::plugin::HostNotification::invalidates_unit_cache)
+        {
+            self.units_stale.store(true, Ordering::Release);
+            // Marked stale rather than cleared: an emptied table silently turns every MIDI
+            // ProgramChange into a no-op until something rebuilds it, whereas a stale table still
+            // routes to the previous parameter.
+            self.mark_stale(DirtyCaches::PROGRAM_CHANGE);
+        }
+        taken
+    }
+
+    /// Take the plugin's `restartComponent` flags and mark the tables, and the unit cache, they
+    /// leave stale, on any thread: atomic swaps and ors, so it neither waits nor allocates.
+    pub(crate) fn take_restart_flags(&self) -> crate::plugin::RestartFlags {
+        let flags = crate::plugin::RestartFlags::from_bits(self.restart.swap(0, Ordering::AcqRel));
+        self.mark_stale(DirtyCaches::from_restart(flags));
+        if flags.bits() & (RestartFlags_::kParamTitlesChanged | RestartFlags_::kReloadComponent)
+            != 0
+        {
+            self.units_stale.store(true, Ordering::Release);
+        }
+        flags
+    }
+
+    /// [`Self::take_restart_flags`] for a control link, which also keeps the latency and IO
+    /// restarts among the flags for the `Plugin`'s next `service_host_requests` to apply.
+    pub(crate) fn take_link_restart_flags(&self) -> crate::plugin::RestartFlags {
+        let flags = self.take_restart_flags();
+        let lifecycle = flags.bits() & (RestartFlags_::kLatencyChanged | RestartFlags_::kIoChanged);
+        if lifecycle != 0 {
+            self.lifecycle.fetch_or(lifecycle, Ordering::AcqRel);
+        }
+        flags
+    }
+
+    /// Take the latency and IO restarts a link took since the last take, clearing them.
+    fn take_lifecycle_restarts(&self) -> i32 {
+        self.lifecycle.swap(0, Ordering::AcqRel)
+    }
+
+    /// Mark `stale` out of date, on any thread, until a rebuild is taken.
+    fn mark_stale(&self, stale: DirtyCaches) {
+        let bits = stale.bits();
+        if bits != 0 {
+            self.stale.fetch_or(bits, Ordering::AcqRel);
+        }
+    }
+
+    /// Take the stale marks, clearing them.
+    fn take_stale(&self) -> DirtyCaches {
+        DirtyCaches::from_bits(self.stale.swap(0, Ordering::AcqRel))
+    }
+
+    /// A generation newer than any issued before.
+    fn issue_generation(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Take the tables marked stale for a rebuild, without the `Plugin`: `None` when none is,
+    /// off the control thread, or once the plugin is gone. The marks are cleared before the
+    /// generation is issued, so a mark set after this take survives it and the next take, newer,
+    /// rebuilds over what this one builds. Takes the component's lock, which the audio thread
+    /// never takes, to read the event input bus count.
+    pub(crate) fn take_cache_rebuild(self: &Arc<Self>) -> Option<CacheRebuild> {
+        if thread::current().id() != self.control_thread {
+            return None;
+        }
+        let component = self
+            .component
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let component = component.as_ref()?;
+        self.take_rebuild_sized(|| unsafe {
+            midi_mapping_bus_count(component.getBusCount(kEvent as i32, kInput as i32))
+        })
+    }
+
+    /// The body of [`Self::take_cache_rebuild`], with the bus count read by `buses` only when
+    /// the MIDI map is stale.
+    fn take_rebuild_sized(self: &Arc<Self>, buses: impl FnOnce() -> usize) -> Option<CacheRebuild> {
+        let stale = self.take_stale();
+        if !stale.midi_mapping && !stale.program_change {
+            return None;
+        }
+        Some(CacheRebuild {
+            marks: RebuildMarks {
+                shared: Arc::clone(self),
+                wanted: stale,
+                installed: false,
+            },
+            generation: self.issue_generation(),
+            midi_buses: stale.midi_mapping.then(buses),
+        })
+    }
+
+    /// Whether a drain left the unit cache stale since the `Plugin` last took the mark.
+    #[cfg(test)]
+    pub(crate) fn units_stale(&self) -> bool {
+        self.units_stale.load(Ordering::Acquire)
+    }
+
+    /// Take the mark a drain or a restart left on the unit cache, clearing it.
+    pub(crate) fn take_units_stale(&self) -> bool {
+        self.units_stale.swap(false, Ordering::AcqRel)
+    }
+}
+
+/// Fire the editor's due `IRunLoop` timers and notify its ready file descriptors, from the
+/// registry the host frame keeps them in. Each callback runs with the registry's lock released:
+/// it may re-enter `registerTimer`/`unregisterTimer` (VSTGUI does), which takes the same lock.
+#[cfg(target_os = "linux")]
+fn service_editor_run_loop(run_loop: &Mutex<RunLoopRegistry>) {
+    use vst3::Steinberg::Linux::{IEventHandlerTrait, ITimerHandlerTrait};
+
+    // Fire due timers. Snapshot the handlers, then invoke with the lock released.
+    let now = std::time::Instant::now();
+    let mut due = Vec::new();
+    if let Ok(mut reg) = run_loop.lock() {
+        for timer in reg.timers.iter_mut() {
+            if now >= timer.due {
+                timer.due = now + std::time::Duration::from_millis(timer.interval_ms);
+                due.push(timer.handler.clone());
+            }
+        }
+    }
+    for handler in due {
+        unsafe { handler.onTimer() };
+    }
+
+    // Poll registered fds (zero timeout - never blocks the UI thread)
+    // and notify ready ones. Same snapshot-then-invoke pattern.
+    let handlers: Vec<_> = match run_loop.lock() {
+        Ok(reg) => reg.handlers.clone(),
+        Err(_) => return,
+    };
+    if handlers.is_empty() {
+        return;
+    }
+    let mut fds: Vec<libc::pollfd> = handlers
+        .iter()
+        .map(|&(_, fd)| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 0) };
+    if ready > 0 {
+        for (pfd, (handler, fd)) in fds.iter().zip(handlers.iter()) {
+            if pfd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP) != 0 {
+                unsafe { handler.onFDIsSet(*fd) };
+            }
+        }
+    }
+}
+
+/// The cached units, or `None` when none are cached or a control link's drain or restart marked
+/// them stale since. The mark is taken, as `adopt_stale_units` takes it, so one mark costs one
+/// query of the plugin; whatever set it marked the program-change table stale itself.
+fn fresh_cached_units(
+    control: &ControlShared,
+    cache: &Mutex<Option<Vec<crate::plugin::PluginUnit>>>,
+) -> Option<Vec<crate::plugin::PluginUnit>> {
+    let mut cache = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+    if control.take_units_stale() {
+        *cache = None;
+    }
+    cache.clone()
+}
+
 /// Map a sample offset within the caller's block onto one chunk of it.
 ///
 /// Returns the offset rebased to the chunk (`0..frames`), or `None` when the offset belongs to
@@ -4880,8 +5630,40 @@ fn chunk_offset(
     }
 }
 
+/// Where the audio thread puts the editor's gestures as `process` hears them
+/// (`Plugin::capture_parameter_edits`): the buffer, and the chunk's frame in the caller's block.
+struct HeardEdits<'a> {
+    handler: &'a ComponentHandler,
+    heard: &'a mut Vec<(i32, crate::plugin::ParameterEdit)>,
+    offset: i32,
+}
+
+impl HeardEdits<'_> {
+    /// Move the whole gesture log into the buffer at this chunk's frame. Called only while the
+    /// value list is held and its values delivered, so `performEdit`, which pushes a value
+    /// before its gesture and never holds both locks, cannot have a gesture here whose value
+    /// is still to come: each one is heard in this chunk or was heard earlier, never later. A
+    /// held log is left for the next chunk, which stamps its gestures late, never early. A
+    /// gesture past the buffer's reserve is dropped and counted; nothing allocates or frees.
+    fn take(self) {
+        let mut log = match self.handler.edit_log().try_lock() {
+            Ok(log) => log,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        for edit in log.drain(..) {
+            if self.heard.len() < self.heard.capacity() {
+                self.heard.push((self.offset, edit));
+            } else {
+                self.handler.count_edit_refusal();
+            }
+        }
+    }
+}
+
 /// Move the edits the plugin's editor made with `performEdit` into the processor's input
-/// queue at offset 0, and into the stash the host's display poll drains.
+/// queue at offset 0, and into the stash the host's display poll drains; then, when `heard`
+/// is given, the gesture log into it (see [`HeardEdits::take`]).
 ///
 /// Runs on the audio thread, so it never waits: `performEdit` takes `edits` on the editor's
 /// thread and the host's poll takes `stash` on its own, and either may hold its lock when a
@@ -4893,10 +5675,24 @@ fn drain_editor_edits(
     edits: &Mutex<Vec<(u32, f64)>>,
     input: &ParameterChanges,
     stash: &Mutex<Vec<(u32, f64)>>,
+    heard: Option<HeardEdits<'_>>,
 ) -> bool {
     let Ok(mut gui_changes) = edits.try_lock() else {
         return false;
     };
+    let delivered = deliver_editor_edits(&mut gui_changes, input, stash);
+    if let Some(heard) = heard.filter(|_| delivered) {
+        heard.take();
+    }
+    delivered
+}
+
+/// The body of [`drain_editor_edits`], with the value list held.
+fn deliver_editor_edits(
+    gui_changes: &mut Vec<(u32, f64)>,
+    input: &ParameterChanges,
+    stash: &Mutex<Vec<(u32, f64)>>,
+) -> bool {
     if gui_changes.is_empty() {
         return true;
     }
@@ -4920,7 +5716,7 @@ fn drain_editor_edits(
     // steady-state append allocates nothing.
     let room = MAX_EDITOR_FEEDBACK.saturating_sub(stash.len());
     if room >= gui_changes.len() {
-        stash.append(&mut gui_changes);
+        stash.append(gui_changes);
     } else {
         stash.extend(gui_changes.drain(..room));
         gui_changes.clear();
@@ -5053,6 +5849,18 @@ unsafe fn terminate_component(
 
 impl Drop for PluginImpl {
     fn drop(&mut self) {
+        // Before anything is torn down: a control link may outlive the plugin.
+        *self
+            .control
+            .controller
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = None;
+        *self
+            .control
+            .component
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = None;
+
         // VST3 teardown order: detach the editor, stop processing, deactivate the component,
         // disconnect the component/controller connection points, terminate the controller and the
         // component, then drop the COM references. Many plugins (dual-component ones especially)
@@ -5109,6 +5917,16 @@ const PROCESS_CONTEXT_PLAYING: u32 = ProcessContext_::StatesAndFlags_::kPlaying 
 #[allow(clippy::unnecessary_cast)] // the constant is i32 on Windows and u32 elsewhere
 const PROCESS_CONTEXT_SYSTEM_TIME_VALID: u32 =
     ProcessContext_::StatesAndFlags_::kSystemTimeValid as u32;
+
+/// Normalize raw `IProcessContextRequirements::getProcessContextRequirements()` flags.
+///
+/// A zero mask (`kNeedNothing`) is treated the same as an absent interface (`None`), because
+/// Steinberg's `AudioEffect` / `SingleComponentEffect` base classes expose
+/// `IProcessContextRequirements` with `flags == 0` by default. Frameworks such as iPlug2 inherit
+/// that default without setting any flags yet still read `ProcessContext::tempo` in `process()`.
+fn normalize_process_context_requirements(flags: u32) -> Option<u32> {
+    (flags != 0).then_some(flags)
+}
 
 #[allow(clippy::unnecessary_cast)]
 fn process_context_needs(requirements: Option<u32>, flag: u32) -> bool {
@@ -5200,44 +6018,20 @@ mod process_buffer_tests {
             .collect()
     }
 
+    /// An inactive bus gets a full channel-pointer array of real addresses, all its side's one
+    /// scratch block, so a plugin that clears every declared bus writes into memory; sample
+    /// storage is allocated for active channels only.
     #[test]
-    fn an_active_bus_with_no_channels_gets_stereo_buffers() {
-        let mut counts = vec![0];
-        fill_missing_bus_channels("output", &mut counts, &[true]);
-        assert_eq!(counts, vec![2]);
-    }
-
-    #[test]
-    fn an_inactive_bus_with_no_channels_stays_empty() {
-        let mut counts = vec![0, 2];
-        fill_missing_bus_channels("output", &mut counts, &[false, true]);
-        assert_eq!(counts, vec![0, 2]);
-    }
-
-    #[test]
-    fn the_main_bus_gets_stereo_when_nothing_advertises_channels() {
-        let mut counts = vec![0, 0];
-        fill_missing_bus_channels("output", &mut counts, &[false, false]);
-        assert_eq!(counts, vec![2, 0]);
-    }
-
-    #[test]
-    fn advertised_channel_counts_are_left_alone() {
-        let mut counts = vec![1, 6];
-        fill_missing_bus_channels("output", &mut counts, &[true, true]);
-        assert_eq!(counts, vec![1, 6]);
-    }
-
-    /// An inactive bus still gets a full channel-pointer array, and its channel pointers now
-    /// point at real, zeroed (silent) backing storage instead of null, so a plugin that
-    /// (non-conformingly) dereferences an inactive bus reads silence instead of crashing.
-    /// Sample storage is allocated for active channels only.
-    #[test]
-    fn typed_buffers_give_inactive_buses_an_array_of_silent_channel_pointers() {
+    fn typed_buffers_point_inactive_buses_at_one_scratch_block() {
         let inputs = buses(&[2, 1, 4]);
-        let outputs = buses(&[2]);
-        let samples =
-            build_typed_sample_buffers::<f64>(32, &inputs, &[true, false, true], &outputs, &[true]);
+        let outputs = buses(&[2, 2, 2]);
+        let mut samples = build_typed_sample_buffers::<f64>(
+            32,
+            &inputs,
+            &[true, false, true],
+            &outputs,
+            &[true, false],
+        );
 
         assert_eq!(samples.inputs.len(), 6);
         assert_eq!(
@@ -5249,13 +6043,22 @@ mod process_buffer_tests {
                 .collect::<Vec<_>>(),
             [2, 1, 4]
         );
-        // Inactive bus (index 1) pointers are non-null now (silent dummy storage).
-        assert!(samples.input_channel_ptrs.0[1].iter().all(|p| !p.is_null()));
+        let input_scratch = samples.input_scratch.as_mut_ptr();
+        assert!(samples.input_channel_ptrs.0[1]
+            .iter()
+            .all(|&p| p == input_scratch));
         assert!(samples.input_channel_ptrs.0[0]
             .iter()
             .chain(&samples.input_channel_ptrs.0[2])
-            .all(|p| !p.is_null()));
+            .all(|&p| !p.is_null() && p != input_scratch));
         assert_eq!(samples.outputs.len(), 2);
+        assert_eq!(samples.output_scratch.len(), 32);
+        let output_scratch = samples.output_scratch.as_mut_ptr();
+        assert!(samples.output_channel_ptrs.0[1]
+            .iter()
+            .chain(&samples.output_channel_ptrs.0[2])
+            .all(|&p| p == output_scratch));
+        assert_ne!(output_scratch, input_scratch);
     }
 
     #[test]
@@ -5484,6 +6287,28 @@ mod transport_tests {
         assert_ne!(state & S::kPlaying as u32, 0);
         assert_eq!(state & S::kTimeSigValid as u32, 0);
         assert_eq!(state & S::kProjectTimeMusicValid as u32, 0);
+    }
+
+    #[test]
+    #[allow(clippy::unnecessary_cast)]
+    fn zero_requirements_fall_back_to_legacy_context() {
+        use IProcessContextRequirements_::Flags_ as R;
+        use ProcessContext_::StatesAndFlags_ as S;
+        // Steinberg's `SingleComponentEffect` / `AudioEffect` base classes return 0 by default.
+        let reqs = normalize_process_context_requirements(0);
+        assert_eq!(reqs, None);
+        assert!(process_context_needs(reqs, R::kNeedTempo as u32));
+        let state = process_context_state(reqs, true);
+        assert_ne!(state & S::kTempoValid as u32, 0);
+        assert_ne!(state & S::kTimeSigValid as u32, 0);
+        assert_ne!(state & S::kPlaying as u32, 0);
+
+        // Explicit non-zero flags remain preserved.
+        let explicit = R::kNeedTempo as u32;
+        assert_eq!(
+            normalize_process_context_requirements(explicit),
+            Some(explicit)
+        );
     }
 }
 
@@ -5784,6 +6609,321 @@ mod midi_mapping_cache_tests {
 
         assert_eq!(cache.get(0, 15, controller), Some(42));
     }
+
+    fn shared() -> Arc<ControlShared> {
+        Arc::new(ControlShared {
+            controller: Mutex::new(None),
+            deferred: Arc::new(ArrayQueue::new(4)),
+            dirty: Arc::new(AtomicBool::new(false)),
+            notifications: Arc::new(Mutex::new(Vec::new())),
+            spare: Mutex::new(Vec::with_capacity(MAX_HOST_NOTIFICATIONS)),
+            units_stale: AtomicBool::new(false),
+            component: Mutex::new(None),
+            restart: Arc::new(AtomicI32::new(0)),
+            lifecycle: AtomicI32::new(0),
+            stale: AtomicU8::new(0),
+            generation: AtomicU64::new(0),
+            control_thread: thread::current().id(),
+            editor: EditorShared::unattached(),
+            class_uid: String::new(),
+            single_component: false,
+        })
+    }
+
+    fn rebuild(shared: &Arc<ControlShared>, generation: u64, buses: usize) -> CacheRebuild {
+        CacheRebuild {
+            marks: RebuildMarks {
+                shared: Arc::clone(shared),
+                wanted: DirtyCaches::BOTH,
+                installed: false,
+            },
+            generation,
+            midi_buses: Some(buses),
+        }
+    }
+
+    /// A rebuild built on the control thread is swapped in, and the install hands the old
+    /// tables back for the caller to drop after its lock rather than freeing them under it.
+    /// Breaks by an install that drops the built tables, frees the old ones itself, or clears a
+    /// stale mark a restart left while the tables were built.
+    #[test]
+    fn an_install_swaps_the_built_tables_in_and_hands_the_old_ones_back() {
+        let shared = shared();
+        let mut midi = MidiMappingCache::default();
+        let mut programs = vec![ProgramChangeMapping {
+            unit_id: 0,
+            param_id: 7,
+            program_count: 2,
+        }];
+        let mut generations = CacheGenerations::default();
+        let built = rebuild(&shared, shared.issue_generation(), 2).build();
+        // A restart marked the map stale again while it was built.
+        shared
+            .restart
+            .fetch_or(RestartFlags_::kMidiCCAssignmentChanged, Ordering::AcqRel);
+        shared.take_restart_flags();
+        let replaced = install_tables(&mut midi, &mut programs, &mut generations, built);
+        assert_eq!(midi.buses, 2, "the built map was not installed");
+        assert_eq!(
+            midi.assignments.len(),
+            2 * MIDI_CHANNEL_COUNT * MIDI_CONTROLLER_COUNT
+        );
+        assert!(
+            programs.is_empty(),
+            "the built program table was not installed"
+        );
+        assert_eq!(
+            replaced._tables.program_change.as_deref().map(<[_]>::len),
+            Some(1),
+            "the old program table was not handed back"
+        );
+        assert_eq!(
+            replaced._tables.midi_mapping.as_ref().map(|m| m.buses),
+            Some(0),
+            "the old map was not handed back"
+        );
+        let dirty = shared.take_stale();
+        assert!(
+            dirty.midi_mapping,
+            "the install cleared a mark left meanwhile"
+        );
+        assert!(!dirty.program_change);
+    }
+
+    /// A restart the control link takes that renames parameters or reloads the component leaves
+    /// the unit cache stale for the `Plugin`, as taking the flags through the `Plugin` clears it.
+    /// Breaks by a link take that forgets the cache, or one that marks it for an unrelated flag.
+    #[test]
+    fn a_restart_the_link_takes_marks_the_unit_cache_stale() {
+        let shared = shared();
+        for (flag, stale) in [
+            (RestartFlags_::kParamTitlesChanged, true),
+            (RestartFlags_::kReloadComponent, true),
+            (RestartFlags_::kLatencyChanged, false),
+        ] {
+            shared.restart.fetch_or(flag, Ordering::AcqRel);
+            shared.take_restart_flags();
+            assert_eq!(shared.take_units_stale(), stale, "restart flag {flag:#x}");
+        }
+    }
+
+    /// Two unit reads after a stale mark query the plugin once: the first finds no cache and
+    /// takes the mark, the second is served the units the first cached. Breaks by a read that
+    /// leaves the mark, which re-queries the whole program list on every read until another
+    /// control-thread call takes it.
+    #[test]
+    fn two_unit_reads_after_a_stale_mark_query_the_plugin_once() {
+        let shared = shared();
+        let root = crate::plugin::PluginUnit {
+            id: 0,
+            parent_id: -1,
+            name: "Root".to_string(),
+            program_list_id: None,
+            programs: Vec::new(),
+            program_attributes: Vec::new(),
+        };
+        let cache = Mutex::new(Some(vec![root.clone()]));
+        assert_eq!(
+            fresh_cached_units(&shared, &cache),
+            Some(vec![root.clone()])
+        );
+
+        shared
+            .restart
+            .fetch_or(RestartFlags_::kParamTitlesChanged, Ordering::AcqRel);
+        shared.take_link_restart_flags();
+        assert_eq!(
+            fresh_cached_units(&shared, &cache),
+            None,
+            "the mark was ignored"
+        );
+        // The read queries the plugin and caches what it found.
+        *cache.lock().unwrap() = Some(vec![root.clone()]);
+        assert_eq!(
+            fresh_cached_units(&shared, &cache),
+            Some(vec![root]),
+            "the second read queried the plugin again"
+        );
+    }
+
+    /// A latency or IO restart the control link takes is kept, once, for the `Plugin` to apply;
+    /// one the `Plugin` takes itself, and any other flag, is not. Breaks by a link take that
+    /// leaves the lifecycle restarts to nobody, keeps an unrelated flag, or keeps them twice.
+    #[test]
+    fn a_lifecycle_restart_the_link_takes_is_kept_for_the_plugin_once() {
+        let shared = shared();
+        let lifecycle = RestartFlags_::kLatencyChanged | RestartFlags_::kIoChanged;
+        shared.restart.fetch_or(
+            lifecycle | RestartFlags_::kParamTitlesChanged,
+            Ordering::AcqRel,
+        );
+        assert_eq!(
+            shared.take_link_restart_flags().bits(),
+            lifecycle | RestartFlags_::kParamTitlesChanged,
+            "the link reports every flag"
+        );
+        assert_eq!(shared.take_lifecycle_restarts(), lifecycle);
+        assert_eq!(shared.take_lifecycle_restarts(), 0, "kept twice");
+
+        shared.restart.fetch_or(lifecycle, Ordering::AcqRel);
+        shared.take_restart_flags();
+        assert_eq!(
+            shared.take_lifecycle_restarts(),
+            0,
+            "the Plugin's own take was kept for it"
+        );
+    }
+
+    /// A restart the control link takes marks the tables its flags name, and the rebuild the link
+    /// takes clears the marks and is issued a newer generation than any before; a restart flagged
+    /// while that rebuild is built leaves its mark through the install, so the next take rebuilds
+    /// again, newer, and that table replaces the first. Breaks by a link take that marks nothing,
+    /// one that leaves the marks for a second take, an install that clears a mark, or a
+    /// generation issued twice.
+    #[test]
+    fn a_restart_flagged_while_the_links_rebuild_is_built_is_rebuilt_after_it() {
+        let shared = shared();
+        let mut midi = MidiMappingCache::default();
+        let mut programs = Vec::new();
+        let mut generations = CacheGenerations::default();
+        shared
+            .restart
+            .fetch_or(RestartFlags_::kMidiCCAssignmentChanged, Ordering::AcqRel);
+        let flags = shared.take_restart_flags();
+        assert_eq!(flags.bits(), RestartFlags_::kMidiCCAssignmentChanged);
+        assert_eq!(
+            shared.restart.load(Ordering::Acquire),
+            0,
+            "the flags are taken"
+        );
+        let first = shared.take_rebuild_sized(|| 1).expect("the map is stale");
+        assert_eq!(first.midi_buses, Some(1));
+        assert!(
+            !first.marks.wanted.program_change,
+            "only the map was marked"
+        );
+        assert!(
+            shared.take_rebuild_sized(|| 1).is_none(),
+            "the take left its marks"
+        );
+
+        // The plugin restarts while the first rebuild is built.
+        shared
+            .restart
+            .fetch_or(RestartFlags_::kParamTitlesChanged, Ordering::AcqRel);
+        shared.take_restart_flags();
+        let first_generation = first.generation;
+        drop(install_tables(
+            &mut midi,
+            &mut programs,
+            &mut generations,
+            first.build(),
+        ));
+        assert_eq!(midi.buses, 1, "the first rebuild was installed");
+
+        let second = shared
+            .take_rebuild_sized(|| 2)
+            .expect("the restart's mark survived the install");
+        assert!(second.generation > first_generation);
+        assert_eq!(second.midi_buses, Some(2));
+        assert!(second.marks.wanted.program_change);
+        drop(install_tables(
+            &mut midi,
+            &mut programs,
+            &mut generations,
+            second.build(),
+        ));
+        assert_eq!(midi.buses, 2, "the newer rebuild replaced the first");
+    }
+
+    /// A rebuild dropped before its install, taken or built, leaves its tables stale for the next
+    /// take, as a host's early return or failed `try_lock` drops one; so do tables handed back
+    /// uninstalled. Breaks by marks lost with the rebuild, which leave MIDI routed by stale
+    /// tables until something marks them again.
+    #[test]
+    fn a_rebuild_dropped_before_its_install_leaves_its_tables_stale() {
+        let shared = shared();
+        shared.mark_stale(DirtyCaches::BOTH);
+        drop(
+            shared
+                .take_rebuild_sized(|| 1)
+                .expect("both tables are stale"),
+        );
+        let taken = shared
+            .take_rebuild_sized(|| 1)
+            .expect("the dropped take left its tables stale");
+        assert_eq!(taken.midi_buses, Some(1));
+        assert!(taken.marks.wanted.program_change);
+
+        drop(taken.build());
+        let rebuilt = shared
+            .take_rebuild_sized(|| 1)
+            .expect("the dropped build left its tables stale");
+        drop(ReplacedCaches::from(rebuilt.build()));
+        let handed_back = shared
+            .take_rebuild_sized(|| 1)
+            .expect("tables handed back uninstalled left their tables stale");
+
+        let mut midi = MidiMappingCache::default();
+        let mut programs = Vec::new();
+        let mut generations = CacheGenerations::default();
+        drop(install_tables(
+            &mut midi,
+            &mut programs,
+            &mut generations,
+            handed_back.build(),
+        ));
+        assert!(
+            shared.take_rebuild_sized(|| 1).is_none(),
+            "an installed rebuild marked its tables stale again"
+        );
+    }
+
+    /// A rebuild finished after a newer one was installed is handed back, not installed, and a
+    /// rebuild off the control thread builds nothing and leaves both tables stale. Breaks by an
+    /// install that ignores the generation, or one that forgets a table it could not build.
+    #[test]
+    fn an_older_or_unbuilt_rebuild_installs_nothing() {
+        let shared = shared();
+        let mut midi = MidiMappingCache::default();
+        let mut programs = Vec::new();
+        let mut generations = CacheGenerations::default();
+        let older = rebuild(&shared, shared.issue_generation(), 1).build();
+        let newer = rebuild(&shared, shared.issue_generation(), 3).build();
+        drop(install_tables(
+            &mut midi,
+            &mut programs,
+            &mut generations,
+            newer,
+        ));
+        let replaced = install_tables(&mut midi, &mut programs, &mut generations, older);
+        assert_eq!(midi.buses, 3, "an older map replaced a newer one");
+        assert_eq!(replaced._tables.midi_mapping.map(|m| m.buses), Some(1));
+        let dirty = shared.take_stale();
+        assert!(!dirty.midi_mapping && !dirty.program_change);
+
+        let off_thread = thread::scope(|s| {
+            s.spawn(|| rebuild(&shared, shared.issue_generation(), 4).build())
+                .join()
+                .unwrap()
+        });
+        assert!(
+            off_thread.tables.midi_mapping.is_none(),
+            "a map was built off the thread"
+        );
+        drop(install_tables(
+            &mut midi,
+            &mut programs,
+            &mut generations,
+            off_thread,
+        ));
+        assert_eq!(midi.buses, 3);
+        let dirty = shared.take_stale();
+        assert!(
+            dirty.midi_mapping && dirty.program_change,
+            "an unbuilt table was not left stale"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -5967,7 +7107,7 @@ mod editor_edit_drain_tests {
         let answer = thread::scope(|s| {
             s.spawn(|| {
                 done_tx
-                    .send(drain_editor_edits(edits, input, stash))
+                    .send(drain_editor_edits(edits, input, stash, None))
                     .unwrap()
             });
             let answer = done_rx.recv_timeout(Duration::from_secs(10));
@@ -6002,7 +7142,7 @@ mod editor_edit_drain_tests {
             "the edits are kept for the next block"
         );
 
-        assert!(drain_editor_edits(&edits, &input, &stash));
+        assert!(drain_editor_edits(&edits, &input, &stash, None));
         assert_eq!(unsafe { input.getParameterCount() }, 2);
         assert!(edits.lock().unwrap().is_empty());
         assert_eq!(*stash.lock().unwrap(), vec![(7, 0.25), (9, 0.5)]);
@@ -6023,8 +7163,341 @@ mod editor_edit_drain_tests {
         assert_eq!(unsafe { input.getParameterCount() }, 0);
         assert_eq!(*edits.lock().unwrap(), vec![(3, 1.0)]);
 
-        assert!(drain_editor_edits(&edits, &input, &stash));
+        assert!(drain_editor_edits(&edits, &input, &stash, None));
         assert_eq!(unsafe { input.getParameterCount() }, 1);
         assert_eq!(*stash.lock().unwrap(), vec![(3, 1.0)]);
+    }
+
+    use crate::plugin::{ParameterEdit, ParameterEditKind};
+
+    fn control(controller: Option<ComPtr<IEditController>>) -> ControlShared {
+        ControlShared {
+            controller: Mutex::new(controller),
+            deferred: Arc::new(ArrayQueue::new(4)),
+            dirty: Arc::new(AtomicBool::new(false)),
+            notifications: Arc::new(Mutex::new(Vec::new())),
+            spare: Mutex::new(Vec::with_capacity(MAX_HOST_NOTIFICATIONS)),
+            units_stale: AtomicBool::new(false),
+            component: Mutex::new(None),
+            restart: Arc::new(AtomicI32::new(0)),
+            lifecycle: AtomicI32::new(0),
+            stale: AtomicU8::new(0),
+            generation: AtomicU64::new(0),
+            control_thread: thread::current().id(),
+            editor: EditorShared::unattached(),
+            class_uid: String::new(),
+            single_component: false,
+        }
+    }
+
+    /// A link with no controller, as the plugin's drop leaves it, applies nothing on any
+    /// thread and keeps the parked values. Breaks by a service that takes values it cannot
+    /// apply. The thread check needs a live controller, so a host pins it against a plugin.
+    #[test]
+    fn a_link_applies_nothing_off_the_control_thread_or_after_the_plugin() {
+        let shared = control(None);
+        shared.deferred.force_push((1, 0.5));
+        let off_thread = thread::scope(|s| s.spawn(|| shared.service()).join().unwrap());
+        assert_eq!(off_thread, 0);
+        assert_eq!(shared.service(), 0, "a dropped controller was called");
+        assert_eq!(shared.deferred.len(), 1, "a parked value was consumed");
+    }
+
+    /// The dirty flag is taken once per raise. Breaks by a take that does not clear it.
+    #[test]
+    fn a_links_dirty_flag_is_taken_once() {
+        let shared = control(None);
+        assert!(!shared.take_dirty());
+        shared.dirty.store(true, Ordering::Release);
+        assert!(shared.take_dirty());
+        assert!(!shared.take_dirty());
+    }
+
+    /// A link's drain takes the handler's requests, `IProgress` ones among them, in order, so
+    /// a plugin the full queue refused is heard again, and a request that invalidates the
+    /// unit cache leaves the mark for the `Plugin`, once, and the program-change table stale for
+    /// a link's rebuild. Breaks by a drain that leaves the queue full or forgets a mark.
+    #[test]
+    fn a_links_drain_frees_the_queue_and_marks_the_units_stale_once() {
+        use crate::internal::com_implementations::MAX_HOST_NOTIFICATIONS;
+        use crate::plugin::HostNotification;
+
+        let handler = ComWrapper::new(ComponentHandler::new(Arc::new(Mutex::new(Vec::new()))));
+        let shared = ControlShared {
+            notifications: handler.notification_queue(),
+            ..control(None)
+        };
+        let progress = handler
+            .to_com_ptr::<IComponentHandler>()
+            .unwrap()
+            .cast::<IProgress>()
+            .expect("SDK query path");
+        let mut id = 0;
+        unsafe {
+            for _ in 1..MAX_HOST_NOTIFICATIONS {
+                assert_eq!(handler.setDirty(1), kResultOk);
+            }
+            assert_eq!(
+                progress.start(
+                    IProgress_::ProgressType_::UIBackgroundTask,
+                    ptr::null(),
+                    &mut id
+                ),
+                kResultOk
+            );
+            assert_eq!(handler.setDirty(1), kResultFalse, "the queue is full");
+        }
+        let taken = shared.take_host_notifications();
+        assert_eq!(taken.len(), MAX_HOST_NOTIFICATIONS);
+        assert!(matches!(
+            taken.last(),
+            Some(HostNotification::ProgressStarted { .. })
+        ));
+        assert!(!shared.units_stale(), "no request invalidated the units");
+        assert!(!shared.take_stale().program_change);
+
+        unsafe {
+            assert_eq!(handler.setDirty(1), kResultOk, "the drained queue takes it");
+            assert_eq!(handler.notifyProgramListChange(1, -1), kResultOk);
+        }
+        assert_eq!(shared.take_host_notifications().len(), 2);
+        assert!(shared.units_stale());
+        assert!(
+            shared.take_stale().program_change,
+            "the drain left the program-change table stale for a link's rebuild"
+        );
+        assert!(shared.take_units_stale());
+        assert!(!shared.take_units_stale(), "the mark is taken once");
+    }
+
+    /// A link's drain holds the queue's lock only to swap the queue for its spare, so a plugin
+    /// pushing from `process` while the drain collects finds the lock free, and its push lands
+    /// in a queue as large as the cap and is drained next time. Breaks by a drain that collects
+    /// the queue under its lock, that never swaps, or whose spare is not preallocated (the
+    /// plugin's next push would reallocate).
+    #[test]
+    fn a_links_drain_collects_with_the_queue_unlocked() {
+        use crate::plugin::HostNotification;
+
+        let handler = ComWrapper::new(ComponentHandler::new(Arc::new(Mutex::new(Vec::new()))));
+        let shared = ControlShared {
+            notifications: handler.notification_queue(),
+            ..control(None)
+        };
+        unsafe { assert_eq!(handler.setDirty(1), kResultOk) };
+        let mut waited = None;
+        let taken = shared.take_host_notifications_probed(|| {
+            waited = Some(shared.notifications.try_lock().is_err());
+            if waited == Some(false) {
+                // The push a plugin's `process` makes while the drain collects.
+                unsafe { assert_eq!(handler.setDirty(0), kResultOk) };
+            }
+        });
+        assert_eq!(waited, Some(false), "a push met a held queue lock");
+        assert!(matches!(
+            taken.as_slice(),
+            [HostNotification::DirtyChanged(true)]
+        ));
+        assert!(shared.notifications.lock().unwrap().capacity() >= MAX_HOST_NOTIFICATIONS);
+        assert!(matches!(
+            shared.take_host_notifications().as_slice(),
+            [HostNotification::DirtyChanged(false)]
+        ));
+    }
+
+    type Heard = Vec<(i32, ParameterEdit)>;
+
+    /// A handler whose editor began a gesture on parameter 7 and set it to 0.25, as
+    /// `performEdit` leaves it: the value in the value list, the gestures in the log.
+    fn handler_with_a_gesture() -> ComponentHandler {
+        let handler = ComponentHandler::new(Arc::new(Mutex::new(Vec::with_capacity(
+            MAX_EDITOR_FEEDBACK,
+        ))));
+        unsafe {
+            handler.beginEdit(7);
+            handler.performEdit(7, 0.25);
+        }
+        handler
+    }
+
+    fn begin(id: u32) -> ParameterEdit {
+        ParameterEdit {
+            id,
+            kind: ParameterEditKind::BeginGesture,
+            value: None,
+        }
+    }
+
+    fn value(id: u32, value: f64) -> ParameterEdit {
+        ParameterEdit {
+            id,
+            kind: ParameterEditKind::ValueChange,
+            value: Some(value),
+        }
+    }
+
+    /// One capturing drain at chunk frame `offset`, as `process_chunk` makes it.
+    fn capture(
+        handler: &ComponentHandler,
+        input: &ParameterChanges,
+        stash: &Edits,
+        heard: &mut Heard,
+        offset: i32,
+    ) -> bool {
+        let heard = HeardEdits {
+            handler,
+            heard,
+            offset,
+        };
+        drain_editor_edits(&handler.parameter_changes, input, stash, Some(heard))
+    }
+
+    /// Runs `f` while another thread holds `held`, or fails after ten seconds: `f` waiting on
+    /// the lock fails rather than hangs.
+    fn while_held<T: Send, R: Send>(held: &Mutex<T>, f: impl FnOnce() -> R + Send) -> R {
+        let (held_tx, held_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let (done_tx, done_rx) = mpsc::channel();
+        thread::scope(|s| {
+            s.spawn(move || {
+                let _guard = held.lock().unwrap();
+                held_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            });
+            held_rx.recv().unwrap();
+            s.spawn(move || done_tx.send(f()).unwrap());
+            let answer = done_rx.recv_timeout(Duration::from_secs(10));
+            release_tx.send(()).unwrap();
+            answer.expect("the drain waited on a held lock")
+        })
+    }
+
+    /// A capturing drain hands the gestures over with their values, each at the chunk's frame
+    /// in the caller's block, and empties the log, so `take_parameter_edits` finds nothing.
+    /// Breaks by a capture that stamps offset 0, or leaves the log full.
+    #[test]
+    fn a_gesture_is_heard_with_its_value_at_the_chunks_frame() {
+        let handler = handler_with_a_gesture();
+        let (_, input, stash) = lists(Vec::new());
+        let mut heard = Vec::with_capacity(8);
+        assert!(capture(&handler, &input, &stash, &mut heard, 128));
+        assert_eq!(unsafe { input.getParameterCount() }, 1);
+        assert_eq!(heard, vec![(128, begin(7)), (128, value(7, 0.25))]);
+        assert!(handler.take_parameter_edits().is_empty());
+        assert_eq!(handler.edit_refusals(), 0);
+    }
+
+    /// A value the processor did not get this chunk keeps its gesture in the log, so no
+    /// gesture is ever placed before the block that heard its value. Breaks by capturing
+    /// whether or not the values were delivered.
+    #[test]
+    fn a_gesture_waits_while_its_value_waits() {
+        let handler = handler_with_a_gesture();
+        let (_, input, stash) = lists(Vec::new());
+        let mut heard = Vec::with_capacity(8);
+        let delivered = while_held(&stash, || capture(&handler, &input, &stash, &mut heard, 0));
+        assert!(!delivered);
+        assert_eq!(unsafe { input.getParameterCount() }, 0);
+        assert!(heard.is_empty(), "a gesture went ahead of its value");
+        assert_eq!(handler.edit_log().lock().unwrap().len(), 2);
+
+        assert!(capture(&handler, &input, &stash, &mut heard, 0));
+        assert_eq!(heard, vec![(0, begin(7)), (0, value(7, 0.25))]);
+    }
+
+    /// The audio thread never waits on the log: while `performEdit` holds it the values go
+    /// ahead and the gestures wait for the next chunk, which places them late, never early.
+    /// Breaks by taking the log with a blocking lock (the drain then waits past its deadline).
+    #[test]
+    fn a_held_log_is_left_for_the_next_chunk() {
+        let handler = handler_with_a_gesture();
+        let (_, input, stash) = lists(Vec::new());
+        let mut heard = Vec::with_capacity(8);
+        let delivered = while_held(handler.edit_log(), || {
+            capture(&handler, &input, &stash, &mut heard, 0)
+        });
+        assert!(delivered, "the values wait for nothing the log holds");
+        assert_eq!(unsafe { input.getParameterCount() }, 1);
+        assert!(heard.is_empty());
+
+        assert!(capture(&handler, &input, &stash, &mut heard, 64));
+        assert_eq!(heard, vec![(64, begin(7)), (64, value(7, 0.25))]);
+    }
+
+    /// The buffer never grows on the audio thread: a gesture past its reserve is dropped and
+    /// counted with the log's own refusals. Breaks by pushing past the capacity (the capacity
+    /// assertion), or by dropping without counting.
+    #[test]
+    fn a_gesture_past_the_buffer_is_dropped_and_counted() {
+        let handler = handler_with_a_gesture();
+        unsafe { handler.endEdit(7) };
+        let (_, input, stash) = lists(Vec::new());
+        let mut heard = Vec::with_capacity(1);
+        assert!(capture(&handler, &input, &stash, &mut heard, 0));
+        assert_eq!(heard, vec![(0, begin(7))]);
+        assert_eq!(heard.capacity(), 1);
+        assert_eq!(handler.edit_refusals(), 2);
+        assert!(handler.take_parameter_edits().is_empty());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unnecessary_cast)]
+mod bus_activation_tests {
+    use super::*;
+
+    const MAIN: BusType = BusTypes_::kMain as BusType;
+    const AUX: BusType = BusTypes_::kAux as BusType;
+    const DEFAULT_ACTIVE: u32 = BusInfo_::BusFlags_::kDefaultActive as u32;
+
+    /// Run the rule over one direction's buses, in index order.
+    fn activation(buses: &[(BusType, u32)]) -> Vec<bool> {
+        let mut main_seen = false;
+        buses
+            .iter()
+            .map(|&(bus_type, flags)| activates_at_load(bus_type, flags, &mut main_seen))
+            .collect()
+    }
+
+    /// TR5's layout: one stereo main bus with no flags. It must still start active.
+    #[test]
+    fn an_unflagged_main_bus_is_activated() {
+        assert_eq!(activation(&[(MAIN, 0)]), [true]);
+    }
+
+    #[test]
+    fn a_flagged_main_bus_is_activated() {
+        assert_eq!(activation(&[(MAIN, DEFAULT_ACTIVE)]), [true]);
+    }
+
+    /// The `kDefaultActive` rule is kept for everything past the main bus: an unflagged
+    /// sidechain stays off until the host asks for it.
+    #[test]
+    fn an_unflagged_aux_bus_stays_inactive() {
+        assert_eq!(activation(&[(MAIN, 0), (AUX, 0)]), [true, false]);
+    }
+
+    #[test]
+    fn a_flagged_aux_bus_is_activated() {
+        assert_eq!(
+            activation(&[(MAIN, 0), (AUX, DEFAULT_ACTIVE)]),
+            [true, true]
+        );
+    }
+
+    /// Only the first main bus is forced on; a further unflagged one is left to its flag.
+    #[test]
+    fn only_the_first_main_bus_is_forced() {
+        assert_eq!(activation(&[(MAIN, 0), (MAIN, 0)]), [true, false]);
+        assert_eq!(
+            activation(&[(MAIN, 0), (MAIN, DEFAULT_ACTIVE)]),
+            [true, true]
+        );
+    }
+
+    /// The main bus need not sit at index 0.
+    #[test]
+    fn a_main_bus_after_an_aux_bus_is_still_forced() {
+        assert_eq!(activation(&[(AUX, 0), (MAIN, 0)]), [false, true]);
     }
 }

@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.85"
 name = "vst3-host"
-version = "0.11.1"
+version = "0.12.0"
 authors = ["Helge Sverre <helge.sverre@gmail.com>"]
 build = false
 exclude = [
@@ -29,7 +29,6 @@ autoexamples = false
 autotests = false
 autobenches = false
 description = "Safe, simple VST3 plugin hosting with audio playback, MIDI, and crash protection"
-homepage = "https://github.com/HelgeSverre/rust-vst3-host/"
 documentation = "https://docs.rs/vst3-host"
 readme = "README.md"
 keywords = [
@@ -95,9 +94,6 @@ optional = true
 [dependencies.libc]
 version = "0.2"
 
-[dependencies.libloading]
-version = "0.8"
-
 [dependencies.log]
 version = "0.4"
 
@@ -142,6 +138,9 @@ version = "0.6"
 
 [dev-dependencies.rfd]
 version = "0.17"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies.libloading]
+version = "0.8"
 
 [target.'cfg(target_os = "linux")'.dependencies.xcb]
 version = "1.7"

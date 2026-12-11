@@ -4,7 +4,7 @@
 //! for VST3 plugin GUIs.
 
 use crate::error::{Error, Result};
-use crate::plugin::Plugin;
+use crate::plugin::{ControlLink, Plugin};
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,6 +30,10 @@ use winapi::{
         WS_OVERLAPPEDWINDOW,
     },
 };
+
+/// The size, in pixels, a native editor window opens at before the attached editor reports its
+/// own, and keeps if the editor will not say.
+const EDITOR_PLACEHOLDER_SIZE: (i32, i32) = (800, 600);
 
 #[cfg(any(test, target_os = "windows"))]
 fn dpi_scale_factor(dpi: u32) -> Option<f32> {
@@ -122,8 +126,8 @@ struct XcbWindowState {
     window: xcb::x::Window,
     wm_protocols: xcb::x::Atom,
     wm_delete_window: xcb::x::Atom,
-    children_mapped: AtomicBool,
     close_requested: AtomicBool,
+    children_mapped: AtomicBool,
 }
 
 #[cfg(target_os = "linux")]
@@ -147,6 +151,10 @@ fn is_wm_delete_window_event(
 /// A plugin window that manages the native window and plugin editor lifecycle
 pub struct PluginWindow {
     plugin: Arc<Mutex<Plugin>>,
+    /// The plugin's control link and name, through which the editor opens, is serviced and
+    /// closes without the `Plugin`'s lock, except that Windows opens it under the lock; `None`
+    /// takes the lock instead.
+    link: Option<(ControlLink, String)>,
     #[cfg(target_os = "macos")]
     native_window: Option<Retained<NSWindow>>,
     /// The view the plugin attached its editor into. Kept so a plugin-initiated resize can
@@ -164,8 +172,18 @@ pub struct PluginWindow {
 impl PluginWindow {
     /// Create a new plugin window for the given plugin
     pub fn new(plugin: Arc<Mutex<Plugin>>) -> Self {
+        Self::with_link(plugin, None)
+    }
+
+    /// A window for `plugin` whose editor goes through `link`, its [`ControlLink`], and is
+    /// titled with the plugin's `name`, so on macOS and Linux no call the window makes takes
+    /// the `Plugin`'s lock, and an audio thread holding that lock never waits on the editor, nor
+    /// the editor on it. On Windows, [`Self::open`] still takes the lock while it opens the
+    /// editor; servicing and closing the window do not. `None` is [`Self::new`].
+    pub fn with_link(plugin: Arc<Mutex<Plugin>>, link: Option<(ControlLink, String)>) -> Self {
         Self {
             plugin,
+            link,
             #[cfg(any(
                 target_os = "macos",
                 target_os = "windows",
@@ -181,11 +199,14 @@ impl PluginWindow {
     /// Open the plugin window
     pub fn open(&mut self) -> Result<()> {
         // Check if plugin has editor
-        let has_editor = self
-            .plugin
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .has_editor();
+        let has_editor = match &self.link {
+            Some((link, _)) => link.has_editor(),
+            None => self
+                .plugin
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .has_editor(),
+        };
         if !has_editor {
             return Err(Error::Other(
                 "Plugin does not have a GUI editor".to_string(),
@@ -199,20 +220,23 @@ impl PluginWindow {
         }
 
         // Get plugin info for window title
-        let plugin_info = self
-            .plugin
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .info()
-            .clone();
+        let plugin_name = match &self.link {
+            Some((_, name)) => name.clone(),
+            None => self
+                .plugin
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .info()
+                .name
+                .clone(),
+        };
 
-        // Try to get editor size
-        let (width, height) = self
-            .plugin
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get_editor_size()
-            .unwrap_or((800, 600));
+        // The native window opens at a placeholder size and is fitted to the editor from the
+        // editor's own view: on macOS also just before it is attached, when it can tell its
+        // size, and everywhere once it is attached. Asking for the size before the view is built
+        // would make the plugin build a second, throwaway view under the plugin lock, and the
+        // audio thread waits out every view build.
+        let (width, height) = EDITOR_PLACEHOLDER_SIZE;
 
         // Create native window
         #[cfg(target_os = "macos")]
@@ -247,7 +271,7 @@ impl PluginWindow {
             // SAFETY: standard AppKit setter on the main thread.
             unsafe { window.setReleasedWhenClosed(false) };
 
-            let title = NSString::from_str(&format!("{} - VST3", plugin_info.name));
+            let title = NSString::from_str(&format!("{} - VST3", plugin_name));
             window.setTitle(&title);
 
             // A container view, sized to the editor, that the plugin attaches its view into.
@@ -269,13 +293,22 @@ impl PluginWindow {
                     Retained::as_ptr(&container_view) as *mut std::ffi::c_void
                 )
             };
-            self.plugin
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .open_editor(window_handle)?;
+            // Fit the container to the size the view reports before it is attached: JUCE 6.0 and
+            // older place their view from the container's height at attach time, and land offset
+            // when it shrinks after. A view with no size until it is attached keeps the
+            // placeholder until it is fitted below.
+            let fit = |(width, height): (i32, i32)| {
+                log::debug!("fitting the editor window to {width}x{height} before attach");
+                let size = NSSize::new(width as f64, height as f64);
+                container_view.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), size));
+                window.setContentSize(size);
+            };
+            let (width, height) = self.attach(window_handle, fit)?.unwrap_or((width, height));
 
             // Match the window to the editor size, then show and center it.
-            window.setContentSize(container_frame.size);
+            let size = NSSize::new(width as f64, height as f64);
+            container_view.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), size));
+            window.setContentSize(size);
             window.makeKeyAndOrderFront(None);
             window.center();
 
@@ -303,7 +336,7 @@ impl PluginWindow {
                 RegisterClassExW(&wc);
 
                 // Create window
-                let window_title = format!("{} - VST3\0", plugin_info.name);
+                let window_title = format!("{} - VST3\0", plugin_name);
                 let window_name = window_title.encode_utf16().collect::<Vec<u16>>();
 
                 // Calculate window size including borders
@@ -359,10 +392,14 @@ impl PluginWindow {
                 }
                 match plugin.open_editor(window_handle) {
                     Ok(()) => {
+                        let size = plugin.get_editor_size();
                         drop(plugin);
+                        self.native_window = Some(hwnd);
+                        if let Ok((width, height)) = size {
+                            self.resize_native_window(width, height);
+                        }
                         ShowWindow(hwnd, SW_SHOW);
                         UpdateWindow(hwnd);
-                        self.native_window = Some(hwnd);
                     }
                     Err(e) => {
                         drop(plugin);
@@ -395,40 +432,6 @@ impl PluginWindow {
                 .wait_for_reply(wm_delete_window_request)
                 .map_err(|e| Error::Other(format!("Failed to intern WM_DELETE_WINDOW: {e}")))?
                 .atom();
-
-            let net_wm_pid_cookie = connection.send_request(&xcb::x::InternAtom {
-                only_if_exists: false,
-                name: b"_NET_WM_PID",
-            });
-            let net_wm_pid = connection
-                .wait_for_reply(net_wm_pid_cookie)
-                .map_err(|e| Error::Other(format!("Failed to intern _NET_WM_PID: {e}")))?
-                .atom();
-            let net_wm_window_type_cookie = connection.send_request(&xcb::x::InternAtom {
-                only_if_exists: false,
-                name: b"_NET_WM_WINDOW_TYPE",
-            });
-            let net_wm_window_type = connection
-                .wait_for_reply(net_wm_window_type_cookie)
-                .map_err(|e| Error::Other(format!("Failed to intern _NET_WM_WINDOW_TYPE: {e}")))?
-                .atom();
-            let net_wm_window_type_dialog_cookie = connection.send_request(&xcb::x::InternAtom {
-                only_if_exists: false,
-                name: b"_NET_WM_WINDOW_TYPE_DIALOG",
-            });
-            let net_wm_window_type_dialog = connection
-                .wait_for_reply(net_wm_window_type_dialog_cookie)
-                .map_err(|e| Error::Other(format!("Failed to intern _NET_WM_WINDOW_TYPE_DIALOG: {e}")))?
-                .atom();
-            let net_wm_window_type_normal_cookie = connection.send_request(&xcb::x::InternAtom {
-                only_if_exists: false,
-                name: b"_NET_WM_WINDOW_TYPE_NORMAL",
-            });
-            let net_wm_window_type_normal = connection
-                .wait_for_reply(net_wm_window_type_normal_cookie)
-                .map_err(|e| Error::Other(format!("Failed to intern _NET_WM_WINDOW_TYPE_NORMAL: {e}")))?
-                .atom();
-
             let setup = connection.get_setup();
             let screen = setup
                 .roots()
@@ -451,18 +454,14 @@ impl PluginWindow {
                     value_list: &[
                         xcb::x::Cw::BackPixel(screen.white_pixel()),
                         xcb::x::Cw::EventMask(
-                            xcb::x::EventMask::KEY_PRESS
-                                | xcb::x::EventMask::KEY_RELEASE
-                                | xcb::x::EventMask::FOCUS_CHANGE
-                                | xcb::x::EventMask::STRUCTURE_NOTIFY
-                                | xcb::x::EventMask::SUBSTRUCTURE_NOTIFY,
+                            xcb::x::EventMask::EXPOSURE | xcb::x::EventMask::KEY_PRESS,
                         ),
                     ],
                 })
                 .map_err(|e| Error::Other(format!("Failed to create X11 window: {e}")))?;
 
             // Window title.
-            let title = format!("{} - VST3", plugin_info.name);
+            let title = format!("{} - VST3", plugin_name);
             connection.send_request(&xcb::x::ChangeProperty {
                 mode: xcb::x::PropMode::Replace,
                 window,
@@ -484,73 +483,49 @@ impl PluginWindow {
                 })
                 .map_err(|e| Error::Other(format!("Failed to enable X11 window close: {e}")))?;
 
-            // Match Carla's window attributes.
-            let pid = std::process::id();
-            connection.send_request(&xcb::x::ChangeProperty {
-                mode: xcb::x::PropMode::Replace,
-                window,
-                property: net_wm_pid,
-                r#type: xcb::x::ATOM_CARDINAL,
-                data: &[pid],
-            });
-            connection.send_request(&xcb::x::ChangeProperty {
-                mode: xcb::x::PropMode::Replace,
-                window,
-                property: net_wm_window_type,
-                r#type: xcb::x::ATOM_ATOM,
-                data: &[net_wm_window_type_dialog, net_wm_window_type_normal],
-            });
-            // Attach the plugin editor before mapping the window, like Carla.
-            let handle = crate::plugin::WindowHandle::from_x11(window.resource_id());
-            self.plugin
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .open_editor(handle)?;
-
-            // Query the editor size after attach, then resize the host window to match.
-            let (width, height) = self
-                .plugin
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get_editor_size()
-                .unwrap_or((width, height));
-            if width > 1 && height > 1 {
-                connection.send_request(&xcb::x::ConfigureWindow {
-                    window,
-                    value_list: &[
-                        xcb::x::ConfigWindow::Width(width as u32),
-                        xcb::x::ConfigWindow::Height(height as u32),
-                    ],
-                });
-            }
-
-            // Map the plugin's child window if it has already been created.
-            let qcookie = connection.send_request(&xcb::x::QueryTree { window });
-            let mapped_children = if let Ok(reply) = connection.wait_for_reply(qcookie) {
-                for &child in reply.children() {
-                    connection.send_request(&xcb::x::MapWindow { window: child });
-                }
-                !reply.children().is_empty()
-            } else {
-                false
-            };
-
-            // Show and raise the window only after the editor has been attached.
-            connection.send_request(&xcb::x::MapWindow { window });
-            connection.send_request(&xcb::x::ConfigureWindow {
-                window,
-                value_list: &[xcb::x::ConfigWindow::StackMode(xcb::x::StackMode::Above)],
-            });
+            // Attach the plugin editor to the unmapped window's X11 id, fit the window to it,
+            // and only then map it, so it first shows at the editor's size and not the
+            // placeholder's, as the macOS and Windows arms do.
             let _ = connection.flush();
+
+            let handle = crate::plugin::WindowHandle::from_x11(window.resource_id());
+            let size = self.attach(handle, |_| {})?;
 
             self.native_window = Some(XcbWindowState {
                 connection,
                 window,
                 wm_protocols,
                 wm_delete_window,
-                children_mapped: AtomicBool::new(mapped_children),
                 close_requested: AtomicBool::new(false),
+                children_mapped: AtomicBool::new(false),
             });
+            if let Ok((width, height)) = size {
+                self.resize_native_window(width, height);
+            }
+            // Map any child window the plugin already created, then show the host window.
+            let mapped_children = if let Some(state) = self.native_window.as_ref() {
+                let qcookie = state.connection.send_request(&xcb::x::QueryTree { window });
+                if let Ok(reply) = state.connection.wait_for_reply(qcookie) {
+                    let mut mapped = false;
+                    for &child in reply.children() {
+                        state.connection.send_request(&xcb::x::MapWindow { window: child });
+                        mapped = true;
+                    }
+                    if mapped {
+                        let _ = state.connection.flush();
+                    }
+                    !reply.children().is_empty()
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if let Some(state) = self.native_window.as_ref() {
+                state.children_mapped.store(mapped_children, Ordering::Release);
+                state.connection.send_request(&xcb::x::MapWindow { window });
+                let _ = state.connection.flush();
+            }
         }
 
         #[cfg(target_os = "android")]
@@ -593,6 +568,18 @@ impl PluginWindow {
             return Ok(());
         }
         self.service_native_window_events()?;
+        if let Some((link, _)) = &self.link {
+            let scale_result = self
+                .take_pending_scale_factor()
+                .map(|factor| link.set_editor_scale_factor(factor));
+            if let Some((width, height)) = link.take_editor_resize_request() {
+                self.resize_native_window(width, height);
+            }
+            return match scale_result {
+                Some(Err(error)) => Err(error),
+                _ => Ok(()),
+            };
+        }
         let Some(mut plugin) = self.try_lock_plugin() else {
             return Ok(());
         };
@@ -612,6 +599,35 @@ impl PluginWindow {
         match scale_result {
             Some(Err(error)) => Err(error),
             _ => Ok(()),
+        }
+    }
+
+    /// Attach the editor to `handle` and return the size it opened at: the plugin's own error
+    /// when it does not attach, the size query's when only that fails. `fit` is called with the
+    /// size the view reports before it is attached, when it reports a usable one.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn attach(
+        &self,
+        handle: crate::plugin::WindowHandle,
+        fit: impl FnOnce((i32, i32)),
+    ) -> Result<Result<(i32, i32)>> {
+        match &self.link {
+            Some((link, _)) => {
+                link.open_editor_fitting(handle, fit)?;
+                Ok(link
+                    .editor_size()
+                    .unwrap_or_else(|| Err(Error::Other("the editor closed".to_string()))))
+            }
+            None => {
+                let mut plugin = self.plugin.lock().unwrap_or_else(|p| p.into_inner());
+                // An in-process plugin opens through its link, under the lock as ever, so the
+                // window is fitted before the view is attached; an isolated one has no link.
+                match plugin.control_link() {
+                    Some(link) => link.open_editor_fitting(handle, fit)?,
+                    None => plugin.open_editor(handle)?,
+                }
+                Ok(plugin.get_editor_size())
+            }
         }
     }
 
@@ -764,11 +780,14 @@ impl PluginWindow {
         // A poisoned lock (an earlier panic on the audio thread) is recovered rather than
         // skipped, exactly as every other lock site here does: skipping it would destroy the
         // native window with the plugin's view still attached to it.
-        let _ = self
-            .plugin
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .close_editor();
+        let _ = match &self.link {
+            Some((link, _)) => link.close_editor(),
+            None => self
+                .plugin
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .close_editor(),
+        };
 
         // Then close the native window
         #[cfg(target_os = "macos")]

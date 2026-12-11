@@ -87,9 +87,9 @@ pub use audio::{
     ChannelLevel, InputSource, MediaType, PeakMeter, RmsWindow, SignalSource, SpeakerArrangement,
 };
 pub use discovery::{
-    discover_plugins_safe, get_detailed_plugin_info, probe_plugin_info_isolated, BusInfo,
-    BusLayout, ClassInfo, DetailedPluginInfo, FactoryInfo, PluginReport, SafeDiscoveryReport,
-    SafeDiscoverySkip, DEFAULT_PROBE_TIMEOUT,
+    discover_plugins_safe, get_detailed_plugin_info, list_plugin_classes,
+    probe_plugin_info_isolated, BusInfo, BusLayout, ClassInfo, DetailedPluginInfo, FactoryClasses,
+    FactoryInfo, PluginReport, SafeDiscoveryReport, SafeDiscoverySkip, DEFAULT_PROBE_TIMEOUT,
 };
 #[cfg(feature = "egui-widgets")]
 pub use embed::{EditorRect, EmbeddedEditor};
@@ -111,10 +111,11 @@ pub use playback::{
     RtAudioHandle,
 };
 pub use plugin::{
-    AutomationState, ContextMenuItem, DataExchangeBlock, HostNotification, OutputMidiConsumer,
-    ParameterEdit, ParameterEditKind, Plugin, PluginInfo, PluginPreset, PluginUnit, ProcessMode,
-    ProgramPitchName, ProgressKind, ProgressValue, RestartFlags, StateContext, TransportPosition,
-    WindowHandle,
+    AutomationState, BuiltCaches, CacheRebuild, ContextMenuItem, ControlLink, DataExchangeBlock,
+    HostNotification, OutputMidiConsumer, ParameterEdit, ParameterEditKind, Plugin, PluginInfo,
+    PluginPreset, PluginUnit, ProcessMode, ProgramPitchName, ProgressKind, ProgressValue,
+    ReplacedCaches, RestartFlags, StateContext, TransportPosition, WindowHandle,
+    PROGRAM_ATTRIBUTES,
 };
 pub use realtime::{RealtimePluginRunner, RtControl};
 pub use transport::{AutomationLane, BlockEvents, MidiClip, Timeline};
