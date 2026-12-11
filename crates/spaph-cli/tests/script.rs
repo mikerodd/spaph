@@ -803,7 +803,7 @@ fn session_save_creates_directory_and_script() {
     let text = std::fs::read_to_string(outdir.join("session.spaph")).unwrap();
     assert!(text.contains("plugin unload all"), "{text}");
     assert!(
-        text.contains("plugin preset load \"1\" \"plugin_1.fxp\""),
+        text.contains("plugin preset load \"p1\" \"plugin_1.fxp\""),
         "{text}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -842,7 +842,7 @@ fn session_save_emits_plugin_gain_not_volume() {
 
     let text = std::fs::read_to_string(outdir.join("session.spaph")).unwrap();
     assert!(
-        text.contains("plugin gain \"1\" 0.5"),
+        text.contains("plugin gain \"p1\" 0.5"),
         "expected plugin gain command, got:\n{text}"
     );
     assert!(
