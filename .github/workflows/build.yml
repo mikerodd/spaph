@@ -91,7 +91,7 @@ jobs:
           curl -L --fail -o asio_sdk.zip https://www.steinberg.net/asiosdk
           mkdir -p asio-sdk
           cd asio-sdk
-          unzip -q ../asio_sdk.zip
+          powershell -Command "Expand-Archive -Path '../asio_sdk.zip' -DestinationPath '.' -Force"
       - name: Build
         shell: bash
         env:
