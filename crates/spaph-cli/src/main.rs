@@ -558,7 +558,9 @@ fn scene_start(manifest: &Path) -> Result<()> {
                 p.display()
             )));
         }
-        sessions.push(p);
+        // Canonicalize so later comparisons (scene load) are path-stable regardless of
+        // how the user spells the relative path.
+        sessions.push(std::fs::canonicalize(&p).unwrap_or(p));
     }
 
     // Count max instances needed per identity across all sessions.
@@ -594,7 +596,7 @@ fn scene_start(manifest: &Path) -> Result<()> {
     }
 
     *SCENE_SESSIONS.lock().unwrap() = sessions;
-    *SCENE_MANIFEST_DIR.lock().unwrap() = Some(manifest_dir.to_path_buf());
+    *SCENE_MANIFEST_DIR.lock().unwrap() = Some(std::fs::canonicalize(manifest_dir).unwrap_or_else(|_| manifest_dir.to_path_buf()));
     SCENE_MODE.store(true, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
@@ -3351,11 +3353,12 @@ pub(crate) fn run_line(line: &str) -> bool {
                             match load_session(&name) {
                                 Ok(script_path) => {
                                     if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+                                        let canon = std::fs::canonicalize(&script_path).unwrap_or_else(|_| script_path.clone());
                                         let allowed = SCENE_SESSIONS
                                             .lock()
                                             .unwrap()
                                             .iter()
-                                            .any(|s| s == &script_path);
+                                            .any(|s| s == &canon);
                                         if !allowed {
                                             cmd_err!("session is not part of active scene");
                                         } else if let Err(msg) =
