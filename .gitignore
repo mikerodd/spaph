@@ -11,3 +11,7 @@ spaph-arm64
 /state/
 /dist/
 /persodoc//patches/
+/web/_site/
+/web/.jekyll-cache/
+/web/.bundle/
+/web/vendor/bundle/

@@ -283,6 +283,8 @@ use `--log-level debug`, and redirect the output to a file. On Windows,
 
 ## Documentation
 
+The project's GitHub Pages site is at <https://mikerodd.github.io/spaph/> (source in `web/`).
+
 Build the API docs, including private items, with source pages whose identifiers link to
 their definitions:
 
