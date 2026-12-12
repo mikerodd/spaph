@@ -88,10 +88,11 @@ jobs:
       - name: Download ASIO SDK
         shell: bash
         run: |
-          curl -L --fail -o asio_sdk.zip https://www.steinberg.net/asiosdk
+          curl -L --fail -o asio_sdk.zip https://download.steinberg.net/sdk_downloads/asiosdk_2.3.3_2019-06-14.zip
           mkdir -p asio-sdk
           cd asio-sdk
           powershell -Command "Expand-Archive -Path '../asio_sdk.zip' -DestinationPath '.' -Force"
+          mv asiosdk_* ASIOSDK
       - name: Build
         shell: bash
         env:
