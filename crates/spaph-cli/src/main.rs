@@ -524,7 +524,9 @@ fn collect_plugins_from_session(path: &Path) -> Result<Vec<PluginIdentity>> {
 
 fn scene_start(manifest: &Path) -> Result<()> {
     if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        scene_end();
+        return Err(SpaphError::Plugin(
+            "scene already active (use 'scene end' first)".into(),
+        ));
     }
     let manifest = if manifest.is_absolute() {
         manifest.to_path_buf()
