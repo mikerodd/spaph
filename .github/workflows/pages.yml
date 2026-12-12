@@ -51,6 +51,21 @@ jobs:
         run: |
           mkdir -p web/_site/rustdoc
           cp -R target/doc/. web/_site/rustdoc/
+          # rustdoc does not emit a top-level index.html for a workspace, so
+          # generate one linking to every documented crate.
+          {
+            echo '<!doctype html>'
+            echo '<html lang="en"><head><meta charset="utf-8">'
+            echo '<title>spaph — Rust API documentation</title></head><body>'
+            echo '<h1>spaph — Rust API documentation</h1><ul>'
+            for d in web/_site/rustdoc/*/; do
+              name="$(basename "$d")"
+              if [ -f "$d/index.html" ]; then
+                echo "<li><a href=\"./${name}/index.html\">${name}</a></li>"
+              fi
+            done
+            echo '</ul></body></html>'
+          } > web/_site/rustdoc/index.html
 
       - uses: actions/upload-pages-artifact@v3
         with:
