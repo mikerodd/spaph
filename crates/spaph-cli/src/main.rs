@@ -636,24 +636,11 @@ fn scene_end() {
     }
     ids = ordered;
 
-    // Tear down in bulk, in an order that lets the audio thread quiesce before any
-    // instance is dropped: close editors first, then remove every node from the audio
-    // graph (disarm_all + clear links), then MIDI, then drop the plugin instances.
-    // This avoids dangling references in the audio graph during teardown, which
-    // crashes plugins (e.g. amsynth) that access freed memory in effClose.
+    // Per-plugin unload (same path as `plugin unload all`), in reverse dependency
+    // order so that sinks are dropped before their sources.
     for id in &ids {
-        close_editor_window(*id);
+        let _ = unload_plugin(*id);
     }
-    spaph_audio::disarm_all();
-    spaph_audio::set_links(&[]);
-    for id in &ids {
-        let _ = disconnect_midi_filtered(None, Some(*id), None);
-    }
-    for id in &ids {
-        let mut mgr = manager().lock().unwrap();
-        let _ = mgr.unload(*id);
-    }
-    sync_links();
     manager().lock().unwrap().reset_next_id();
     SCENE_MODE.store(false, std::sync::atomic::Ordering::Relaxed);
     SCENE_SESSIONS.lock().unwrap().clear();
