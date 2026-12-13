@@ -214,6 +214,12 @@ pub struct Vst2Instance {
     sample_rate: f64,
 }
 
+impl Drop for Vst2Instance {
+    fn drop(&mut self) {
+        tracing::info!("vst2 lifecycle: dropping '{}' (id {}), effClose follows", self.info.name, self.fx_id);
+    }
+}
+
 unsafe impl Send for Vst2Instance {}
 
 impl SpaphPluginInstance for Vst2Instance {
@@ -237,9 +243,12 @@ impl SpaphPluginInstance for Vst2Instance {
         }
     }
     fn resume(&mut self) {
+        tracing::info!("vst2 lifecycle: effMainsChanged(on) '{}' (id {})", self.info.name, self.fx_id);
         self._instance.resume();
     }
-    fn deactivate(&mut self) {}
+    fn deactivate(&mut self) {
+        tracing::info!("vst2 lifecycle: deactivate (no effMainsChanged(off)) '{}' (id {})", self.info.name, self.fx_id);
+    }
     fn process(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]], num_frames: usize) {
         // Plugins may read input pointers even when they declare no inputs (Strum GS-2 does).
         // Never hand them an empty array: its pointer is dangling (8), and the plugin crashes
