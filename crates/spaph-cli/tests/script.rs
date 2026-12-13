@@ -907,7 +907,6 @@ fn session_round_trip_restores_plugin() {
 }
 
 #[test]
-#[test]
 fn midi_transpose_command_updates_and_resets() {
     let dir = scratch("transpose");
     std::fs::write(dir.join("s.spaph"), "midi transpose +2\nmidi transpose\nmidi transpose 0\nmidi transpose\n").unwrap();
@@ -963,6 +962,7 @@ fn session_save_emits_midi_transpose() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
 fn session_round_trip_restores_gain() {
     let plugin = "/usr/lib/vst/amsynth_vst.so";
     if !std::path::Path::new(plugin).exists() {
