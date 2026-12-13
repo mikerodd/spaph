@@ -30,8 +30,9 @@ pub struct LinuxModule {
     /// libloading Library handle. Never read directly, but MUST outlive the symbols below:
     /// `module_exit`/`get_factory_fn` are transmuted to `'static` and point into this
     /// library, so dropping it early would dangle them. Kept to own its lifetime.
+    /// Never dropped: the library stays mapped for the life of the process, see `Drop`.
     #[allow(dead_code)]
-    library: Library,
+    library: std::mem::ManuallyDrop<Library>,
     /// Path to the module
     path: std::path::PathBuf,
     /// ModuleExit function pointer (for cleanup)
@@ -138,7 +139,7 @@ impl LinuxModule {
             log::info!("Shared object loaded successfully: {}", path.display());
 
             Ok(LinuxModule {
-                library,
+                library: std::mem::ManuallyDrop::new(library),
                 path: path.to_path_buf(),
                 module_exit,
                 get_factory_fn,
@@ -178,10 +179,12 @@ impl Drop for LinuxModule {
                 log::warn!("ModuleExit returned false");
             }
 
-            // Step 2: Library will be automatically unloaded when dropped
-            log::debug!("Unloading shared object...");
-            // The Drop implementation of Library handles dlclose
-            log::debug!("Shared object unloaded");
+            // The library is intentionally not closed here. A plugin may leave threads running
+            // after ModuleExit (e.g. JUCE workers that it only signals to stop), and dlclose
+            // would unmap code they still execute. Their mappings must outlive them, so the
+            // library stays mapped until the process exits. Re-loading the same module only
+            // adds a reference to the existing mapping.
+            log::debug!("Shared object kept mapped: {}", self.path.display());
 
             log::debug!("=== Linux VST3 MODULE CLEANUP COMPLETE ===");
         }

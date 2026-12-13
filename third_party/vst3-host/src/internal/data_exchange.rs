@@ -184,6 +184,22 @@ unsafe impl Send for DataExchangeState {}
 unsafe impl Sync for DataExchangeState {}
 
 impl DataExchangeState {
+    /// Stop and join the dispatcher thread. Idempotent.
+    fn stop_worker(&self) {
+        self.worker_stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker_thread.get() {
+            worker.unpark();
+        }
+        if let Some(join) = self
+            .worker_join
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            let _ = join.join();
+        }
+    }
+
     pub fn new() -> Arc<Self> {
         let state = Arc::new(Self {
             queues: std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut())),
@@ -537,6 +553,7 @@ impl DataExchangeState {
     /// holds into the plugin has to go while the module is still loaded.
     pub fn shutdown(&self) {
         self.flush();
+        self.stop_worker();
         let ids: Vec<u32> = {
             let _lifecycle = self.lifecycle.lock().unwrap_or_else(|p| p.into_inner());
             self.queues
@@ -563,18 +580,7 @@ impl DataExchangeState {
 
 impl Drop for DataExchangeState {
     fn drop(&mut self) {
-        self.worker_stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker_thread.get() {
-            worker.unpark();
-        }
-        if let Some(join) = self
-            .worker_join
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()
-        {
-            let _ = join.join();
-        }
+        self.stop_worker();
         for cell in &self.queues {
             let ptr = cell.swap(ptr::null_mut(), Ordering::AcqRel);
             if !ptr.is_null() {
