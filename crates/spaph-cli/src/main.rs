@@ -607,13 +607,35 @@ fn scene_end() {
     if !SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    let ids: Vec<u32> = manager()
-        .lock()
-        .unwrap()
-        .list()
-        .iter()
-        .map(|p| p.id)
-        .collect();
+    let mgr = manager().lock().unwrap();
+    let links = mgr.links(); // (target, source): source feeds target
+    let mut ids: Vec<u32> = mgr.list().iter().map(|p| p.id).collect();
+    drop(mgr);
+
+    // Unload sinks (targets) before sources so that a plugin's dependencies
+    // are still alive when it is dropped. This prevents dangling references
+    // in plugins like amsynth that access freed memory during effClose.
+    let mut ordered = Vec::with_capacity(ids.len());
+    let mut remaining = ids.clone();
+    while !remaining.is_empty() {
+        let batch: Vec<u32> = remaining
+            .iter()
+            .copied()
+            .filter(|&id| {
+                !links.iter().any(|&(target, source)| source == id && remaining.contains(&target))
+            })
+            .collect();
+        if batch.is_empty() {
+            ordered.extend(remaining.drain(..));
+            break;
+        }
+        for id in &batch {
+            remaining.retain(|&x| x != *id);
+        }
+        ordered.extend(batch);
+    }
+    ids = ordered;
+
     // Tear down in bulk, in an order that lets the audio thread quiesce before any
     // instance is dropped: close editors first, then remove every node from the audio
     // graph (disarm_all + clear links), then MIDI, then drop the plugin instances.
