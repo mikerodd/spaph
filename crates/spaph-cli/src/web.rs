@@ -116,7 +116,7 @@ fn loaded_plugin_json(
 
 async fn list_loaded() -> impl IntoResponse {
     let mgr = crate::manager().lock().unwrap();
-    let list = mgr.list();
+    let list = mgr.list_armed();
     let audio_armed = spaph_audio::active_ids();
     let out: Vec<Value> = list
         .iter()
@@ -223,14 +223,9 @@ async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
         if let Value::Object(ref mut m) = obj {
             m.insert("plugin_id".into(), Value::String(requested_id));
         }
-        // `open_editor_window` takes the manager lock again, so release it first: the mutex is
-        // not reentrant and this whole closure runs on the console thread.
+        // `load_plugin` already opens the editor on the console thread, so do not open it again
+        // here. Re-opening would only produce "editor already open" warnings.
         drop(mgr);
-        // Show the plugin editor by default, like `plugin show`. A plugin without an editor (or
-        // a host that cannot open a window) must not fail the load itself.
-        if let Err(e) = crate::open_editor_window(id) {
-            tracing::warn!("could not open editor for plugin {}: {}", id, e);
-        }
         Ok(obj)
     })
     .await;

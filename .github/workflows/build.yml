@@ -37,11 +37,12 @@ jobs:
           cp config/spaph.linux.json dist/spaph-linux-x86_64/config/spaph.json
           cp packaging/linux/start.sh dist/spaph-linux-x86_64/start.sh
           chmod +x dist/spaph-linux-x86_64/start.sh
-          tar -C dist -czf spaph-linux-x86_64.tar.gz spaph-linux-x86_64
+          (cd dist && zip -r ../spaph-linux-x86_64.zip spaph-linux-x86_64)
+      # archive: false downloads the zip itself instead of wrapping it in another zip.
       - uses: actions/upload-artifact@v7
         with:
-          name: spaph-linux-x86_64
-          path: spaph-linux-x86_64.tar.gz
+          path: spaph-linux-x86_64.zip
+          archive: false
 
   linux-pipewire:
     runs-on: ubuntu-latest
@@ -69,11 +70,12 @@ jobs:
           cp config/spaph.linux.json dist/spaph-linux-x86_64-pipewire/config/spaph.json
           cp packaging/linux-pipewire/start.sh dist/spaph-linux-x86_64-pipewire/start.sh
           chmod +x dist/spaph-linux-x86_64-pipewire/start.sh
-          tar -C dist -czf spaph-linux-x86_64-pipewire.tar.gz spaph-linux-x86_64-pipewire
+          (cd dist && zip -r ../spaph-linux-x86_64-pipewire.zip spaph-linux-x86_64-pipewire)
+      # archive: false downloads the zip itself instead of wrapping it in another zip.
       - uses: actions/upload-artifact@v7
         with:
-          name: spaph-linux-x86_64-pipewire
-          path: spaph-linux-x86_64-pipewire.tar.gz
+          path: spaph-linux-x86_64-pipewire.zip
+          archive: false
 
   windows:
     runs-on: windows-latest
@@ -111,10 +113,11 @@ jobs:
           cp config/spaph.windows.json dist/spaph-windows-x86_64/config/spaph.json
           cp packaging/windows/start.bat dist/spaph-windows-x86_64/start.bat
           powershell -Command "Compress-Archive -Path 'dist/spaph-windows-x86_64' -DestinationPath 'spaph-windows-x86_64.zip' -Force"
+      # archive: false downloads the zip itself instead of wrapping it in another zip.
       - uses: actions/upload-artifact@v7
         with:
-          name: spaph-windows-x86_64
           path: spaph-windows-x86_64.zip
+          archive: false
 
   linux-arm64:
     runs-on: ubuntu-24.04-arm
@@ -143,8 +146,9 @@ jobs:
           cp config/spaph.linux.json dist/spaph-linux-aarch64/config/spaph.json
           cp packaging/linux-pipewire/start.sh dist/spaph-linux-aarch64/start.sh
           chmod +x dist/spaph-linux-aarch64/start.sh
-          tar -C dist -czf spaph-linux-aarch64.tar.gz spaph-linux-aarch64
+          (cd dist && zip -r ../spaph-linux-aarch64.zip spaph-linux-aarch64)
+      # archive: false downloads the zip itself instead of wrapping it in another zip.
       - uses: actions/upload-artifact@v7
         with:
-          name: spaph-linux-aarch64
-          path: spaph-linux-aarch64.tar.gz
+          path: spaph-linux-aarch64.zip
+          archive: false

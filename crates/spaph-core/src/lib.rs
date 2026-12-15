@@ -6,6 +6,7 @@ use spaph_plugin::{
 use spaph_types::{PluginFormat, Result, SpaphError};
 use spaph_vst2::Vst2Factory;
 use spaph_vst3::Vst3Factory;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -24,6 +25,7 @@ pub struct PluginSummary {
     pub num_outputs: u32,
     pub num_params: usize,
     pub path: PathBuf,
+    pub armed: bool,
 }
 
 /// MIDI event filter applied to a connection.
@@ -68,6 +70,12 @@ pub fn validate_alias(alias: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PluginIdentity {
+    pub path: PathBuf,
+    pub class_id: Option<String>,
+}
+
 pub struct LoadedPlugin {
     pub id: u32,
     pub alias: Option<String>,
@@ -81,11 +89,15 @@ pub struct LoadedPlugin {
     pub midi_queue: std::sync::Arc<std::sync::Mutex<Vec<spaph_types::MidiEvent>>>,
     pub gain: std::sync::Arc<std::sync::Mutex<f32>>,
     pub midi_connections: Vec<MidiConnection>,
+    /// Armed plugins participate in MIDI/audio/UI. Pool plugins are loaded but inactive.
+    pub armed: bool,
 }
 
 pub struct PluginManager {
     plugins: Vec<LoadedPlugin>,
     next_id: AtomicU32,
+    /// Pool stacks keyed by plugin identity. IDs are for instances currently in the pool.
+    pool: HashMap<PluginIdentity, Vec<u32>>,
 }
 
 impl PluginManager {
@@ -93,6 +105,7 @@ impl PluginManager {
         Self {
             plugins: Vec::new(),
             next_id: AtomicU32::new(1),
+            pool: HashMap::new(),
         }
     }
 
@@ -117,7 +130,7 @@ impl PluginManager {
     /// Load a plugin, optionally giving it an alias usable in place of its id.
     /// The alias is validated and checked for uniqueness before the plugin is loaded.
     pub fn load_as(&mut self, path: &Path, alias: Option<&str>) -> Result<u32> {
-        self.load_as_with_class(path, alias, None)
+        self.load_as_with_class(path, alias, None, true)
     }
 
     pub fn load_as_with_class(
@@ -125,6 +138,7 @@ impl PluginManager {
         path: &Path,
         alias: Option<&str>,
         class_id: Option<&str>,
+        armed: bool,
     ) -> Result<u32> {
         if let Some(a) = alias {
             validate_alias(a)?;
@@ -151,6 +165,7 @@ impl PluginManager {
             midi_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             gain: std::sync::Arc::new(std::sync::Mutex::new(1.0)),
             midi_connections: Vec::new(),
+            armed,
         });
         Ok(id)
     }
@@ -162,6 +177,11 @@ impl PluginManager {
             .position(|p| p.id == id)
             .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
         self.plugins.remove(pos);
+        // Remove from any pool stack.
+        for stack in self.pool.values_mut() {
+            stack.retain(|&x| x != id);
+        }
+        self.pool.retain(|_, v| !v.is_empty());
         // Links that used this plugin as a source now have no input.
         for p in self.plugins.iter_mut() {
             if p.input_from == Some(id) {
@@ -169,6 +189,124 @@ impl PluginManager {
             }
         }
         Ok(())
+    }
+
+    pub fn identity_of(&self, id: u32) -> Option<PluginIdentity> {
+        self.plugins
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| PluginIdentity {
+                path: p.path.clone(),
+                class_id: p.class_id.clone(),
+            })
+    }
+
+    pub fn pool_stack(&self, identity: &PluginIdentity) -> &[u32] {
+        self.pool.get(identity).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    pub fn pool_count(&self, identity: &PluginIdentity) -> usize {
+        self.pool.get(identity).map(|v| v.len()).unwrap_or(0)
+    }
+
+    pub fn pop_pool(&mut self, identity: &PluginIdentity) -> Option<u32> {
+        self.pool.get_mut(identity).and_then(Vec::pop)
+    }
+
+    pub fn push_pool(&mut self, id: u32) {
+        if let Some(identity) = self.identity_of(id) {
+            self.pool.entry(identity).or_default().push(id);
+        }
+    }
+
+    pub fn arm(&mut self, id: u32, alias: Option<&str>) -> Result<()> {
+        if let Some(a) = alias {
+            validate_alias(a)?;
+            if self
+                .plugins
+                .iter()
+                .any(|p| p.id != id && p.alias.as_deref() == Some(a))
+            {
+                return Err(SpaphError::Plugin(format!("alias '{}' already in use", a)));
+            }
+        }
+        let p = self
+            .plugins
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
+        if !p.armed {
+            p.armed = true;
+            if let Some(a) = alias {
+                p.alias = Some(a.to_string());
+            }
+            // Remove from pool stacks when arming.
+            for stack in self.pool.values_mut() {
+                stack.retain(|&x| x != id);
+            }
+            self.pool.retain(|_, v| !v.is_empty());
+            if let Ok(mut inst) = p.instance.lock() {
+                let _ = inst.activate();
+            }
+        } else if let Some(a) = alias {
+            p.alias = Some(a.to_string());
+        }
+        Ok(())
+    }
+
+    pub fn ready(&mut self, id: u32) -> Result<()> {
+        let p = self
+            .plugins
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
+        if p.armed {
+            p.armed = false;
+            p.alias = None;
+            p.midi_connections.clear();
+            if p.input_from.take().is_some() {}
+            let id_copy = id;
+            // clear downstream links after releasing the mutable borrow
+            let _ = p;
+            for other in self.plugins.iter_mut() {
+                if other.input_from == Some(id_copy) {
+                    other.input_from = None;
+                }
+            }
+            // reactivate borrow to deactivate
+            if let Some(p) = self.plugins.iter_mut().find(|p| p.id == id_copy) {
+                if let Ok(mut inst) = p.instance.lock() {
+                    inst.deactivate();
+                }
+                let identity = PluginIdentity {
+                    path: p.path.clone(),
+                    class_id: p.class_id.clone(),
+                };
+                self.pool.entry(identity).or_default().push(id_copy);
+            }
+            return Ok(());
+        }
+        Ok(())
+    }
+
+    pub fn list_armed(&self) -> Vec<PluginSummary> {
+        self.list().into_iter().filter(|p| {
+            self.plugins
+                .iter()
+                .find(|lp| lp.id == p.id)
+                .map(|lp| lp.armed)
+                .unwrap_or(false)
+        }).collect()
+    }
+
+    pub fn list_pool(&self) -> Vec<PluginSummary> {
+        self.list().into_iter().filter(|p| {
+            self.plugins
+                .iter()
+                .find(|lp| lp.id == p.id)
+                .map(|lp| !lp.armed)
+                .unwrap_or(false)
+        }).collect()
     }
 
     fn position_of(&self, id: u32) -> Option<usize> {
@@ -272,6 +410,7 @@ impl PluginManager {
                 num_outputs: p.info.num_outputs,
                 num_params: p.info.params.len(),
                 path: p.path.clone(),
+                armed: p.armed,
             })
             .collect()
     }
@@ -425,6 +564,7 @@ impl PluginManager {
     /// Remove every plugin and return them, so the caller decides when they are dropped.
     /// Dropping a plugin runs its full VST3/VST2 teardown.
     pub fn take_all(&mut self) -> Vec<LoadedPlugin> {
+        self.pool.clear();
         std::mem::take(&mut self.plugins)
     }
 
@@ -525,8 +665,50 @@ mod tests {
             midi_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             gain: std::sync::Arc::new(std::sync::Mutex::new(1.0)),
             midi_connections: Vec::new(),
+            armed: true,
         });
         id
+    }
+
+    #[test]
+    fn ready_moves_plugin_to_pool() {
+        let mut mgr = PluginManager::new();
+        let id = insert_mock(&mut mgr);
+        assert!(mgr.ready(id).is_ok());
+        let p = mgr.list().into_iter().find(|p| p.id == id).unwrap();
+        assert!(!p.armed);
+        assert_eq!(mgr.pool_count(&PluginIdentity {
+            path: PathBuf::from("/mock"),
+            class_id: None,
+        }), 1);
+    }
+
+    #[test]
+    fn arm_plugin_sets_armed() {
+        let mut mgr = PluginManager::new();
+        let id = insert_mock(&mut mgr);
+        mgr.ready(id).unwrap();
+        assert!(mgr.arm(id, Some("synth")).is_ok());
+        let p = mgr.list().into_iter().find(|p| p.id == id).unwrap();
+        assert!(p.armed);
+        assert_eq!(p.alias.as_deref(), Some("synth"));
+        assert_eq!(mgr.pool_count(&PluginIdentity {
+            path: PathBuf::from("/mock"),
+            class_id: None,
+        }), 0);
+    }
+
+    #[test]
+    fn pop_pool_returns_instance() {
+        let mut mgr = PluginManager::new();
+        let id = insert_mock(&mut mgr);
+        mgr.ready(id).unwrap();
+        let ident = PluginIdentity {
+            path: PathBuf::from("/mock"),
+            class_id: None,
+        };
+        assert_eq!(mgr.pop_pool(&ident), Some(id));
+        assert_eq!(mgr.pop_pool(&ident), None);
     }
 
     #[test]

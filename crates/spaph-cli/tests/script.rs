@@ -803,7 +803,7 @@ fn session_save_creates_directory_and_script() {
     let text = std::fs::read_to_string(outdir.join("session.spaph")).unwrap();
     assert!(text.contains("plugin unload all"), "{text}");
     assert!(
-        text.contains("plugin preset load \"1\" \"plugin_1.fxp\""),
+        text.contains("plugin preset load \"p1\" \"plugin_1.fxp\""),
         "{text}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -842,7 +842,7 @@ fn session_save_emits_plugin_gain_not_volume() {
 
     let text = std::fs::read_to_string(outdir.join("session.spaph")).unwrap();
     assert!(
-        text.contains("plugin gain \"1\" 0.5"),
+        text.contains("plugin gain \"p1\" 0.5"),
         "expected plugin gain command, got:\n{text}"
     );
     assert!(
@@ -907,7 +907,6 @@ fn session_round_trip_restores_plugin() {
 }
 
 #[test]
-#[test]
 fn midi_transpose_command_updates_and_resets() {
     let dir = scratch("transpose");
     std::fs::write(dir.join("s.spaph"), "midi transpose +2\nmidi transpose\nmidi transpose 0\nmidi transpose\n").unwrap();
@@ -963,6 +962,7 @@ fn session_save_emits_midi_transpose() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
 fn session_round_trip_restores_gain() {
     let plugin = "/usr/lib/vst/amsynth_vst.so";
     if !std::path::Path::new(plugin).exists() {

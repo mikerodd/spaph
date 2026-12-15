@@ -5,7 +5,7 @@ use clap::{Parser, ValueEnum};
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
 use spaph_config::{Config, Overrides, ScriptLine};
-use spaph_core::{MidiEventFilter, PluginManager};
+use spaph_core::{MidiEventFilter, PluginIdentity, PluginManager};
 use spaph_midi::{self, MidiEvent};
 use spaph_types::{Result, SpaphError};
 use std::path::Path;
@@ -126,6 +126,12 @@ static CMD_ERROR: AtomicBool = AtomicBool::new(false);
 pub(crate) static CONFIG_DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
 /// Exact config file selected by `--config` or discovered at startup.
 pub(crate) static CONFIG_FILE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+pub(crate) static SCENE_MODE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+pub(crate) static SCENE_SESSIONS: std::sync::Mutex<Vec<PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
+pub(crate) static SCENE_MANIFEST_DIR: std::sync::Mutex<Option<PathBuf>> =
+    std::sync::Mutex::new(None);
 
 pub(crate) fn exe_dir() -> PathBuf {
     std::env::current_exe()
@@ -288,6 +294,28 @@ pub(crate) fn load_plugin(
     alias: Option<&str>,
     auto: bool,
 ) -> Result<u32> {
+    if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        let path = path.clone();
+        let identity = PluginIdentity {
+            path: path.clone(),
+            class_id: class_id.map(|s| s.to_string()),
+        };
+        let mut mgr = manager().lock().unwrap();
+        let id = mgr
+            .pop_pool(&identity)
+            .ok_or_else(|| {
+                SpaphError::Plugin(format!("no pooled plugin for {}", path.display()))
+            })?;
+        mgr.arm(id, alias)?;
+        let instance = mgr.get_instance(id);
+        drop(mgr);
+        if let Some(inst) = instance {
+            let _ = inst.lock().unwrap().activate();
+        }
+        println!("armed plugin #{}{}", id, alias.map(|a| format!(" as {}", a)).unwrap_or_default());
+        return Ok(id);
+    }
+
     // Allow loading by name from the scanned index.
     let (path, class_id) = if !path.exists() && path.components().count() == 1 {
         let text = std::fs::read_to_string(plugin_index_path()).unwrap_or_default();
@@ -318,7 +346,7 @@ pub(crate) fn load_plugin(
     let id = manager()
         .lock()
         .unwrap()
-        .load_as_with_class(&path, alias, class_id.as_deref())?;
+        .load_as_with_class(&path, alias, class_id.as_deref(), true)?;
     tracing::info!("load: plugin registered as #{}", id);
     let mgr = manager().lock().unwrap();
     let summary = mgr.list().into_iter().find(|s| s.id == id).unwrap();
@@ -329,13 +357,23 @@ pub(crate) fn load_plugin(
     println!("Inputs:  {}", summary.num_inputs);
     println!("Outputs: {}", summary.num_outputs);
     println!("Params:  {}", summary.num_params);
+    // Activate the plugin before opening its editor: some plugins (e.g. sforzando) only paint
+    // their UI correctly once processing has been started.
+    if let Some(inst) = manager().lock().unwrap().get_instance(id) {
+        let _ = inst.lock().unwrap().activate();
+    }
     // Show the plugin editor by default, like `plugin show`. Failure (no GUI, or no display)
     // must not fail the load itself.
     match open_editor_window(id) {
-        Ok(()) => println!(
-            "editor opened for plugin {} (plugin hide {} closes it)",
-            id, id
-        ),
+        Ok(()) => {
+            // Service the new window once immediately so it is painted without waiting for the
+            // next console-loop tick.
+            pump_editors();
+            println!(
+                "editor opened for plugin {} (plugin hide {} closes it)",
+                id, id
+            );
+        }
         Err(e) => eprintln!("warning: could not open editor for plugin {}: {}", id, e),
     }
     // Auto-connect defaults only when explicitly requested (`auto`), so scripts and
@@ -458,6 +496,157 @@ fn load_session(name: &Path) -> Result<PathBuf> {
     )))
 }
 
+fn collect_plugins_from_session(path: &Path) -> Result<Vec<PluginIdentity>> {
+    let text = std::fs::read_to_string(path).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let parts = split_args(line);
+        if parts.len() >= 3 && parts[0] == "plugin" && parts[1] == "load" {
+            let raw = parts[2].as_str();
+            let (path_str, class_id) = match raw.split_once(',') {
+                Some((p, c)) => (p.to_string(), Some(c.to_string())),
+                None => (raw.to_string(), None),
+            };
+            let p = PathBuf::from(&path_str);
+            let p = if p.is_absolute() {
+                p
+            } else {
+                path.parent().unwrap_or(Path::new(".")).join(p)
+            };
+            out.push(PluginIdentity {
+                path: p,
+                class_id,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn scene_start(manifest: &Path) -> Result<()> {
+    if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(SpaphError::Plugin(
+            "scene already active (use 'scene end' first)".into(),
+        ));
+    }
+    let manifest = if manifest.is_absolute() {
+        manifest.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_default()
+            .join(manifest)
+    };
+    let text = std::fs::read_to_string(&manifest).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+    let sessions_arr = v
+        .get("sessions")
+        .and_then(|x| x.as_array())
+        .ok_or_else(|| SpaphError::Plugin("scene manifest missing sessions".into()))?;
+    let manifest_dir = manifest.parent().unwrap_or(Path::new("."));
+    let mut sessions = Vec::new();
+    for s in sessions_arr {
+        let s = s
+            .as_str()
+            .ok_or_else(|| SpaphError::Plugin("invalid session path".into()))?;
+        let p = manifest_dir.join(s);
+        let p = if p.is_dir() {
+            p.join("session.spaph")
+        } else {
+            p
+        };
+        if !p.exists() {
+            return Err(SpaphError::Plugin(format!(
+                "session not found: {}",
+                p.display()
+            )));
+        }
+        // Canonicalize so later comparisons (scene load) are path-stable regardless of
+        // how the user spells the relative path.
+        sessions.push(std::fs::canonicalize(&p).unwrap_or(p));
+    }
+
+    // Count max instances needed per identity across all sessions.
+    let mut counts: std::collections::HashMap<PluginIdentity, usize> =
+        std::collections::HashMap::new();
+    for sp in &sessions {
+        let identities = collect_plugins_from_session(sp)?;
+        let mut per: std::collections::HashMap<PluginIdentity, usize> =
+            std::collections::HashMap::new();
+        for id in identities {
+            *per.entry(id).or_default() += 1;
+        }
+        for (id, n) in per {
+            let e = counts.entry(id).or_default();
+            *e = (*e).max(n);
+        }
+    }
+
+    // Load pool instances.
+    {
+        let mut mgr = manager().lock().unwrap();
+        for (identity, count) in &counts {
+            for _ in 0..*count {
+                let id = mgr.load_as_with_class(
+                    &identity.path,
+                    None,
+                    identity.class_id.as_deref(),
+                    false,
+                )?;
+                mgr.push_pool(id);
+            }
+        }
+    }
+
+    *SCENE_SESSIONS.lock().unwrap() = sessions;
+    *SCENE_MANIFEST_DIR.lock().unwrap() = Some(std::fs::canonicalize(manifest_dir).unwrap_or_else(|_| manifest_dir.to_path_buf()));
+    SCENE_MODE.store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+fn scene_end() {
+    if !SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mgr = manager().lock().unwrap();
+    let links = mgr.links(); // (target, source): source feeds target
+    let mut ids: Vec<u32> = mgr.list().iter().map(|p| p.id).collect();
+    drop(mgr);
+
+    // Unload sinks (targets) before sources so that a plugin's dependencies
+    // are still alive when it is dropped. This prevents dangling references
+    // in plugins like amsynth that access freed memory during effClose.
+    let mut ordered = Vec::with_capacity(ids.len());
+    let mut remaining = ids.clone();
+    while !remaining.is_empty() {
+        let batch: Vec<u32> = remaining
+            .iter()
+            .copied()
+            .filter(|&id| {
+                !links.iter().any(|&(target, source)| source == id && remaining.contains(&target))
+            })
+            .collect();
+        if batch.is_empty() {
+            ordered.extend(remaining.drain(..));
+            break;
+        }
+        for id in &batch {
+            remaining.retain(|&x| x != *id);
+        }
+        ordered.extend(batch);
+    }
+    ids = ordered;
+
+    // Per-plugin unload (same path as `plugin unload all`), in reverse dependency
+    // order so that sinks are dropped before their sources.
+    for id in &ids {
+        let _ = unload_plugin(*id);
+    }
+    manager().lock().unwrap().reset_next_id();
+    SCENE_MODE.store(false, std::sync::atomic::Ordering::Relaxed);
+    SCENE_SESSIONS.lock().unwrap().clear();
+    *SCENE_MANIFEST_DIR.lock().unwrap() = None;
+}
+
 /// Save the current session (plugins + connections + state).
 ///
 /// Creates `<dir>/session.spaph` plus one preset file per plugin (`plugin_<n>.fxp` /
@@ -508,10 +697,10 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
     let mgr = manager().lock().unwrap();
     let plugins = mgr.list();
 
-    // Map old (session) ids to new 1-based ids used after `plugin unload all`.
-    let mut id_map: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    // Map old (session) ids to aliases used after `plugin unload all`.
+    let mut id_map: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
     for (i, p) in plugins.iter().enumerate() {
-        id_map.insert(p.id, (i + 1) as u32);
+        id_map.insert(p.id, format!("p{}", i + 1));
     }
 
     // Save each plugin's state to a sidecar file.
@@ -528,7 +717,7 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
             let inst = inst.lock().unwrap();
             match inst.save_preset_file(&fpath) {
                 Ok(_) => {
-                    preset_lines.push(format!("plugin preset load \"{}\" \"{}\"", i + 1, fname))
+                    preset_lines.push(format!("plugin preset load \"p{}\" \"{}\"", i + 1, fname))
                 }
                 Err(e) => eprintln!("warning: could not save state for plugin {}: {}", p.id, e),
             }
@@ -540,17 +729,14 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
     lines.push("plugin unload all".to_string());
     lines.push(String::new());
 
-    for p in &plugins {
+    for (i, p) in plugins.iter().enumerate() {
         let path_str = p.path.display().to_string();
         let load_arg = match &p.class_id {
             Some(c) => format!("{},{}", path_str, c),
             None => path_str,
         };
-        if let Some(alias) = &p.alias {
-            lines.push(format!("plugin load \"{}\" as \"{}\"", load_arg, alias));
-        } else {
-            lines.push(format!("plugin load \"{}\"", load_arg));
-        }
+        let session_alias = p.alias.clone().unwrap_or_else(|| format!("p{}", i + 1));
+        lines.push(format!("plugin load \"{}\" as \"{}\"", load_arg, session_alias));
     }
 
     if !preset_lines.is_empty() {
@@ -561,7 +747,7 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
     let links = mgr.links();
     let mut link_lines: Vec<String> = Vec::new();
     for (dst, src) in &links {
-        if let (Some(&ns), Some(&nd)) = (id_map.get(src), id_map.get(dst)) {
+        if let (Some(ns), Some(nd)) = (id_map.get(src), id_map.get(dst)) {
             link_lines.push(format!("plugin connect \"{}\" \"{}\"", ns, nd));
         }
     }
@@ -579,7 +765,7 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
     let mut midi_lines: Vec<String> = Vec::new();
     for p in &plugins {
         for c in mgr.midi_connections(p.id) {
-            let nid = id_map[&p.id];
+            let nid = &id_map[&p.id];
             let mut line = format!("midi connect \"{}\" \"{}\"", c.port, nid);
             if let Some((lo, hi)) = c.note_range {
                 line.push_str(&format!(" only {}-{}", note_name(lo), note_name(hi)));
@@ -608,7 +794,7 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
     let mut audio_lines: Vec<String> = Vec::new();
     for p in &plugins {
         if spaph_audio::active_ids().contains(&p.id) {
-            let nid = id_map[&p.id];
+            let nid = &id_map[&p.id];
             audio_lines.push(format!("audio connect \"{}\"", nid));
         }
     }
@@ -621,7 +807,7 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
     for p in &plugins {
         let g = mgr.get_gain(p.id).unwrap_or(1.0);
         if (g - 1.0).abs() > 1e-6 {
-            let nid = id_map[&p.id];
+            let nid = &id_map[&p.id];
             vol_lines.push(format!("plugin gain \"{}\" {}", nid, g));
         }
     }
@@ -1758,6 +1944,36 @@ fn disconnect_plugin(dst: u32) -> std::result::Result<(), String> {
 
 /// `plugin unload all`: unload every plugin, reporting each failure.
 fn unload_all_plugins() {
+    if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        let ids: Vec<u32> = manager()
+            .lock()
+            .unwrap()
+            .list()
+            .iter()
+            .filter(|p| p.armed)
+            .map(|p| p.id)
+            .collect();
+        if ids.is_empty() {
+            println!("no armed plugins to move to pool");
+            return;
+        }
+        let mut moved = 0;
+        for id in ids {
+            let mut mgr = manager().lock().unwrap();
+            if mgr.ready(id).is_ok() {
+                moved += 1;
+            }
+            drop(mgr);
+            let _ = spaph_audio::disarm(id);
+            let _ = close_editor_window(id);
+        }
+        let mgr = manager().lock().unwrap();
+        spaph_audio::set_links(&mgr.links());
+        drop(mgr);
+        println!("moved {} plugin(s) to pool", moved);
+        return;
+    }
+
     let ids: Vec<u32> = manager()
         .lock()
         .unwrap()
@@ -1774,7 +1990,7 @@ fn unload_all_plugins() {
     for id in ids {
         match unload_plugin(id) {
             Ok(()) => unloaded += 1,
-            Err(e) => cmd_err!("error: plugin {}: {}", id, e),
+            Err(e) => cmd_err!("plugin {}: {}", id, e),
         }
     }
     println!("unloaded {} plugin(s)", unloaded);
@@ -1919,7 +2135,8 @@ fn open_editor_window(pid: u32) -> std::result::Result<(), String> {
         return Err("plugin show/hide must be used from the console or a script".into());
     }
     if editors().lock().unwrap().contains_key(&pid) {
-        return Err(format!("editor for plugin {} is already open", pid));
+        // Idempotent: opening an already-open editor is a no-op.
+        return Ok(());
     }
     let inst = manager()
         .lock()
@@ -2177,9 +2394,31 @@ pub(crate) fn run_line(line: &str) -> bool {
                             if let Err(e) = list_available(pattern) {
                                 cmd_err!("error: {}", e);
                             }
-                        } else if sub.is_none() {
+                        } else if sub == Some("pool") {
+                            let mgr = manager().lock().unwrap();
+                            let list = mgr.list_pool();
+                            drop(mgr);
+                            if list.is_empty() {
+                                println!("(no pooled plugins)");
+                            } else {
+                                for p in list {
+                                    println!("  #{} {}", p.id, p.name);
+                                }
+                            }
+                        } else if sub == Some("all") {
                             let mgr = manager().lock().unwrap();
                             let list = mgr.list();
+                            drop(mgr);
+                            if list.is_empty() {
+                                println!("(no plugins loaded)");
+                            } else {
+                                for p in list {
+                                    println!("  #{} {}{}", p.id, p.name, if p.armed { " (armed)" } else { " (pool)" });
+                                }
+                            }
+                        } else if sub.is_none() || sub == Some("armed") {
+                            let mgr = manager().lock().unwrap();
+                            let list: Vec<_> = mgr.list().into_iter().filter(|p| p.armed).collect();
                             // snapshot midi connections and audio armed status
                             let midi_info: Vec<(u32, Vec<spaph_core::MidiConnection>)> = list
                                 .iter()
@@ -2188,7 +2427,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                             let audio_armed = spaph_audio::active_ids();
                             drop(mgr);
                             if list.is_empty() {
-                                println!("(no plugins loaded)");
+                                println!("(no armed plugins)");
                             } else {
                                 for p in list {
                                     let midi = midi_info
@@ -2322,6 +2561,100 @@ pub(crate) fn run_line(line: &str) -> bool {
                                 cmd_err!("plugin {} has no open editor", pid);
                             } else {
                                 cmd_err!("plugin {} not found", pid);
+                            }
+                        } else {
+                            cmd_err!("invalid plugin id or alias");
+                        }
+                    }
+                    "arm" => {
+                        if parts.len() < 3 {
+                            cmd_err!("usage: plugin arm <plugin_id> [as <alias>]");
+                        } else if let Some(pid) = resolve_plugin_arg(&parts[2]) {
+                            let alias = if parts.len() >= 5 && parts[3] == "as" {
+                                Some(parts[4].as_str())
+                            } else {
+                                None
+                            };
+                            let mut mgr = manager().lock().unwrap();
+                            match mgr.arm(pid, alias) {
+                                Ok(()) => {
+                                    drop(mgr);
+                                    println!("plugin {} armed", pid);
+                                }
+                                Err(e) => {
+                                    drop(mgr);
+                                    cmd_err!("error: {}", e);
+                                }
+                            }
+                        } else {
+                            cmd_err!("invalid plugin id or alias");
+                        }
+                    }
+                    "ready" => {
+                        // plugin ready <plugin_id> [show]
+                        if parts.len() < 3 {
+                            cmd_err!("usage: plugin ready <plugin_id> [show]");
+                        } else if let Some(pid) = resolve_plugin_arg(&parts[2]) {
+                            let keep_editor = parts.get(3).map(|s| s == "show").unwrap_or(false);
+                            let mut mgr = manager().lock().unwrap();
+                            match mgr.ready(pid) {
+                                Ok(()) => {
+                                    // clear audio and plugin-to-plugin links involving this plugin
+                                    let links = mgr.links();
+                                    let filtered: Vec<(u32, u32)> = links
+                                        .into_iter()
+                                        .filter(|(t, s)| *t != pid && *s != pid)
+                                        .collect();
+                                    drop(mgr);
+                                    let _ = spaph_audio::disarm(pid);
+                                    spaph_audio::set_links(&filtered);
+                                    if !keep_editor {
+                                        let _ = close_editor_window(pid);
+                                    } else {
+                                        let _ = open_editor_window(pid);
+                                    }
+                                    println!("plugin {} ready", pid);
+                                }
+                                Err(e) => {
+                                    drop(mgr);
+                                    cmd_err!("error: {}", e);
+                                }
+                            }
+                        } else {
+                            cmd_err!("invalid plugin id or alias");
+                        }
+                    }
+                    "toggle" => {
+                        if parts.len() < 3 {
+                            cmd_err!("usage: plugin toggle <plugin_id> [armed|ready]");
+                        } else if let Some(pid) = resolve_plugin_arg(&parts[2]) {
+                            let target = parts.get(3).map(|s| s.as_str()).unwrap_or("ready");
+                            let mut mgr = manager().lock().unwrap();
+                            let _is_armed = mgr.list().iter().any(|p| p.id == pid && p.armed);
+                            let res = if target == "armed" {
+                                mgr.arm(pid, None)
+                            } else {
+                                mgr.ready(pid)
+                            };
+                            match res {
+                                Ok(()) => {
+                                    let links = mgr.links();
+                                    drop(mgr);
+                                    if target != "armed" {
+                                        let filtered: Vec<(u32, u32)> = links
+                                            .into_iter()
+                                            .filter(|(t, s)| *t != pid && *s != pid)
+                                            .collect();
+                                        let _ = spaph_audio::disarm(pid);
+                                        spaph_audio::set_links(&filtered);
+                                        let _ = close_editor_window(pid);
+                                    }
+                                    println!("plugin {} {}", pid, target);
+                                }
+                                Err(e) => {
+                                    drop(mgr);
+                                    cmd_err!("error: {}", e);
+                                }
                             }
                         } else {
                             cmd_err!("invalid plugin id or alias");
@@ -2962,6 +3295,40 @@ pub(crate) fn run_line(line: &str) -> bool {
                 }
             }
         }
+        "scene" => {
+            if parts.len() < 2 {
+                cmd_err!("usage: scene <start|end|list> ...");
+            } else {
+                match parts[1].as_str() {
+                    "start" => {
+                        if parts.len() < 3 {
+                            cmd_err!("usage: scene start <manifest>");
+                        } else {
+                            let manifest = PathBuf::from(&parts[2]);
+                            match scene_start(&manifest) {
+                                Ok(()) => println!("scene started"),
+                                Err(e) => cmd_err!("error: {}", e),
+                            }
+                        }
+                    }
+                    "end" => {
+                        scene_end();
+                        println!("scene ended");
+                    }
+                    "list" => {
+                        let sessions = SCENE_SESSIONS.lock().unwrap();
+                        if sessions.is_empty() {
+                            println!("(no active scene)");
+                        } else {
+                            for s in sessions.iter() {
+                                println!("  {}", s.display());
+                            }
+                        }
+                    }
+                    other => cmd_err!("unknown scene action: {}", other),
+                }
+            }
+        }
         "session" => {
             if parts.len() < 2 {
                 cmd_err!("usage: session <save|overwrite|load> ...");
@@ -2997,10 +3364,35 @@ pub(crate) fn run_line(line: &str) -> bool {
                         } else if let Err(e) = validate_session_name(Path::new(&parts[2])) {
                             cmd_err!("{}", e);
                         } else {
-                            let name = PathBuf::from(&parts[2]);
+                            let mut name = PathBuf::from(&parts[2]);
+                            if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed)
+                                && !name.is_absolute()
+                                && !name.exists()
+                            {
+                                if let Some(dir) = SCENE_MANIFEST_DIR.lock().unwrap().clone() {
+                                    let cand = dir.join(&name);
+                                    if cand.exists() {
+                                        name = cand;
+                                    }
+                                }
+                            }
                             match load_session(&name) {
                                 Ok(script_path) => {
-                                    if let Err(msg) =
+                                    if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+                                        let canon = std::fs::canonicalize(&script_path).unwrap_or_else(|_| script_path.clone());
+                                        let allowed = SCENE_SESSIONS
+                                            .lock()
+                                            .unwrap()
+                                            .iter()
+                                            .any(|s| s == &canon);
+                                        if !allowed {
+                                            cmd_err!("session is not part of active scene");
+                                        } else if let Err(msg) =
+                                            run_script(&script_path, &spaph_config::ParamValues::new())
+                                        {
+                                            cmd_err!("session load {}: {}", parts[2], msg);
+                                        }
+                                    } else if let Err(msg) =
                                         run_script(&script_path, &spaph_config::ParamValues::new())
                                     {
                                         cmd_err!("session load {}: {}", parts[2], msg);

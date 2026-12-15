@@ -78,16 +78,12 @@ impl PluginFactory for Vst2Factory {
         // based, such as MVerb) report a 0x0 rect until they are opened. It is called once
         // here; `init` below then skips it, as the SDK expects effOpen exactly once.
         inst.init();
-        tracing::info!("vst2 load: effOpen done, querying editor rect");
-        // The VST2 SDK has no "has editor" query on the host side; a plugin without a GUI
-        // reports an empty editor rect. get_editor() can only be called once per instance,
-        // so keep the editor for the lifetime of the plugin.
-        let editor = inst.get_editor().filter(|e| e.size() != (0, 0));
-        let has_gui = editor.is_some();
-        tracing::info!(
-            "vst2 load: editor {}",
-            if has_gui { "present" } else { "absent" }
-        );
+        tracing::info!("vst2 load: effOpen done, editor not queried");
+        // The editor rect is deliberately not queried at load. Querying it (effEditGetRect)
+        // makes amsynth (JUCE VST2 wrapper) create its editor/GUI objects before any
+        // effEditOpen; effClose then crashes in ~Control unless the editor was opened at
+        // some point. The rect is queried lazily on the first `plugin show`, the only
+        // time it is needed. Plugins loaded into a scene pool may never be shown.
         let vst_info: VstInfo = inst.get_info();
         tracing::info!(
             "vst2 load: info '{}' {} inputs, {} outputs, {} params",
@@ -142,12 +138,12 @@ impl PluginFactory for Vst2Factory {
             params,
             fx_id: vst_info.unique_id,
             fx_version: vst_info.version,
-            has_gui,
             // Declared before `_instance` so the editor is dropped first.
-            editor_slot: Arc::new(Mutex::new(editor.map(SendEditor))),
+            editor_slot: Arc::new(Mutex::new(EditorState::Unqueried)),
             _instance: inst,
             host,
             opened: true,
+            resumed: false,
             silence: Vec::new(),
             sample_rate: 48000.0,
         }))
@@ -161,18 +157,32 @@ struct SendEditor(Box<dyn Editor>);
 // SAFETY: the editor is only touched on the console thread that loaded the plugin.
 unsafe impl Send for SendEditor {}
 
+/// Editor lifecycle for one instance. The editor is created (once  the `vst` crate
+/// allows a single `get_editor` per instance) on the first `open_editor_session`,
+/// never at load: see `Vst2Factory::load`.
+enum EditorState {
+    /// Not queried yet; whether the plugin has an editor is unknown.
+    Unqueried,
+    /// Editor exists and no window is open.
+    Ready(SendEditor),
+    /// Queried: the plugin has no editor (or reported a 0x0 rect).
+    NoEditor,
+    /// Editor exists, a session currently owns it.
+    Open,
+}
+
 /// An open VST2 editor window. Dropping or closing it returns the editor to the instance.
 struct Vst2Session {
     editor: Option<SendEditor>,
     window: Box<dyn editor::HostWindow>,
-    slot: Arc<Mutex<Option<SendEditor>>>,
+    slot: Arc<Mutex<EditorState>>,
 }
 
 impl Vst2Session {
     fn release(&mut self) {
         if let Some(mut editor) = self.editor.take() {
             editor::detach(editor.0.as_mut());
-            *self.slot.lock().unwrap() = Some(editor);
+            *self.slot.lock().unwrap() = EditorState::Ready(editor);
         }
     }
 }
@@ -201,17 +211,34 @@ pub struct Vst2Instance {
     params: Arc<dyn PluginParameters>,
     fx_id: i32,
     fx_version: i32,
-    has_gui: bool,
-    /// The editor while no window is open; taken by `open_editor_session` and returned on close.
-    editor_slot: Arc<Mutex<Option<SendEditor>>>,
+    /// Editor state; taken by `open_editor_session` and returned on close.
+    /// Created lazily on first show, not at load (see `Vst2Factory::load`).
+    editor_slot: Arc<Mutex<EditorState>>,
     _instance: vst::host::PluginInstance,
     /// Host callbacks, so the rate reported to the plugin tracks `set_sample_rate`.
     host: Arc<Mutex<Vst2Host>>,
     /// effOpen has already been sent (at load); `init` must not send it again.
     opened: bool,
+    /// effMainsChanged(on) has been sent and not yet matched by effMainsChanged(off).
+    /// `resume`/`suspend` are state transitions into the resumed/suspended state, so
+    /// repeated calls must not re-send them: several callers activate (core arm, CLI
+    /// load, audio attach), and none of them may assume the others did not.
+    resumed: bool,
     /// Zeros used for input channels the caller does not provide. Grown on demand.
     silence: Vec<f32>,
     sample_rate: f64,
+}
+
+impl Drop for Vst2Instance {
+    fn drop(&mut self) {
+        // effClose must not reach a plugin that is still resumed. Not every path
+        // deactivates first (unloading a never-attached plugin drops it directly),
+        // so suspend here, while `_instance` (and its effClose) is still alive.
+        if self.resumed {
+            self._instance.suspend();
+            self.resumed = false;
+        }
+    }
 }
 
 unsafe impl Send for Vst2Instance {}
@@ -237,9 +264,17 @@ impl SpaphPluginInstance for Vst2Instance {
         }
     }
     fn resume(&mut self) {
-        self._instance.resume();
+        if !self.resumed {
+            self._instance.resume();
+            self.resumed = true;
+        }
     }
-    fn deactivate(&mut self) {}
+    fn deactivate(&mut self) {
+        if self.resumed {
+            self._instance.suspend();
+            self.resumed = false;
+        }
+    }
     fn process(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]], num_frames: usize) {
         // Plugins may read input pointers even when they declare no inputs (Strum GS-2 does).
         // Never hand them an empty array: its pointer is dangling (8), and the plugin crashes
@@ -358,19 +393,49 @@ impl SpaphPluginInstance for Vst2Instance {
     }
 
     fn has_editor(&self) -> bool {
-        self.has_gui
+        // `Unqueried` reports false: whether an editor exists is only known after the
+        // first show attempt queries the rect (querying at load is unsafe, see `load`).
+        matches!(
+            *self.editor_slot.lock().unwrap(),
+            EditorState::Ready(_) | EditorState::Open
+        )
     }
 
     fn open_editor_session(&mut self) -> Result<Box<dyn EditorSession>> {
-        if !self.has_gui {
-            return Err(SpaphError::Plugin("plugin has no editor".into()));
-        }
-        let mut editor = self
-            .editor_slot
-            .lock()
-            .unwrap()
-            .take()
-            .ok_or_else(|| SpaphError::Plugin("editor is already open".into()))?;
+        let slot = self.editor_slot.clone();
+        let mut editor = {
+            let mut state = slot.lock().unwrap();
+            match &mut *state {
+                EditorState::Open => {
+                    return Err(SpaphError::Plugin("editor is already open".into()));
+                }
+                EditorState::NoEditor => {
+                    return Err(SpaphError::Plugin("plugin has no editor".into()));
+                }
+                EditorState::Ready(_) => match std::mem::replace(&mut *state, EditorState::Open) {
+                    EditorState::Ready(editor) => editor,
+                    _ => unreachable!("state was Ready"),
+                },
+                EditorState::Unqueried => {
+                    // First show: query the rect now. `get_editor` can only be called
+                    // once per instance, and this state is left behind in all paths.
+                    tracing::debug!(
+                        "vst2 editor: querying rect for '{}' on first show",
+                        self.info.name
+                    );
+                    match self._instance.get_editor().filter(|e| e.size() != (0, 0)) {
+                        Some(editor) => {
+                            *state = EditorState::Open;
+                            SendEditor(editor)
+                        }
+                        None => {
+                            *state = EditorState::NoEditor;
+                            return Err(SpaphError::Plugin("plugin has no editor".into()));
+                        }
+                    }
+                }
+            }
+        };
         let (width, height) = editor.0.size();
         let attached =
             editor::open_window(&self.info.name, width, height).and_then(|mut window| {
@@ -385,7 +450,7 @@ impl SpaphPluginInstance for Vst2Instance {
             })),
             Err(e) => {
                 // Nothing was opened: give the editor back so it can be tried again later.
-                *self.editor_slot.lock().unwrap() = Some(editor);
+                *self.editor_slot.lock().unwrap() = EditorState::Ready(editor);
                 Err(e)
             }
         }

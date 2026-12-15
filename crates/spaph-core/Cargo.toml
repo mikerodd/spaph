@@ -12,4 +12,3 @@ spaph-vst2 = { workspace = true }
 spaph-vst3 = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-anyhow = { workspace = true }
