@@ -15,6 +15,7 @@ prompt, in scripts (`*.spaph`), and over OSC (`/spaph/command`).
 - There are no `--` flags. Options are expressed as keywords or positionals.
 - Some commands consume the rest of the line as one value:
   - `audio device <name...>`
+  - `midi device <virtual-device> <name...>`
   - `backing load <name...>`
   These must be the last thing on the line.
 - Plugin references (`<id>`, `<plugin>`) may be a numeric id or an alias.
@@ -65,12 +66,15 @@ prompt, in scripts (`*.spaph`), and over OSC (`/spaph/command`).
 
 | Command | Description |
 |---|---|
-| `midi list` | List MIDI input ports. |
-| `midi listen <port> [channel]` | Capture MIDI input; optional channel filter (1..=16). |
-| `midi connect <port> <plugin> [only <range>] [channel] [NOCC\|CC\|ALL] [transpose <offset>]` | Connect MIDI input to a plugin, with optional note range, channel, event filter, and per-route transpose override. |
-| `midi disconnect` | Stop all MIDI connections. |
-| `midi disconnect <port> <plugin>` | Disconnect one MIDI connection. |
-| `midi disconnect <port> <plugin> <channel>` | Disconnect one MIDI connection on a channel. |
+| `midi list` | List virtual MIDI devices with their bindings, then the real MIDI input ports. |
+| `midi listen <virtual-device> [channel]` | Capture MIDI input from a virtual device; optional channel filter (1..=16). |
+| `midi connect <virtual-device> <plugin> [only <range>] [channel] [NOCC\|CC\|ALL] [transpose <offset>]` | Connect a virtual MIDI device to a plugin, with optional note range, channel, event filter, and per-route transpose override. |
+| `midi device` | Show the virtual MIDI devices (`midi1`..`midiN`) and the real device each is bound to. |
+| `midi device <virtual-device> <name...>` | Bind a virtual device to a real MIDI input (name or index from `midi list`; consumes the rest of the line). Rebinding restarts the bus's plugin subscriptions on the new device. |
+| `midi device <virtual-device>` | Disconnect the virtual device from its real input, dropping its plugin subscriptions. |
+| `midi disconnect` | Stop all MIDI connections (virtual-device bindings are kept). |
+| `midi disconnect <virtual-device> <plugin>` | Disconnect one MIDI connection. |
+| `midi disconnect <virtual-device> <plugin> <channel>` | Disconnect one MIDI connection on a channel. |
 | `midi stats` | Show MIDI event counters. |
 | `midi stats reset` | Reset MIDI event counters. |
 | `midi transpose [<offset>]` | Set or show global MIDI transpose in semitones. Filtering uses the original note. |
@@ -80,6 +84,15 @@ Notes:
   1. `only <range>` (for example `only C3-G4`)
   2. channel number (1..=16)
   3. event filter: `NOCC`, `CC`, or `ALL`
+- Scripts and sessions only ever name **virtual MIDI devices** (`midi1`, `midi2`, …),
+  never real hardware. The number of virtual devices is fixed at startup:
+  `midi.virtual_count` in the config file, or `--midi-virtual-count` on the command
+  line (default: 1). Bind each one to a real input once, at startup, with
+  `midi device midi1 "Minilab 3"` — before any `midi connect` or `session load`
+  that uses it, since connecting to an unbound or unknown virtual device is an
+  error. Bindings survive `disconnect midi`, session loads, and scene switches,
+  and are never written into saved sessions, so sessions stay portable across
+  machines and keyboards.
 
 ## audio
 
@@ -123,7 +136,8 @@ Basic flow:
 plugin scan
 plugin load /usr/lib/vst/amsynth_vst.so
 plugin gain 1 0.8
-midi connect 0 1
+midi device midi1 "Minilab 3"
+midi connect midi1 1
 audio device 0
 audio connect 1
 audio master 0.9
@@ -144,7 +158,7 @@ audio connect reverb
 MIDI filtering:
 
 ```
-midi connect 0 1 only C3-G4 1 NOCC
+midi connect midi1 1 only C3-G4 1 NOCC
 ```
 
 Backing track:

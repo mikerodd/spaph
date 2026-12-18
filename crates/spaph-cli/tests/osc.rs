@@ -191,7 +191,7 @@ fn osc_quit_is_ignored_and_does_not_end_program() {
 fn osc_midi_listen_is_skipped() {
     let dir = scratch("midi");
     let s = Session::start(&dir);
-    s.osc_expect("midi listen 0", "interactive only");
+    s.osc_expect("midi listen midi1", "interactive only");
     let (code, _, _) = s.finish();
     assert_eq!(code, Some(0));
     let _ = std::fs::remove_dir_all(&dir);

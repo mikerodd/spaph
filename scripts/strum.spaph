@@ -1,5 +1,6 @@
-# Strum GS-2 on its own: start from a clean state, load the plugin, route MIDI 0 and audio 0.
+# Strum GS-2 on its own: start from a clean state, load the plugin, route MIDI via midi1.
+# Bind midi1 to a real device first, e.g.: midi device midi1 "Minilab 3"
 plugin unload all
 plugin load "c:\program files\vstplugins\strum GS-2.dll" as strum
-midi connect 0 strum
-audio connect strum 0
+midi connect midi1 strum
+audio connect strum

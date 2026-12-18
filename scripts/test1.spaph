@@ -1,7 +1,9 @@
 plugin unload all
+# Bind the virtual device to a real input first (name or index from `midi list`),
+# e.g.: midi device midi1 "Minilab 3"
 plugin load "/usr/lib/vst/amsynth_vst.so" as amsynth
 plugin load "/usr/lib/vst3/Surge XT.vst3" as surge
-midi connect 1 amsynth
-midi connect 1 surge
-audio connect amsynth  0
-audio connect surge 0
+midi connect midi1 amsynth
+midi connect midi1 surge
+audio connect amsynth
+audio connect surge

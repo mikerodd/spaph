@@ -30,7 +30,8 @@ comprehensive reference. A typical flow:
 ```
 plugin scan
 plugin load /usr/lib/vst/amsynth_vst.so
-midi connect 0 1
+midi device midi1 "Minilab 3"
+midi connect midi1 1
 audio device 0
 audio connect 1
 plugin list
@@ -40,7 +41,8 @@ session load mysession
 
 - `plugin load <path>[,<class>] [as <name>] [auto]` loads a plugin (editor opens by default); optional class id, alias, and auto-connect of defaults.
 - `plugin gain <id> <level>` sets host-side output gain for a plugin.
-- `midi connect <port> <id> [only <range>] [channel] [NOCC|CC|ALL]` connects a MIDI input.
+- `midi device <virtual> <name|index>` binds a virtual MIDI device (`midi1`..`midiN`, count fixed at startup with `midi.virtual_count` / `--midi-virtual-count`, default 1) to a real input; `midi device <virtual>` unbinds it, `midi device` lists bindings.
+- `midi connect <virtual> <id> [only <range>] [channel] [NOCC|CC|ALL]` connects a virtual MIDI device to a plugin. Scripts/sessions never name real devices.
 - `audio device <name|index>` sets the current audio output (restarts the stream).
 - `audio connect <id>` connects a plugin to the current audio output.
 - `audio master <level>` sets the global master output gain.
@@ -151,6 +153,7 @@ Every field is optional; unset fields use built-in defaults.
 {
   "audio": { "sample_rate": 48000, "buffer_size": 256, "device_index": 0, "backend": "wasapi" },
   "osc": { "port": 9000 },
+  "midi": { "virtual_count": 3 },
   "log_level": "info",
   "script": "startup.spaph",
   "web_dir": "../web",
@@ -198,7 +201,7 @@ Sample rate and buffer size are set globally via the config (`audio.sample_rate`
   needs `audio connect <effect>`. A plugin can feed several targets, but each target has
   one source. Cycles are rejected. Unloading a plugin removes its links.
 - `plugin load <path> as <name>` gives a plugin an alias. Any command that takes a plugin id
-  also accepts the alias, e.g. `midi connect 0 synth`. Aliases are case-sensitive, must start
+  also accepts the alias, e.g. `midi connect midi1 synth`. Aliases are case-sensitive, must start
   with a letter or `_`, may contain letters, digits, `_` and `-`, and cannot be `all`. An alias
   is released when its plugin is unloaded, so it can be reused. Numeric ids keep working.
 
@@ -220,9 +223,10 @@ with `plugin unload all`, so loading it reproduces the session from a clean slat
 Session names must not contain path separators or characters invalid on Windows
 (`* ? " < > | : \ /`), nor be `.` or `..`.
 
-Sessions are portable: preset paths are stored relative to the script, and audio uses the
-default output device, so a session directory can be moved (or zipped with `--zip`) and
-reloaded anywhere spaph can find the plugins.
+Sessions are portable: preset paths are stored relative to the script, audio uses the
+default output device, and MIDI connections name virtual devices (`midi1`..`midiN`) bound
+to real inputs at startup with `midi device`, so a session directory can be moved (or zipped
+with `--zip`) and reloaded anywhere spaph can find the plugins.
 
 ### Script parameters
 
@@ -236,7 +240,7 @@ lines and uses them as `$name`. The caller passes values with `load`, as `name=v
 # param alias
 # param midi=
 plugin load "c:\program files\vstplugins\strum GS-2.dll" as $alias
-midi connect 0 $alias $midi
+midi connect midi1 $alias $midi
 audio connect $alias
 ```
 
@@ -248,7 +252,7 @@ exec scripts/multiple/strum.spaph alias=strum2 midi=2
 - `# param name` is required. `# param name=` is optional and empty when not given.
   `# param name=value` is optional with `value` as its default.
 - Quote a value that contains spaces with `'` or `"`. The quotes are not part of the value.
-- An empty optional value disappears from its line. So `midi connect 0 $alias $midi` connects all
+- An empty optional value disappears from its line. So `midi connect midi1 $alias $midi` connects all
   MIDI channels when `midi=` is not given, and channel 2 for `midi=2`. Channels are numbered 1 to 16.
 - `audio connect <id>` connects the plugin to the current audio output (set at startup with
   `--audio-device`, with `audio device <name|index>`, or via the web defaults). The device is

@@ -36,7 +36,7 @@ Inside the script, use `$name`. It is replaced before the script runs:
 # param device
 # param midi=
 plugin load "c:\program files\vstplugins\strum GS-2.dll" as $alias
-midi connect 0 $alias $midi
+midi connect midi1 $alias $midi
 audio connect $alias $device
 ```
 
@@ -63,6 +63,10 @@ Rules:
   exactly one device.
 - ASIO enumeration may differ from other hosts; investigate before relying on it
   for gigs.
+- MIDI scripts name only virtual devices (`midi1`, `midi2`, …). Bind each to a
+  real input once at startup with `midi device midi1 "Minilab 3"` (before any
+  `midi connect` or `session load` using it). The count is fixed at startup
+  (`midi.virtual_count` in the config, `--midi-virtual-count`, default 1).
 
 ## Generated sessions
 
@@ -76,7 +80,7 @@ plugin load "/path/to/plugin.so" as "name"
 plugin preset load "1" "plugin_1.fxp"
 
 plugin connect "1" "2"
-midi connect "port" "1" only C3-G4 1 NOCC
+midi connect "midi1" "1" only C3-G4 1 NOCC
 audio connect "1"
 plugin gain "1" 0.8
 ```
@@ -93,7 +97,7 @@ Parameterised script (`scripts/multiple/strum.spaph`):
 # param device
 # param midi=
 plugin load "c:\program files\vstplugins\strum GS-2.dll" as $alias
-midi connect 0 $alias $midi
+midi connect midi1 $alias $midi
 audio connect $alias $device
 ```
 
