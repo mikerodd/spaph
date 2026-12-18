@@ -75,6 +75,10 @@ pub struct Config {
     pub backing_dir: Option<PathBuf>,
     /// Folder containing the web client files (relative to the config file).
     pub web_dir: Option<PathBuf>,
+    /// Working directory for resolving relative paths in scripts, sessions, and scenes.
+    /// When set, spaph changes to this directory at startup so all relative paths
+    /// are anchored here instead of the executable's directory.
+    pub working_dir: Option<PathBuf>,
     /// Directories scanned for plugins (VST2/VST3/LV2).
     #[serde(default)]
     pub plugin_dirs: Vec<PathBuf>,
@@ -100,6 +104,7 @@ pub struct Overrides {
     pub log_level: Option<String>,
     pub osc_port: Option<u16>,
     pub midi_virtual_count: Option<usize>,
+    pub working_dir: Option<PathBuf>,
 }
 
 const LOG_LEVELS: [&str; 6] = ["none", "error", "warn", "info", "debug", "trace"];
@@ -183,6 +188,9 @@ pub fn apply_overrides(cfg: &mut Config, o: &Overrides) -> Result<(), ConfigErro
     }
     if let Some(v) = o.midi_virtual_count {
         cfg.midi.virtual_count = Some(v);
+    }
+    if let Some(v) = &o.working_dir {
+        cfg.working_dir = Some(v.clone());
     }
     Ok(())
 }

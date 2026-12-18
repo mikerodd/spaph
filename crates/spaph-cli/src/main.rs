@@ -226,6 +226,10 @@ struct Cli {
     #[arg(long, value_name = "CLASS_ID")]
     probe_class: Option<String>,
 
+    /// Working directory for resolving relative paths (default: executable's directory)
+    #[arg(long, value_name = "DIR")]
+    working_dir: Option<PathBuf>,
+
     /// Initialise COM (OLE, single-threaded apartment) in the probe child before loading
     #[arg(long)]
     probe_com: bool,
@@ -4320,9 +4324,21 @@ fn main() {
         None => eprintln!("Simple Portable Audio Plugin Host - Debug build"),
     }
     let cli = Cli::parse();
-    // Make the executable's directory the working directory, so relative paths in scripts and
-    // commands resolve against it (presets/scripts/etc. live next to the binary).
-    let _ = std::env::set_current_dir(exe_dir());
+    // Working directory: --working-dir / config takes precedence over the executable's
+    // directory, so relative paths in scripts, sessions and scenes can be anchored to a
+    // data folder instead of the binary's location.
+    let working_dir = cli
+        .working_dir
+        .clone()
+        .or_else(|| {
+            // Config may set working_dir; load a preliminary config to check.
+            // (Full config loading happens later; this only reads the raw value.)
+            let path = spaph_config::find_default_config_any();
+            path.and_then(|p| spaph_config::load_config(&p).ok())
+                .and_then(|c| c.working_dir)
+        })
+        .unwrap_or_else(exe_dir);
+    let _ = std::env::set_current_dir(&working_dir);
     // Diagnostic mode: load one plugin in a child process so a crash cannot take spaph down.
     // Runs before the config/audio/OSC setup, so nothing else can interfere.
     if let Some(path) = cli.probe.as_deref() {
@@ -4352,6 +4368,7 @@ fn main() {
         log_level: cli.log_level.map(|l| l.name().to_string()),
         osc_port: cli.osc_port,
         midi_virtual_count: cli.midi_virtual_count,
+        working_dir: cli.working_dir.clone(),
     };
     if let Err(e) = spaph_config::apply_overrides(&mut cfg, &overrides) {
         eprintln!("error: {}", e);
