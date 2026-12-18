@@ -1,6 +1,10 @@
 
 
 # spaph — Simple Portable Audio Plugins Host
+[![GitHub release](https://img.shields.io/github/v/release/mikerodd/spaph)](https://github.com/mikerodd/spaph/releases)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
+[![CI](https://github.com/mikerodd/spaph/actions/workflows/build.yml/badge.svg)](https://github.com/mikerodd/spaph/actions/workflows/build.yml)
+[![CI](https://github.com/mikerodd/spaph/actions/workflows/pages.yml/badge.svg)](https://github.com/mikerodd/spaph/actions/workflows/pages.yml)
 
 ## What is spaph
 spaph (Simple Portable Audio Plugin Host) is an audio plugin host dedicated to live music and rehearsals, allowing you to run a headless computer controllable from a tablet.
