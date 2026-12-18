@@ -34,6 +34,135 @@ pub(crate) fn audio_defaults() -> &'static std::sync::Mutex<AudioDefaults> {
     })
 }
 
+/// Virtual MIDI devices (`midi1`..`midiN`): a fixed set created at startup, each
+/// optionally bound to one real MIDI input port with `midi device <bus> <device>`.
+/// Scripts and sessions only ever name the virtual bus; the binding is rig-level
+/// state (like the current audio device) and is never written into a session.
+/// Bindings survive `disconnect midi` and session/scene loads; subscriptions
+/// (bus -> plugin) do not.
+#[derive(Clone)]
+struct VirtualMidiDevices {
+    count: usize,
+    /// bus name -> real port name it is currently bound to
+    bindings: std::collections::HashMap<String, String>,
+}
+
+static VIRTUAL_MIDI_DEVICES: std::sync::OnceLock<std::sync::Mutex<VirtualMidiDevices>> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn virtual_midi_devices() -> &'static std::sync::Mutex<VirtualMidiDevices> {
+    VIRTUAL_MIDI_DEVICES.get_or_init(|| {
+        std::sync::Mutex::new(VirtualMidiDevices {
+            count: spaph_config::DEFAULT_VIRTUAL_MIDI_COUNT,
+            bindings: std::collections::HashMap::new(),
+        })
+    })
+}
+
+/// Set the number of virtual MIDI devices from the startup configuration.
+pub(crate) fn init_virtual_midi_devices(count: usize) {
+    virtual_midi_devices().lock().unwrap().count = count;
+}
+
+/// Is `name` one of the configured virtual buses `midi1`..=`midi{count}`?
+/// Strictly lowercase, no leading zeros: `midi0`, `midi01`, `MIDI1` are not buses.
+fn is_virtual_midi_device(name: &str, count: usize) -> bool {
+    let Some(digits) = name.strip_prefix("midi") else {
+        return false;
+    };
+    let Ok(n) = digits.parse::<usize>() else {
+        return false;
+    };
+    (1..=count).contains(&n) && name == format!("midi{n}")
+}
+
+fn virtual_midi_count() -> usize {
+    virtual_midi_devices().lock().unwrap().count
+}
+
+/// Error message for a token that is not a configured virtual bus.
+fn unknown_virtual_midi_device(name: &str) -> String {
+    let count = virtual_midi_count();
+    if count == 0 {
+        format!("unknown virtual midi device '{name}' (no virtual midi devices configured)")
+    } else if count == 1 {
+        format!("unknown virtual midi device '{name}' (only 'midi1' is configured)")
+    } else {
+        format!("unknown virtual midi device '{name}' ('midi1'..='midi{count}' are configured)")
+    }
+}
+
+/// Validate that `name` is a configured virtual bus.
+fn validate_virtual_midi_device(name: &str) -> std::result::Result<(), String> {
+    if is_virtual_midi_device(name, virtual_midi_count()) {
+        Ok(())
+    } else {
+        Err(unknown_virtual_midi_device(name))
+    }
+}
+
+/// The real port a virtual bus is bound to, or why it cannot be used right now.
+fn virtual_midi_bound_device(name: &str) -> std::result::Result<String, String> {
+    validate_virtual_midi_device(name)?;
+    let devices = virtual_midi_devices().lock().unwrap();
+    devices.bindings.get(name).cloned().ok_or_else(|| {
+        format!(
+            "virtual midi device '{name}' is not connected to a device (use: midi device {name} <device>)"
+        )
+    })
+}
+
+/// Resolve a `midi device` argument to a real port *name*: a numeric token is an
+/// index from `midi list`; otherwise the token must match a port name exactly, or
+/// as a substring of exactly one port name (case-insensitive), like `audio device`.
+fn resolve_midi_device_token(token: &str, names: &[String]) -> std::result::Result<String, String> {
+    if let Ok(i) = token.parse::<usize>() {
+        return names
+            .get(i)
+            .cloned()
+            .ok_or_else(|| format!("no midi input port at index {i}"));
+    }
+    if let Some(name) = names.iter().find(|n| *n == token) {
+        return Ok(name.clone());
+    }
+    let needle = token.to_lowercase();
+    let hits: Vec<&String> = names
+        .iter()
+        .filter(|n| n.to_lowercase().contains(&needle))
+        .collect();
+    match hits.as_slice() {
+        [name] => Ok((*name).clone()),
+        [] => Err(format!(
+            "no midi input port matches '{token}' (available: {})",
+            names.join(", ")
+        )),
+        _ => Err(format!(
+            "midi device '{token}' matches more than one port: {}",
+            hits.iter()
+                .map(|n| n.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// Print the configured virtual buses and what each is bound to (`midi device`, `midi list`).
+fn print_virtual_midi_devices() {
+    let devices = virtual_midi_devices().lock().unwrap();
+    println!("virtual midi devices:");
+    if devices.count == 0 {
+        println!("  (none configured)");
+        return;
+    }
+    for i in 1..=devices.count {
+        let name = format!("midi{i}");
+        match devices.bindings.get(&name) {
+            Some(device) => println!("  [{name}] \"{device}\""),
+            None => println!("  [{name}] (not connected)"),
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum LogLevel {
     None,
@@ -76,6 +205,10 @@ struct Cli {
     /// OSC port override
     #[arg(long)]
     osc_port: Option<u16>,
+
+    /// Number of virtual MIDI devices to create at startup (`midi1`..`midiN`, default 1)
+    #[arg(long)]
+    midi_virtual_count: Option<usize>,
 
     /// Start embedded web server
     #[arg(long)]
@@ -1231,15 +1364,18 @@ fn print_help_all() {
     println!("  plugin param get <id> <idx>   Get a parameter value");
     println!("  plugin param set <id> <idx> <value>  Set a parameter value");
     println!("  plugin gain <id> <level>      Set host-side output gain for a plugin");
-    println!("  midi list                     List MIDI input ports");
-    println!("  midi listen <port> [ch]       Capture MIDI input, optional channel filter 1..=16");
+    println!("  midi list                     List virtual devices and MIDI input ports");
+    println!("  midi listen <virtual> [ch]    Capture MIDI input, optional channel filter 1..=16");
     println!(
-        "  midi connect <port> <id> [only <range>] [ch] [NOCC|CC|ALL] [transpose <offset>]  Connect MIDI"
+        "  midi connect <virtual> <id> [only <range>] [ch] [NOCC|CC|ALL] [transpose <offset>]  Connect MIDI"
     );
+    println!("  midi device                   Show virtual MIDI devices (midi1..midiN) and bindings");
+    println!("  midi device <virtual> <name|index>  Bind virtual device to a real MIDI input (rest of line)");
+    println!("  midi device <virtual>         Disconnect virtual device from its real input");
     println!("  midi disconnect               Stop all MIDI connections");
     println!("  midi stats [reset]            Show or reset MIDI event counters");
     println!("  midi transpose [<offset>]     Set or show global MIDI transpose in semitones");
-    println!("  midi disconnect <port> <id> [ch]  Disconnect one MIDI connection");
+    println!("  midi disconnect <virtual> <id> [ch]  Disconnect one MIDI connection");
     println!("  audio list                    List audio output devices");
     println!("  backend list                  List available audio backends");
     println!("  audio connect <id>            Connect plugin output to the current audio device");
@@ -1322,15 +1458,18 @@ fn print_help_plugin() {
 
 fn print_help_midi() {
     println!("spaph - midi commands:");
-    println!("  midi list                     List MIDI input ports");
-    println!("  midi listen <port> [ch]       Capture MIDI input, optional channel filter 1..=16");
+    println!("  midi list                     List virtual devices and MIDI input ports");
+    println!("  midi listen <virtual> [ch]    Capture MIDI input, optional channel filter 1..=16");
     println!(
-        "  midi connect <port> <id> [only <range>] [ch] [NOCC|CC|ALL] [transpose <offset>]  Connect MIDI"
+        "  midi connect <virtual> <id> [only <range>] [ch] [NOCC|CC|ALL] [transpose <offset>]  Connect MIDI"
     );
+    println!("  midi device                   Show virtual MIDI devices (midi1..midiN) and bindings");
+    println!("  midi device <virtual> <name|index>  Bind virtual device to a real MIDI input (rest of line)");
+    println!("  midi device <virtual>         Disconnect virtual device from its real input");
     println!("  midi disconnect               Stop all MIDI connections");
     println!("  midi stats [reset]            Show or reset MIDI event counters");
     println!("  midi transpose [<offset>]     Set or show global MIDI transpose in semitones");
-    println!("  midi disconnect <port> <id> [ch]  Disconnect one MIDI connection");
+    println!("  midi disconnect <virtual> <id> [ch]  Disconnect one MIDI connection");
 }
 
 fn print_help_audio() {
@@ -1614,15 +1753,21 @@ fn parse_note_range(s: &str) -> Option<(u8, u8)> {
     }
 }
 
+/// Connect a virtual MIDI device (`midi1`..) to a plugin.
+///
+/// The bus must be configured and bound to a real device (`midi device <bus> <device>`)
+/// before this is called: an unknown or unbound bus is an error and nothing is
+/// registered. The connection is stored under the *bus* name, so sessions only
+/// ever contain the virtual name, never a real device name.
 pub(crate) fn midi_connect(
-    port: String,
+    bus: String,
     plugin_id: u32,
     channel: Option<u8>,
     note_range: Option<(u8, u8)>,
     event_filter: MidiEventFilter,
     transpose: Option<i8>,
 ) {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::Ordering;
     let mgr = manager().lock().unwrap();
     let q = mgr.get_midi_queue(plugin_id);
     drop(mgr);
@@ -1633,14 +1778,15 @@ pub(crate) fn midi_connect(
             return;
         }
     };
-    let port_name = if let Ok(idx) = port.parse::<usize>() {
-        spaph_midi::list_input_ports()
-            .ok()
-            .and_then(|ps| ps.get(idx).cloned())
-            .unwrap_or_else(|| port.clone())
-    } else {
-        port.clone()
+    // Fail fast: the bus must exist and be bound before anything is registered.
+    let device = match virtual_midi_bound_device(&bus) {
+        Ok(d) => d,
+        Err(e) => {
+            cmd_err!("{}", e);
+            return;
+        }
     };
+    let port_name = bus.clone();
     // reject duplicate connection (same port + same channel filter) with a warning
     let existing = {
         let mgr = manager().lock().unwrap();
@@ -1677,40 +1823,67 @@ pub(crate) fn midi_connect(
                 .store(transpose.unwrap_or(0), Ordering::Relaxed);
         }
         drop(conns);
-        println!("midi connection updated (port {}) for plugin {}", port, plugin_id);
+        println!(
+            "midi connection updated (port {}) for plugin {}",
+            bus, plugin_id
+        );
         return;
     }
+    let conn = spawn_midi_subscription(
+        device,
+        port_name,
+        plugin_id,
+        channel,
+        note_range,
+        event_filter,
+        transpose,
+        q,
+    );
+    midi_connections().lock().unwrap().push(conn);
+}
+
+/// Spawn the listener thread feeding one plugin from one real device on behalf of
+/// virtual bus `bus` (stored as the connection's port). The thread opens the real
+/// `device` by name; on failure it removes the stored (bus) connection from the core.
+#[allow(clippy::too_many_arguments)]
+fn spawn_midi_subscription(
+    device: String,
+    bus: String,
+    plugin_id: u32,
+    channel: Option<u8>,
+    note_range: Option<(u8, u8)>,
+    event_filter: MidiEventFilter,
+    transpose: Option<i8>,
+    q: Arc<Mutex<Vec<MidiEvent>>>,
+) -> MidiConn {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let route_transpose = Arc::new(AtomicI8::new(transpose.unwrap_or(0)));
     let route_has_transpose = Arc::new(AtomicBool::new(transpose.is_some()));
     let route_transpose_for_conn = route_transpose.clone();
     let route_has_transpose_for_conn = route_has_transpose.clone();
     let stop = Arc::new(AtomicBool::new(false));
-    let port_clone = port.clone();
-    let port_name_for_thread = port_name.clone();
+    let device_for_thread = device.clone();
+    let bus_for_thread = bus.clone();
     let stop_for_conn = stop.clone();
     let note_range_for_thread = note_range;
     let event_filter_for_thread = event_filter;
     let handle = std::thread::spawn(move || {
-        let listener = if let Ok(idx) = port_clone.parse::<usize>() {
-            spaph_midi::open_input(idx)
-        } else {
-            spaph_midi::open_input_by_name(&port_clone)
-        };
+        let listener = spaph_midi::open_input_by_name(&device_for_thread);
         let listener = match listener {
             Ok(l) => l,
             Err(e) => {
                 cmd_err!("error: {}", e);
                 manager().lock().unwrap().remove_midi_connection(
                     plugin_id,
-                    &port_name_for_thread,
+                    &bus_for_thread,
                     channel,
                 );
                 return;
             }
         };
         println!(
-            "midi connected (port {}) to plugin {}",
-            port_clone, plugin_id
+            "midi connected (virtual device {} via '{}') to plugin {}",
+            bus_for_thread, device_for_thread, plugin_id
         );
         loop {
             if stop.load(Ordering::Relaxed) {
@@ -1751,8 +1924,8 @@ pub(crate) fn midi_connect(
             }
         }
     });
-    midi_connections().lock().unwrap().push(MidiConn {
-        port: port_name.clone(),
+    MidiConn {
+        port: bus,
         plugin_id,
         channel,
         note_range,
@@ -1761,7 +1934,80 @@ pub(crate) fn midi_connect(
         has_transpose_override: route_has_transpose_for_conn,
         stop: stop_for_conn,
         handle,
-    });
+    }
+}
+
+/// Restart every subscription of `bus` on its (new) bound device, keeping each
+/// subscription's plugin, filters and transpose. No-op when nothing is subscribed.
+fn respawn_virtual_bus_subscriptions(bus: &str) {
+    use std::sync::atomic::Ordering;
+    type Spec = (
+        u32,
+        Option<u8>,
+        Option<(u8, u8)>,
+        MidiEventFilter,
+        Option<i8>,
+    );
+    let specs: Vec<Spec> = {
+        let conns = midi_connections().lock().unwrap();
+        conns
+            .iter()
+            .filter(|c| c.port == bus)
+            .map(|c| {
+                let transpose = if c.has_transpose_override.load(Ordering::Relaxed) {
+                    Some(c.transpose_override.load(Ordering::Relaxed))
+                } else {
+                    None
+                };
+                (
+                    c.plugin_id,
+                    c.channel,
+                    c.note_range,
+                    c.event_filter,
+                    transpose,
+                )
+            })
+            .collect()
+    };
+    if specs.is_empty() {
+        return;
+    }
+    // Stop the old threads and drop the core connections; the binding stays.
+    let _ = disconnect_midi_filtered(Some(bus), None, None);
+    for (plugin_id, channel, note_range, event_filter, transpose) in specs {
+        midi_connect(
+            bus.to_string(),
+            plugin_id,
+            channel,
+            note_range,
+            event_filter,
+            transpose,
+        );
+    }
+}
+
+/// Bind `bus` to the real device `device` (already resolved to a port name) and
+/// restart its subscriptions on the new device.
+fn bind_virtual_midi_device(bus: &str, device: &str) {
+    virtual_midi_devices()
+        .lock()
+        .unwrap()
+        .bindings
+        .insert(bus.to_string(), device.to_string());
+    respawn_virtual_bus_subscriptions(bus);
+    println!("virtual midi device {} connected to '{}'", bus, device);
+}
+
+/// Unbind `bus`: drop its subscriptions and its binding. Returns whether it was bound.
+fn unbind_virtual_midi_device(bus: &str) -> bool {
+    let was_bound = virtual_midi_devices()
+        .lock()
+        .unwrap()
+        .bindings
+        .remove(bus)
+        .is_some();
+    let _ = disconnect_midi_filtered(Some(bus), None, None);
+    was_bound
 }
 
 fn scan_presets(dir: &PathBuf) {
@@ -1959,6 +2205,9 @@ fn unload_all_plugins() {
         }
         let mut moved = 0;
         for id in ids {
+            // Drop MIDI subscriptions (threads + core connections); virtual-bus
+            // bindings are rig state and are kept. Ignore "no matching connection".
+            let _ = disconnect_midi_filtered(None, Some(id), None);
             let mut mgr = manager().lock().unwrap();
             if mgr.ready(id).is_ok() {
                 moved += 1;
@@ -2882,23 +3131,27 @@ pub(crate) fn run_line(line: &str) -> bool {
         }
         "midi" => {
             if parts.len() < 2 {
-                cmd_err!("usage: midi <list|listen|connect|disconnect|stats|transpose> ...");
+                cmd_err!("usage: midi <list|listen|connect|disconnect|device|stats|transpose> ...");
             } else {
                 match parts[1].as_str() {
-                    "list" => match spaph_midi::list_input_ports() {
-                        Ok(ps) => {
-                            if ps.is_empty() {
-                                println!("(no midi input ports)");
+                    "list" => {
+                        print_virtual_midi_devices();
+                        println!("midi input ports:");
+                        match spaph_midi::list_input_ports() {
+                            Ok(ps) => {
+                                if ps.is_empty() {
+                                    println!("(no midi input ports)");
+                                }
+                                for (i, p) in ps.iter().enumerate() {
+                                    println!("  [{}] {}", i, p);
+                                }
                             }
-                            for (i, p) in ps.iter().enumerate() {
-                                println!("  [{}] {}", i, p);
-                            }
+                            Err(e) => cmd_err!("error: {}", e),
                         }
-                        Err(e) => cmd_err!("error: {}", e),
-                    },
+                    }
                     "listen" => {
                         if parts.len() < 3 {
-                            cmd_err!("usage: midi listen <port> [midi_channel]");
+                            cmd_err!("usage: midi listen <virtual-device> [midi_channel]");
                         } else {
                             let ch = if parts.len() >= 4 {
                                 match parse_midi_channel(&parts[3]) {
@@ -2921,14 +3174,17 @@ pub(crate) fn run_line(line: &str) -> bool {
                                     "warning: 'midi listen' is interactive only; skipped in script or over OSC"
                                 );
                             } else {
-                                midi_listen(&parts[2], ch);
+                                match virtual_midi_bound_device(&parts[2]) {
+                                    Ok(device) => midi_listen(&device, ch),
+                                    Err(e) => cmd_err!("{}", e),
+                                }
                             }
                         }
                     }
                     "connect" => {
                         if parts.len() < 4 {
                             cmd_err!(
-                                "usage: midi connect <port> <plugin> [only <range>] [channel] [NOCC|CC|ALL]"
+                                "usage: midi connect <virtual-device> <plugin> [only <range>] [channel] [NOCC|CC|ALL]"
                             );
                         } else if let Some(pid) = resolve_plugin_arg(&parts[3]) {
                             let mut channel: Option<u8> = None;
@@ -3007,7 +3263,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                             }
                             if parse_error {
                                 cmd_err!(
-                                    "usage: midi connect <port> <plugin> [only <range>] [channel] [NOCC|CC|ALL] [transpose <offset>]"
+                                    "usage: midi connect <virtual-device> <plugin> [only <range>] [channel] [NOCC|CC|ALL] [transpose <offset>]"
                                 );
                             } else {
                                 midi_connect(
@@ -3064,14 +3320,49 @@ pub(crate) fn run_line(line: &str) -> bool {
                             cmd_err!("usage: midi transpose [<offset>]");
                         }
                     }
+                    "device" => {
+                        if parts.len() == 2 {
+                            // midi device -> show the configured virtual buses and their bindings
+                            print_virtual_midi_devices();
+                        } else {
+                            let bus = &parts[2];
+                            if let Err(e) = validate_virtual_midi_device(bus) {
+                                cmd_err!("{}", e);
+                            } else if parts.len() == 3 {
+                                // midi device <bus> -> disconnect the bus from its device
+                                if unbind_virtual_midi_device(bus) {
+                                    println!("virtual midi device {} disconnected", bus);
+                                } else {
+                                    println!(
+                                        "virtual midi device {} is not connected to a device",
+                                        bus
+                                    );
+                                }
+                            } else {
+                                // midi device <bus> <device...> -> bind (rest of line, like `audio device`)
+                                let token = parts[3..].join(" ");
+                                match spaph_midi::list_input_ports() {
+                                    Ok(names) => match resolve_midi_device_token(&token, &names) {
+                                        Ok(name) => bind_virtual_midi_device(bus, &name),
+                                        Err(e) => cmd_err!("{}", e),
+                                    },
+                                    Err(e) => cmd_err!("error: {}", e),
+                                }
+                            }
+                        }
+                    }
                     "disconnect" => {
                         if parts.len() == 2 {
-                            // midi disconnect (no args) -> disconnect all MIDI
+                            // midi disconnect (no args) -> disconnect all MIDI (bindings are kept)
                             disconnect_all_midi();
                             println!("midi disconnected");
                         } else if parts.len() == 4 {
-                            // midi disconnect <port> <id>
+                            // midi disconnect <virtual-device> <id>
                             let port = &parts[2];
+                            if let Err(e) = validate_virtual_midi_device(port) {
+                                cmd_err!("{}", e);
+                                return true;
+                            }
                             let pid: u32 = match resolve_plugin_arg(&parts[3]) {
                                 Some(v) => v,
                                 None => {
@@ -3084,8 +3375,12 @@ pub(crate) fn run_line(line: &str) -> bool {
                                 Err(e) => cmd_err!("error: {}", e),
                             }
                         } else if parts.len() == 5 {
-                            // midi disconnect <port> <id> <channel>
+                            // midi disconnect <virtual-device> <id> <channel>
                             let port = &parts[2];
+                            if let Err(e) = validate_virtual_midi_device(port) {
+                                cmd_err!("{}", e);
+                                return true;
+                            }
                             let pid: u32 = match resolve_plugin_arg(&parts[3]) {
                                 Some(v) => v,
                                 None => {
@@ -3105,7 +3400,9 @@ pub(crate) fn run_line(line: &str) -> bool {
                                 Err(e) => cmd_err!("error: {}", e),
                             }
                         } else {
-                            cmd_err!("usage: midi disconnect [<port> <plugin_id> [channel]]");
+                            cmd_err!(
+                                "usage: midi disconnect [<virtual-device> <plugin_id> [channel]]"
+                            );
                         }
                     }
                     other => cmd_err!("unknown midi action: {}", other),
@@ -4054,6 +4351,7 @@ fn main() {
         backend: cli.audio_backend.clone(),
         log_level: cli.log_level.map(|l| l.name().to_string()),
         osc_port: cli.osc_port,
+        midi_virtual_count: cli.midi_virtual_count,
     };
     if let Err(e) = spaph_config::apply_overrides(&mut cfg, &overrides) {
         eprintln!("error: {}", e);
@@ -4072,6 +4370,9 @@ fn main() {
         d.buffer_size = cfg.audio.buffer_size;
         d.device_index = cfg.audio.device_index;
     }
+    // Virtual MIDI devices are fixed for the process lifetime (count from CLI flag,
+    // config file, or the built-in default of 1); bindings are set with `midi device`.
+    init_virtual_midi_devices(spaph_config::virtual_midi_count(&cfg));
 
     let config_dir = Some(config_dir_path.as_path());
     if let Some(rate) = cfg.audio.sample_rate {
@@ -4108,8 +4409,9 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_quit_command, match_device, midi_channel_of, midi_event_passes, midi_matches,
-        parse_midi_channel, parse_note, parse_note_range, split_args, transpose_midi_event,
+        is_quit_command, is_virtual_midi_device, match_device, midi_channel_of,
+        midi_event_passes, midi_matches, parse_midi_channel, parse_note, parse_note_range,
+        resolve_midi_device_token, split_args, transpose_midi_event,
     };
     use spaph_core::MidiEventFilter;
 
@@ -4298,6 +4600,66 @@ mod tests {
                 .unwrap_err()
                 .contains("no audio device matches")
         );
+    }
+
+    #[test]
+    fn virtual_midi_device_names_within_count() {
+        assert!(is_virtual_midi_device("midi1", 3));
+        assert!(is_virtual_midi_device("midi2", 3));
+        assert!(is_virtual_midi_device("midi3", 3));
+        assert!(is_virtual_midi_device("midi1", 1));
+    }
+
+    #[test]
+    fn virtual_midi_device_names_outside_count() {
+        assert!(!is_virtual_midi_device("midi4", 3));
+        assert!(!is_virtual_midi_device("midi2", 1));
+        assert!(!is_virtual_midi_device("midi1", 0));
+    }
+
+    #[test]
+    fn virtual_midi_device_names_are_strict() {
+        assert!(!is_virtual_midi_device("midi0", 3));
+        assert!(!is_virtual_midi_device("midi01", 3));
+        assert!(!is_virtual_midi_device("MIDI1", 3));
+        assert!(!is_virtual_midi_device("midi", 3));
+        assert!(!is_virtual_midi_device("midi1x", 3));
+        assert!(!is_virtual_midi_device("1", 3));
+        assert!(!is_virtual_midi_device("", 3));
+    }
+
+    #[test]
+    fn resolve_midi_device_by_index_and_exact_name() {
+        let names = vec![
+            "Minilab 3".to_string(),
+            "KeyLab 61".to_string(),
+            "Midi Through:Midi Through Port-0 14:0".to_string(),
+        ];
+        assert_eq!(resolve_midi_device_token("1", &names).unwrap(), "KeyLab 61");
+        assert_eq!(
+            resolve_midi_device_token("Minilab 3", &names).unwrap(),
+            "Minilab 3"
+        );
+    }
+
+    #[test]
+    fn resolve_midi_device_by_unique_partial_name() {
+        let names = vec!["Minilab 3".to_string(), "KeyLab 61".to_string()];
+        assert_eq!(
+            resolve_midi_device_token("minilab", &names).unwrap(),
+            "Minilab 3"
+        );
+    }
+
+    #[test]
+    fn resolve_midi_device_ambiguous_and_unknown_are_errors() {
+        let names = vec!["USB MIDI A".to_string(), "USB MIDI B".to_string()];
+        let err = resolve_midi_device_token("usb", &names).unwrap_err();
+        assert!(err.contains("more than one port"), "{err}");
+        let err = resolve_midi_device_token("Nope", &names).unwrap_err();
+        assert!(err.contains("no midi input port matches"), "{err}");
+        let err = resolve_midi_device_token("9", &names).unwrap_err();
+        assert!(err.contains("no midi input port at index 9"), "{err}");
     }
 
     #[test]

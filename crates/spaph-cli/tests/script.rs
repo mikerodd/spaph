@@ -98,7 +98,7 @@ fn quit_in_script_ends_script_but_not_program() {
 #[test]
 fn midi_listen_in_script_is_skipped_with_warning() {
     let dir = scratch("midi");
-    std::fs::write(dir.join("s.spaph"), "midi listen 0\n").unwrap();
+    std::fs::write(dir.join("s.spaph"), "midi listen midi1\n").unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
@@ -170,7 +170,7 @@ fn connect_audio_with_unknown_plugin_id_reports_error_without_panic() {
 #[test]
 fn midi_disconnect_targeted_unknown_reports_error() {
     let dir = scratch("mdis");
-    std::fs::write(dir.join("s.spaph"), "midi disconnect 999 1\n").unwrap();
+    std::fs::write(dir.join("s.spaph"), "midi disconnect midi1 1\n").unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
@@ -593,7 +593,7 @@ fn script_flag_is_restored_after_load() {
     // so `midi listen` must still be skipped rather than blocking.
     let dir = scratch("loadflag");
     std::fs::write(dir.join("child.spaph"), "audio master 0.2\n").unwrap();
-    std::fs::write(dir.join("s.spaph"), "exec child.spaph\nmidi listen 0\n").unwrap();
+    std::fs::write(dir.join("s.spaph"), "exec child.spaph\nmidi listen midi1\n").unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
@@ -1168,17 +1168,17 @@ fn session_save_zip() {
 #[test]
 fn midi_connect_filter_usage_errors() {
     // Missing range after `only`.
-    let (code, _, err) = run_script_text("mcf1", "midi connect 0 1 only\n");
+    let (code, _, err) = run_script_text("mcf1", "midi connect midi1 1 only\n");
     assert_eq!(code, Some(1));
     assert!(err.contains("usage: midi connect"), "{err}");
 
     // Bad note range.
-    let (code, _, err) = run_script_text("mcf2", "midi connect 0 1 only XYZ\n");
+    let (code, _, err) = run_script_text("mcf2", "midi connect midi1 1 only XYZ\n");
     assert_eq!(code, Some(1));
     assert!(err.contains("usage: midi connect"), "{err}");
 
     // Unknown flag.
-    let (code, _, err) = run_script_text("mcf3", "midi connect 0 1 FOO\n");
+    let (code, _, err) = run_script_text("mcf3", "midi connect midi1 1 FOO\n");
     assert_eq!(code, Some(1));
     assert!(err.contains("usage: midi connect"), "{err}");
 }
@@ -1190,12 +1190,13 @@ fn midi_connect_filter_accepts_new_syntax() {
         eprintln!("skipped: {plugin} not installed");
         return;
     }
-    // port 0 may not exist; use index 0 only if available. We just check no panic and a clean
-    // exit or a "port not found" warning, not a crash.
+    // midi1 is not bound to a device in this test, so the connect reports that and
+    // the script stops; we just check the filter syntax is accepted (no usage
+    // error) and nothing panics.
     let dir = scratch("mcfok");
     std::fs::write(
         dir.join("s.spaph"),
-        format!("plugin load {plugin}\nmidi connect 0 1 only C4-C5 10 NOCC\n"),
+        format!("plugin load {plugin}\nmidi connect midi1 1 only C4-C5 10 NOCC\n"),
     )
     .unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
@@ -1223,7 +1224,7 @@ fn midi_connect_transpose_accepts_new_syntax() {
     let dir = scratch("mctok");
     std::fs::write(
         dir.join("s.spaph"),
-        format!("plugin load {plugin}\nmidi connect 0 1 transpose -5\n"),
+        format!("plugin load {plugin}\nmidi connect midi1 1 transpose -5\n"),
     )
     .unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
@@ -1240,6 +1241,137 @@ fn midi_connect_transpose_accepts_new_syntax() {
     assert!(!err.contains("panicked"), "must not panic: {err}");
     assert!(!err.contains("usage: midi connect"), "must accept transpose syntax: {err}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Run a script with a custom config file plus extra CLI flags; return (code, stdout, stderr).
+fn run_script_with_config(
+    name: &str,
+    config: &str,
+    script: &str,
+    extra_args: &[&str],
+) -> (Option<i32>, String, String) {
+    let dir = scratch(name);
+    std::fs::write(dir.join("s.spaph"), script).unwrap();
+    std::fs::write(dir.join("c.json"), config).unwrap();
+    let mut cmd = spaph();
+    cmd.args([
+        "--config",
+        dir.join("c.json").to_str().unwrap(),
+        "--osc-port",
+        "0",
+    ])
+    .args(extra_args);
+    let out = cmd.output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn midi_device_lists_default_bus_unbound() {
+    // No count configured anywhere: the default is one bus, `midi1`, unbound.
+    let (code, text, err) = run_script_text("vmididefault", "midi device\n");
+    assert_eq!(code, Some(0), "{err}");
+    assert!(text.contains("virtual midi devices:"), "{text}");
+    assert!(text.contains("[midi1] (not connected)"), "{text}");
+    assert!(!text.contains("[midi2]"), "{text}");
+}
+
+#[test]
+fn midi_device_unknown_bus_is_error() {
+    let (code, _, err) = run_script_text("vmidiunknownbus", "midi device midi2 \"X\"\n");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("unknown virtual midi device 'midi2'"), "{err}");
+    assert!(err.contains("only 'midi1' is configured"), "{err}");
+
+    // The same validation applies to `midi disconnect`.
+    let (code, _, err) = run_script_text("vmididisconnectunknown", "midi disconnect midi9 1\n");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("unknown virtual midi device 'midi9'"), "{err}");
+}
+
+#[test]
+fn midi_device_unknown_real_device_is_error() {
+    let (code, _, err) = run_script_text(
+        "vmidiunknowndev",
+        "midi device midi1 \"No Such Device XYZ\"\n",
+    );
+    assert_eq!(code, Some(1));
+    // With a working MIDI stack this is the no-match error; without one it is the
+    // underlying port-listing error. Either way the script must fail.
+    assert!(
+        err.contains("no midi input port matches") || err.contains("error:"),
+        "{err}"
+    );
+}
+
+#[test]
+fn midi_device_unbind_when_unbound_is_ok() {
+    let (code, text, err) = run_script_text("vmidiunbindidle", "midi device midi1\n");
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        text.contains("virtual midi device midi1 is not connected to a device"),
+        "{text}"
+    );
+}
+
+#[test]
+fn midi_virtual_count_from_config() {
+    let (code, text, err) = run_script_with_config(
+        "vmidicountcfg",
+        r#"{ "script": "s.spaph", "midi": { "virtual_count": 3 } }"#,
+        "midi device\n",
+        &[],
+    );
+    assert_eq!(code, Some(0), "{err}");
+    for bus in ["[midi1]", "[midi2]", "[midi3]"] {
+        assert!(text.contains(bus), "{text}");
+    }
+}
+
+#[test]
+fn midi_virtual_count_flag_overrides_default() {
+    let (code, text, err) = run_script_with_config(
+        "vmidicountflag",
+        r#"{ "script": "s.spaph" }"#,
+        "midi device\n",
+        &["--midi-virtual-count", "2"],
+    );
+    assert_eq!(code, Some(0), "{err}");
+    assert!(text.contains("[midi2]"), "{text}");
+    assert!(!text.contains("[midi3]"), "{text}");
+}
+
+#[test]
+fn midi_connect_to_unbound_virtual_bus_is_error() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let text = format!("plugin load {plugin}\nmidi connect midi1 1\n");
+    let (code, _, err) = run_script_text("vmidiunbound", &text);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("virtual midi device 'midi1' is not connected to a device"),
+        "{err}"
+    );
+}
+
+#[test]
+fn midi_connect_to_unknown_virtual_bus_is_error() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let text = format!("plugin load {plugin}\nmidi connect midi9 1\n");
+    let (code, _, err) = run_script_text("vmidiunknown", &text);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("unknown virtual midi device 'midi9'"), "{err}");
 }
 
 fn run_script_text(name: &str, text: &str) -> (Option<i32>, String, String) {
@@ -1298,7 +1430,7 @@ fn plugin_show_unknown_alias_reports_error_without_panic() {
 
 #[test]
 fn midi_connect_unknown_alias_reports_error() {
-    let (code, _, err) = run_script_text("alias5", "midi connect 0 nosuch\n");
+    let (code, _, err) = run_script_text("alias5", "midi connect midi1 nosuch\n");
     assert_eq!(code, Some(1));
     assert!(err.contains("invalid plugin id or alias"), "{err}");
 }

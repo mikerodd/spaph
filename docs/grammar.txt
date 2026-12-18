@@ -37,11 +37,12 @@ preset_cmd  := "list" REF
              | "save" REF PATH
 
 midi_cmd    := "list"
-             | "listen" PORT (CHANNEL)?
-             | "connect" PORT REF ("only" RANGE)? (CHANNEL)? (NOCC | CC | ALL)? ("transpose" OFFSET)?
+             | "listen" VIRTUAL (CHANNEL)?
+             | "connect" VIRTUAL REF ("only" RANGE)? (CHANNEL)? (NOCC | CC | ALL)? ("transpose" OFFSET)?
+             | "device" (VIRTUAL (REST)?)?
              | "disconnect"
-             | "disconnect" PORT REF
-             | "disconnect" PORT REF CHANNEL
+             | "disconnect" VIRTUAL REF
+             | "disconnect" VIRTUAL REF CHANNEL
              | "stats" ("reset")?
 	     | "transpose" (OFFSET)?
 

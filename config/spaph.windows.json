@@ -8,6 +8,9 @@
   "osc": {
     "port": 9000
   },
+  "midi": {
+    "virtual_count": 3
+  },
   "log_level": "info",
   "script": null,
   "backing_dir": null,

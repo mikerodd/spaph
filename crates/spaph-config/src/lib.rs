@@ -43,12 +43,31 @@ pub struct OscSettings {
     pub port: Option<u16>,
 }
 
+/// MIDI settings. `None` means "not set": the built-in default applies.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct MidiSettings {
+    /// Number of virtual MIDI devices (`midi1`..`midiN`) created at startup.
+    /// `None` = [`DEFAULT_VIRTUAL_MIDI_COUNT`].
+    pub virtual_count: Option<usize>,
+}
+
+/// Number of virtual MIDI devices when neither the CLI flag nor the config file sets one.
+pub const DEFAULT_VIRTUAL_MIDI_COUNT: usize = 1;
+
+/// Effective number of virtual MIDI devices: config value (after CLI overrides),
+/// or the built-in default when unset.
+pub fn virtual_midi_count(cfg: &Config) -> usize {
+    cfg.midi.virtual_count.unwrap_or(DEFAULT_VIRTUAL_MIDI_COUNT)
+}
+
 /// Parsed `spaph.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
     pub audio: AudioSettings,
     pub osc: OscSettings,
+    pub midi: MidiSettings,
     pub log_level: Option<String>,
     /// Path to a script of CLI commands run at startup (relative to the config file).
     pub script: Option<PathBuf>,
@@ -80,6 +99,7 @@ pub struct Overrides {
     pub backend: Option<String>,
     pub log_level: Option<String>,
     pub osc_port: Option<u16>,
+    pub midi_virtual_count: Option<usize>,
 }
 
 const LOG_LEVELS: [&str; 6] = ["none", "error", "warn", "info", "debug", "trace"];
@@ -160,6 +180,9 @@ pub fn apply_overrides(cfg: &mut Config, o: &Overrides) -> Result<(), ConfigErro
     if let Some(level) = &o.log_level {
         validate_log_level(level)?;
         cfg.log_level = Some(level.clone());
+    }
+    if let Some(v) = o.midi_virtual_count {
+        cfg.midi.virtual_count = Some(v);
     }
     Ok(())
 }
@@ -501,6 +524,44 @@ mod tests {
     }
 
     #[test]
+    fn midi_virtual_count_is_read_from_file() {
+        let cfg = parse_config(r#"{ "midi": { "virtual_count": 3 } }"#, &origin()).unwrap();
+        assert_eq!(cfg.midi.virtual_count, Some(3));
+        assert_eq!(virtual_midi_count(&cfg), 3);
+    }
+
+    #[test]
+    fn midi_virtual_count_defaults_to_one() {
+        let cfg = parse_config("{}", &origin()).unwrap();
+        assert_eq!(cfg.midi.virtual_count, None);
+        assert_eq!(virtual_midi_count(&cfg), DEFAULT_VIRTUAL_MIDI_COUNT);
+        assert_eq!(DEFAULT_VIRTUAL_MIDI_COUNT, 1);
+    }
+
+    #[test]
+    fn midi_virtual_count_cli_overrides_file() {
+        let mut cfg = parse_config(r#"{ "midi": { "virtual_count": 3 } }"#, &origin()).unwrap();
+        let o = Overrides {
+            midi_virtual_count: Some(2),
+            ..Default::default()
+        };
+        apply_overrides(&mut cfg, &o).unwrap();
+        assert_eq!(virtual_midi_count(&cfg), 2);
+    }
+
+    #[test]
+    fn midi_virtual_count_zero_is_kept() {
+        let cfg = parse_config(r#"{ "midi": { "virtual_count": 0 } }"#, &origin()).unwrap();
+        assert_eq!(virtual_midi_count(&cfg), 0);
+    }
+
+    #[test]
+    fn midi_unknown_key_is_rejected() {
+        let err = parse_config(r#"{ "midi": { "virtual_counts": 3 } }"#, &origin()).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+    }
+
+    #[test]
     fn cli_overrides_win_over_file() {
         let mut cfg = parse_config(
             r#"{ "audio": { "sample_rate": 44100, "buffer_size": 512 }, "osc": { "port": 9000 }, "log_level": "info" }"#,
@@ -781,8 +842,8 @@ mod tests {
     fn substitute_replaces_names() {
         let values = params(&[("alias", "strum2"), ("midi", "2")]);
         assert_eq!(
-            substitute_params("midi connect 0 $alias $midi", &values).unwrap(),
-            "midi connect 0 strum2 2"
+            substitute_params("midi connect midi1 $alias $midi", &values).unwrap(),
+            "midi connect midi1 strum2 2"
         );
     }
 
@@ -790,12 +851,13 @@ mod tests {
     fn substitute_empty_value_disappears() {
         let values = params(&[("midi", "")]);
         assert_eq!(
-            substitute_params("midi connect 0 strum $midi", &values).unwrap(),
-            "midi connect 0 strum "
+            substitute_params("midi connect midi1 strum $midi", &values).unwrap(),
+            "midi connect midi1 strum "
         );
-        let tokens =
-            split_args_for_test(&substitute_params("midi connect 0 strum $midi", &values).unwrap());
-        assert_eq!(tokens, vec!["midi", "connect", "0", "strum"]);
+        let tokens = split_args_for_test(
+            &substitute_params("midi connect midi1 strum $midi", &values).unwrap(),
+        );
+        assert_eq!(tokens, vec!["midi", "connect", "midi1", "strum"]);
     }
 
     #[test]
@@ -820,7 +882,7 @@ mod tests {
 
     #[test]
     fn substitute_rejects_undeclared_name() {
-        let err = substitute_params("midi connect 0 $nope", &ParamValues::new()).unwrap_err();
+        let err = substitute_params("midi connect midi1 $nope", &ParamValues::new()).unwrap_err();
         assert!(err.contains("unknown parameter '$nope'"), "{err}");
     }
 
