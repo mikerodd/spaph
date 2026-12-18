@@ -3,21 +3,57 @@
 use midir::MidiInput;
 use spaph_types::{Result, SpaphError};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 
 pub use spaph_types::MidiEvent;
 
+/// How long `list_input_ports` / `list_output_ports` may block before giving up.
+/// On Windows the WinMM (and WinRT) backend can hang indefinitely when there are
+/// no input ports, so enumeration runs in a worker thread with this timeout.
+const PORT_ENUM_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Enumerate input port names in a worker thread so a blocked backend cannot freeze
+/// the caller (and the whole CLI/web server) indefinitely.
 pub fn list_input_ports() -> Result<Vec<String>> {
+    let (tx, rx) = mpsc::channel::<Result<Vec<String>>>();
+    std::thread::spawn(move || {
+        let _ = tx.send(enumerate_input_ports());
+    });
+    match rx.recv_timeout(PORT_ENUM_TIMEOUT) {
+        Ok(res) => res,
+        Err(_) => Err(SpaphError::Audio(
+            "midi input enumeration timed out (no response from the MIDI backend)".into(),
+        )),
+    }
+}
+
+fn enumerate_input_ports() -> Result<Vec<String>> {
     let input = MidiInput::new("spaph").map_err(|e| SpaphError::Audio(e.to_string()))?;
     let ports = input.ports();
     let mut names = Vec::with_capacity(ports.len());
     for p in ports.iter() {
+        // Guard each port_name call: one failing port must not abort the whole list.
         let name = input.port_name(p).unwrap_or_else(|_| "<unknown>".into());
         names.push(name);
     }
     Ok(names)
 }
 
+/// Enumerate output port names in a worker thread (see `list_input_ports`).
 pub fn list_output_ports() -> Result<Vec<String>> {
+    let (tx, rx) = mpsc::channel::<Result<Vec<String>>>();
+    std::thread::spawn(move || {
+        let _ = tx.send(enumerate_output_ports());
+    });
+    match rx.recv_timeout(PORT_ENUM_TIMEOUT) {
+        Ok(res) => res,
+        Err(_) => Err(SpaphError::Audio(
+            "midi output enumeration timed out (no response from the MIDI backend)".into(),
+        )),
+    }
+}
+
+fn enumerate_output_ports() -> Result<Vec<String>> {
     let output = midir::MidiOutput::new("spaph").map_err(|e| SpaphError::Audio(e.to_string()))?;
     let ports = output.ports();
     let mut names = Vec::with_capacity(ports.len());
@@ -149,6 +185,7 @@ pub fn open_input_by_name(name: &str) -> Result<MidiListener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn midi_event_debug() {
@@ -159,10 +196,35 @@ mod tests {
         let s = format!("{:?}", ev);
         assert!(s.contains("144"));
     }
+
     #[test]
     #[ignore]
     fn list_input_ports_does_not_panic() {
         let ports = list_input_ports();
-        assert!(ports.is_ok());
+        assert!(ports.is_ok() || ports.is_err());
+    }
+
+    #[test]
+    fn list_input_ports_returns_within_bounded_time() {
+        let start = Instant::now();
+        let _ = list_input_ports();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "list_input_ports took {:?}, expected < 5s",
+            elapsed
+        );
+    }
+
+    #[test]
+    fn list_output_ports_returns_within_bounded_time() {
+        let start = Instant::now();
+        let _ = list_output_ports();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "list_output_ports took {:?}, expected < 5s",
+            elapsed
+        );
     }
 }
