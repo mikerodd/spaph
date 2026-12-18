@@ -283,6 +283,26 @@ pub(crate) fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The startup anchor for all relative-path resolution. Falls back to the live CWD
+/// (and ultimately `.`) only before `WORKING_DIR` is set during `main()`.
+pub(crate) fn working_dir() -> PathBuf {
+    WORKING_DIR
+        .get()
+        .cloned()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+/// Resolve a user-typed path against the startup working directory. Absolute paths
+/// are returned unchanged; relative ones are joined to `working_dir()`. Never uses
+/// the live CWD, which plugins (e.g. Dexed/JUCE) may have mutated.
+pub(crate) fn resolve_against_working_dir(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        working_dir().join(path)
+    }
+}
+
 pub(crate) fn default_config_dir() -> PathBuf {
     exe_dir().join(spaph_config::CONFIG_DIR_NAME)
 }
@@ -2595,7 +2615,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                         if parts.len() < 3 {
                             cmd_err!("usage: plugin classes <path>");
                         } else {
-                            let path = PathBuf::from(&parts[2]);
+                            let path = resolve_against_working_dir(Path::new(&parts[2]));
                             match spaph_vst3::list_classes(&path) {
                                 Ok(classes) => {
                                     println!("{} classes:", classes.len());
@@ -2988,7 +3008,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                                     if parts.len() < 4 {
                                         cmd_err!("usage: plugin preset scan <dir>");
                                     } else {
-                                        let dir = PathBuf::from(&parts[3]);
+                                        let dir = resolve_against_working_dir(Path::new(&parts[3]));
                                         scan_presets(&dir);
                                     }
                                 }
@@ -2998,6 +3018,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                                     } else if let Some(pid) = resolve_plugin_arg(&parts[3]) {
                                         let file =
                                             resolve_relative_to_script(&PathBuf::from(&parts[4]));
+                                        let file = resolve_against_working_dir(&file);
                                         let mgr = manager().lock().unwrap();
                                         let inst = mgr.get_instance(pid);
                                         drop(mgr);
@@ -3020,7 +3041,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                                     if parts.len() < 5 {
                                         cmd_err!("usage: plugin preset save <plugin_id> <file>");
                                     } else if let Some(pid) = resolve_plugin_arg(&parts[3]) {
-                                        let file = PathBuf::from(&parts[4]);
+                                        let file = resolve_against_working_dir(Path::new(&parts[4]));
                                         let mgr = manager().lock().unwrap();
                                         let inst = mgr.get_instance(pid);
                                         drop(mgr);
@@ -3584,7 +3605,13 @@ pub(crate) fn run_line(line: &str) -> bool {
                     Ok(params) => {
                         let base = CONFIG_DIR.get().and_then(|d| d.as_deref());
                         // exec only works with an explicit script filename (no session/directory resolution).
-                        let script_path = PathBuf::from(&parts[1]);
+                        let script_path = if Path::new(&parts[1]).is_absolute() {
+    PathBuf::from(&parts[1])
+} else {
+    // exec resolves relative to the current script's dir (if any) or the config dir,
+    // NOT the working dir — scripts are authored relative to the config/script location.
+    resolve_relative_to_script(Path::new(&parts[1]))
+};
                         let cfg = spaph_config::Config {
                             script: Some(script_path),
                             ..Default::default()
@@ -3615,7 +3642,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                         if parts.len() < 3 {
                             cmd_err!("usage: scene start <manifest>");
                         } else {
-                            let manifest = PathBuf::from(&parts[2]);
+                            let manifest = resolve_against_working_dir(Path::new(&parts[2]));
                             match scene_start(&manifest) {
                                 Ok(()) => println!("scene started"),
                                 Err(e) => cmd_err!("error: {}", e),
@@ -3651,7 +3678,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                         } else if let Err(e) = validate_session_name(Path::new(&parts[2])) {
                             cmd_err!("{}", e);
                         } else {
-                            let dir_or_zip = PathBuf::from(&parts[2]);
+                            let dir_or_zip = resolve_against_working_dir(Path::new(&parts[2]));
                             if let Err(e) = save_session(&dir_or_zip, false) {
                                 cmd_err!("error: {}", e);
                             }
@@ -3663,7 +3690,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                         } else if let Err(e) = validate_session_name(Path::new(&parts[2])) {
                             cmd_err!("{}", e);
                         } else {
-                            let dir_or_zip = PathBuf::from(&parts[2]);
+                            let dir_or_zip = resolve_against_working_dir(Path::new(&parts[2]));
                             if let Err(e) = save_session(&dir_or_zip, true) {
                                 cmd_err!("error: {}", e);
                             }
