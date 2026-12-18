@@ -709,6 +709,12 @@ fn scene_start(manifest: &Path) -> Result<()> {
         }
     }
 
+    // A scene starts from a clean slate: drop plugins left over from earlier
+    // `session load` commands (and any previous scene state), and reset the
+    // global transpose so it cannot leak into the scene's sessions.
+    unload_all_instances();
+    MIDI_TRANSPOSE.store(0, Ordering::Relaxed);
+
     // Load pool instances.
     {
         let mut mgr = manager().lock().unwrap();
@@ -731,20 +737,19 @@ fn scene_start(manifest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn scene_end() {
-    if !SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
+/// Unload every plugin instance, sinks before sources. Used when ending a scene
+/// and when starting one (to clear state left by earlier session loads).
+fn unload_all_instances() {
     let mgr = manager().lock().unwrap();
     let links = mgr.links(); // (target, source): source feeds target
-    let mut ids: Vec<u32> = mgr.list().iter().map(|p| p.id).collect();
+    let ids: Vec<u32> = mgr.list().iter().map(|p| p.id).collect();
     drop(mgr);
 
     // Unload sinks (targets) before sources so that a plugin's dependencies
     // are still alive when it is dropped. This prevents dangling references
     // in plugins like amsynth that access freed memory during effClose.
     let mut ordered = Vec::with_capacity(ids.len());
-    let mut remaining = ids.clone();
+    let mut remaining = ids;
     while !remaining.is_empty() {
         let batch: Vec<u32> = remaining
             .iter()
@@ -762,14 +767,21 @@ fn scene_end() {
         }
         ordered.extend(batch);
     }
-    ids = ordered;
 
     // Per-plugin unload (same path as `plugin unload all`), in reverse dependency
     // order so that sinks are dropped before their sources.
-    for id in &ids {
+    for id in &ordered {
         let _ = unload_plugin(*id);
     }
     manager().lock().unwrap().reset_next_id();
+}
+
+fn scene_end() {
+    if !SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    unload_all_instances();
+    MIDI_TRANSPOSE.store(0, Ordering::Relaxed);
     SCENE_MODE.store(false, std::sync::atomic::Ordering::Relaxed);
     SCENE_SESSIONS.lock().unwrap().clear();
     *SCENE_MANIFEST_DIR.lock().unwrap() = None;

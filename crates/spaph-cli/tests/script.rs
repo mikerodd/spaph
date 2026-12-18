@@ -932,6 +932,110 @@ fn midi_transpose_command_updates_and_resets() {
 }
 
 #[test]
+fn scene_start_and_end_reset_midi_transpose() {
+    let dir = scratch("scenetranspose");
+    let sess_dir = dir.join("sess");
+    std::fs::create_dir_all(&sess_dir).unwrap();
+    std::fs::write(sess_dir.join("session.spaph"), "# no plugins\n").unwrap();
+    let manifest = dir.join("scene.json");
+    std::fs::write(&manifest, r#"{"name":"test","sessions":["sess"]}"#).unwrap();
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!(
+            "midi transpose +5\nscene start {}\nmidi transpose\nmidi transpose +4\nscene end\nmidi transpose\n",
+            manifest.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(text.contains("midi transpose set to 5"), "{text}");
+    assert!(text.contains("midi transpose set to 4"), "{text}");
+    assert_eq!(
+        text.matches("midi transpose: 0").count(),
+        2,
+        "scene start and scene end must each reset transpose: {text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scene_start_unloads_plugins_left_by_session_load() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = scratch("scenecleanplugins");
+    let sess_dir = dir.join("sess");
+    std::fs::create_dir_all(&sess_dir).unwrap();
+    std::fs::write(
+        sess_dir.join("session.spaph"),
+        format!("plugin unload all\nplugin load \"{plugin}\" as old\n"),
+    )
+    .unwrap();
+    let manifest = dir.join("scene.json");
+    std::fs::write(&manifest, r#"{"name":"test","sessions":["sess"]}"#).unwrap();
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!(
+            "session load {}\nmidi transpose +5\nscene start {}\nplugin list\nplugin list all\nmidi transpose\nscene end\nplugin list all\nmidi transpose\n",
+            sess_dir.display(),
+            manifest.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(
+        text.contains("(no armed plugins)"),
+        "plugins from session load must be unloaded before the scene pool: {text}"
+    );
+    assert!(
+        text.contains("(pool)"),
+        "scene start must preload its pool: {text}"
+    );
+    assert!(
+        !text.contains("(armed)"),
+        "no plugin should remain armed after scene start: {text}"
+    );
+    assert!(
+        text.contains("(no plugins loaded)"),
+        "scene end must unload the pool: {text}"
+    );
+    assert_eq!(
+        text.matches("midi transpose: 0").count(),
+        2,
+        "scene start and scene end must reset transpose: {text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn session_save_emits_midi_transpose() {
     let dir = scratch("sesstranspose");
     let outdir = dir.join("outsession");
