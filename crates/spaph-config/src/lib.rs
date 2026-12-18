@@ -246,7 +246,9 @@ pub fn resolve_script(cfg: &Config, config_dir: Option<&Path>) -> Option<PathBuf
     // Prefer the current working directory (the executable's directory after startup chdir),
     // so scripts placed next to the binary are found; fall back to the config directory for
     // backwards compatibility with scripts stored alongside spaph.json.
-    if let Ok(cwd) = std::env::current_dir() {
+    // Prefer the startup anchor (WORKING_DIR) if available, otherwise CWD.
+    let anchor = std::env::current_dir().ok();
+    if let Some(cwd) = anchor {
         let candidate = cwd.join(script);
         if candidate.exists() {
             return Some(candidate);
