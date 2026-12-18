@@ -263,6 +263,11 @@ static CMD_ERROR: AtomicBool = AtomicBool::new(false);
 pub(crate) static CONFIG_DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
 /// Exact config file selected by `--config` or discovered at startup.
 pub(crate) static CONFIG_FILE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+/// Anchor for all relative-path resolution. Set once at startup from `--working-dir`
+/// / config `working_dir` / exe dir, and NEVER updated by plugins (some plugins,
+/// e.g. Dexed/JUCE, mutate the process CWD during load). Always read this instead
+/// of `std::env::current_dir()` for resolving user-typed paths.
+pub(crate) static WORKING_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 pub(crate) static SCENE_MODE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 pub(crate) static SCENE_SESSIONS: std::sync::Mutex<Vec<PathBuf>> =
@@ -571,7 +576,7 @@ fn load_session(name: &Path) -> Result<PathBuf> {
     let resolved = if name.is_absolute() {
         name.to_path_buf()
     } else {
-        std::env::current_dir().unwrap_or_default().join(name)
+        WORKING_DIR.get().cloned().unwrap_or_else(|| std::env::current_dir().unwrap_or_default()).join(name)
     };
     if resolved.is_dir() {
         let sp = resolved.join("session.spaph");
@@ -659,8 +664,10 @@ fn scene_start(manifest: &Path) -> Result<()> {
     let manifest = if manifest.is_absolute() {
         manifest.to_path_buf()
     } else {
-        std::env::current_dir()
-            .unwrap_or_default()
+        WORKING_DIR
+            .get()
+            .cloned()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
             .join(manifest)
     };
     let text = std::fs::read_to_string(&manifest).map_err(|e| SpaphError::Plugin(e.to_string()))?;
@@ -4331,6 +4338,7 @@ fn main() {
         })
         .unwrap_or_else(exe_dir);
     let _ = std::env::set_current_dir(&working_dir);
+    let _ = WORKING_DIR.set(working_dir);
     // Diagnostic mode: load one plugin in a child process so a crash cannot take spaph down.
     // Runs before the config/audio/OSC setup, so nothing else can interfere.
     if let Some(path) = cli.probe.as_deref() {
