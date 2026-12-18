@@ -571,16 +571,7 @@ fn load_session(name: &Path) -> Result<PathBuf> {
     let resolved = if name.is_absolute() {
         name.to_path_buf()
     } else {
-        let cwd = std::env::current_dir().unwrap_or_default();
-        let cand = cwd.join(name);
-        if cand.exists() {
-            cand
-        } else if let Some(cd) = CONFIG_DIR.get().and_then(|d| d.clone()) {
-            let cand2 = cd.join(name);
-            if cand2.exists() { cand2 } else { cand }
-        } else {
-            cand
-        }
+        std::env::current_dir().unwrap_or_default().join(name)
     };
     if resolved.is_dir() {
         let sp = resolved.join("session.spaph");
@@ -3665,18 +3656,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                         } else if let Err(e) = validate_session_name(Path::new(&parts[2])) {
                             cmd_err!("{}", e);
                         } else {
-                            let mut name = PathBuf::from(&parts[2]);
-                            if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed)
-                                && !name.is_absolute()
-                                && !name.exists()
-                            {
-                                if let Some(dir) = SCENE_MANIFEST_DIR.lock().unwrap().clone() {
-                                    let cand = dir.join(&name);
-                                    if cand.exists() {
-                                        name = cand;
-                                    }
-                                }
-                            }
+                            let name = PathBuf::from(&parts[2]);
                             match load_session(&name) {
                                 Ok(script_path) => {
                                     if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
