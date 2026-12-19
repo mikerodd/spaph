@@ -2507,21 +2507,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                     "disconnect" => report_command(run_plugin_disconnect(&parts)),
                     "unload" => report_command(run_plugin_unload(&parts)),
                     "show" => report_command(run_plugin_show(&parts)),
-                    "hide" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: plugin hide <plugin_id>");
-                        } else if let Some(pid) = resolve_plugin_arg(&parts[2]) {
-                            if close_editor_window(pid) {
-                                println!("editor closed for plugin {}", pid);
-                            } else if manager().lock().unwrap().get_instance(pid).is_some() {
-                                cmd_err!("plugin {} has no open editor", pid);
-                            } else {
-                                cmd_err!("plugin {} not found", pid);
-                            }
-                        } else {
-                            cmd_err!("invalid plugin id or alias");
-                        }
-                    }
+                    "hide" => report_command(run_plugin_hide(&parts)),
                     "arm" => {
                         if parts.len() < 3 {
                             cmd_err!("usage: plugin arm <plugin_id> [as <alias>]");
@@ -2682,6 +2668,33 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin hide <plugin_id>`
+fn run_plugin_hide(parts: &[String]) -> CommandResult {
+    if parts.len() < 3 {
+        return Err(CommandError::failed(
+            "usage: plugin hide <plugin_id>".to_string(),
+        ));
+    }
+    let Some(pid) = resolve_plugin_arg(&parts[2]) else {
+        return Err(CommandError::failed(
+            "invalid plugin id or alias".to_string(),
+        ));
+    };
+    if close_editor_window(pid) {
+        return Ok(vec![format!("editor closed for plugin {}", pid)]);
+    }
+    if manager().lock().unwrap().get_instance(pid).is_some() {
+        return Err(CommandError::failed(format!(
+            "plugin {} has no open editor",
+            pid
+        )));
+    }
+    Err(CommandError::failed(format!(
+        "plugin {} not found",
+        pid
+    )))
+}
+
 /// `plugin show <plugin_id>`
 fn run_plugin_show(parts: &[String]) -> CommandResult {
     if parts.len() < 3 {
