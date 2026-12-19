@@ -3043,116 +3043,7 @@ pub(crate) fn run_line(line: &str) -> bool {
             }
         }
         "midi" => report_command(run_midi(&parts)),
-        "audio" => {
-            if parts.len() < 2 {
-                cmd_err!("usage: audio <list|connect|disconnect|device> ...");
-            } else {
-                match parts[1].as_str() {
-                    "list" => match spaph_audio::list_devices() {
-                        Ok(devs) => {
-                            if devs.is_empty() {
-                                println!("(no audio output devices)");
-                            }
-                            for (i, d) in devs.iter().enumerate() {
-                                println!("  [{}] {}", i, d);
-                            }
-                        }
-                        Err(e) => cmd_err!("error: {}", e),
-                    },
-                    "connect" => {
-                        if parts.len() != 3 {
-                            cmd_err!("usage: audio connect <plugin_id>");
-                        } else if let Some(pid) = resolve_plugin_arg(&parts[2]) {
-                            let mgr = manager().lock().unwrap();
-                            let inst = mgr.get_instance(pid);
-                            let q = mgr.get_midi_queue(pid);
-                            let gain = mgr.get_gain_handle(pid);
-                            drop(mgr);
-                            let dev_idx = spaph_audio::get_device_index();
-                            match (inst, q, gain) {
-                                (Some(inst), Some(q), Some(gain)) => {
-                                    if let Err(e) = spaph_audio::set_output_device(dev_idx) {
-                                        cmd_err!("error: {}", e);
-                                    } else {
-                                        match spaph_audio::arm(pid, inst, gain, q) {
-                                            Ok(_) => {
-                                                let dev_name = match dev_idx {
-                                                    Some(i) => spaph_audio::device_name(Some(i))
-                                                        .unwrap_or_else(|| format!("device {}", i)),
-                                                    None => "default".to_string(),
-                                                };
-                                                // Armed state is tracked by spaph_audio (active_ids); no manager update needed.
-                                                println!(
-                                                    "audio connected for plugin {} on '{}'",
-                                                    pid, dev_name
-                                                );
-                                            }
-                                            Err(e) => cmd_err!("error: {}", e),
-                                        }
-                                    }
-                                }
-                                _ => cmd_err!("plugin {} not found", pid),
-                            }
-                        } else {
-                            cmd_err!("invalid plugin id or alias");
-                        }
-                    }
-                    "device" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: audio device <name|index>");
-                        } else {
-                            let token = parts[2..].join(" ");
-                            match resolve_device_arg(&token) {
-                                Ok(idx) => {
-                                    if let Err(e) = spaph_audio::set_output_device(Some(idx)) {
-                                        cmd_err!("error: {}", e);
-                                    } else {
-                                        let name = spaph_audio::device_name(Some(idx))
-                                            .unwrap_or_else(|| format!("device {}", idx));
-                                        println!("audio output device set to '{}'", name);
-                                    }
-                                }
-                                Err(e) => cmd_err!("{}", e),
-                            }
-                        }
-                    }
-                    "master" => {
-                        if parts.len() == 3 {
-                            if let Ok(level) = parts[2].parse::<f32>() {
-                                spaph_audio::set_master_gain(level);
-                                println!("master volume set to {}", level);
-                            } else {
-                                cmd_err!("usage: audio master <level>");
-                            }
-                        } else {
-                            cmd_err!("usage: audio master <level>");
-                        }
-                    }
-                    "disconnect" => {
-                        if parts.len() > 3 {
-                            cmd_err!("usage: audio disconnect [plugin_id]");
-                        } else {
-                            let pid = if parts.len() >= 3 {
-                                match resolve_plugin_arg(&parts[2]) {
-                                    Some(v) => Some(v),
-                                    None => {
-                                        cmd_err!("invalid plugin id or alias");
-                                        return true;
-                                    }
-                                }
-                            } else {
-                                None
-                            };
-                            match disconnect_audio(pid) {
-                                Ok(_) => println!("audio disconnected"),
-                                Err(e) => cmd_err!("error: {}", e),
-                            }
-                        }
-                    }
-                    other => cmd_err!("unknown audio action: {}", other),
-                }
-            }
-        }
+        "audio" => report_command(run_audio(&parts)),
         "disconnect" => {
             if parts.len() == 1 {
                 disconnect_all_audio();
@@ -3340,6 +3231,108 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `audio <list|connect|device|master|disconnect> ...`
+fn run_audio(parts: &[String]) -> CommandResult {
+    if parts.len() < 2 {
+        return Err(CommandError::failed(
+            "usage: audio <list|connect|disconnect|device> ...".to_string(),
+        ));
+    }
+    match parts[1].as_str() {
+        "list" => match spaph_audio::list_devices() {
+            Ok(devs) => {
+                let mut out = Vec::new();
+                if devs.is_empty() {
+                    out.push("(no audio output devices)".to_string());
+                }
+                out.extend(
+                    devs.iter()
+                        .enumerate()
+                        .map(|(i, d)| format!("  [{}] {}", i, d)),
+                );
+                Ok(out)
+            }
+            Err(e) => Err(CommandError::failed(format!("error: {}", e))),
+        },
+        "connect" => {
+            if parts.len() != 3 {
+                return Err(CommandError::failed(
+                    "usage: audio connect <plugin_id>".to_string(),
+                ));
+            }
+            let Some(pid) = resolve_plugin_arg(&parts[2]) else {
+                return Err(CommandError::failed("invalid plugin id or alias".to_string()));
+            };
+            let mgr = manager().lock().unwrap();
+            let inst = mgr.get_instance(pid);
+            let q = mgr.get_midi_queue(pid);
+            let gain = mgr.get_gain_handle(pid);
+            drop(mgr);
+            let dev_idx = spaph_audio::get_device_index();
+            let (Some(inst), Some(q), Some(gain)) = (inst, q, gain) else {
+                return Err(CommandError::failed(format!("plugin {} not found", pid)));
+            };
+            spaph_audio::set_output_device(dev_idx)
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            spaph_audio::arm(pid, inst, gain, q)
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            let dev_name = match dev_idx {
+                Some(i) => spaph_audio::device_name(Some(i))
+                    .unwrap_or_else(|| format!("device {}", i)),
+                None => "default".to_string(),
+            };
+            // Armed state is tracked by spaph_audio (active_ids); no manager update needed.
+            Ok(vec![format!(
+                "audio connected for plugin {} on '{}'",
+                pid, dev_name
+            )])
+        }
+        "device" => {
+            if parts.len() < 3 {
+                return Err(CommandError::failed(
+                    "usage: audio device <name|index>".to_string(),
+                ));
+            }
+            let token = parts[2..].join(" ");
+            let idx = resolve_device_arg(&token).map_err(CommandError::failed)?;
+            spaph_audio::set_output_device(Some(idx))
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            let name = spaph_audio::device_name(Some(idx))
+                .unwrap_or_else(|| format!("device {}", idx));
+            Ok(vec![format!("audio output device set to '{}'", name)])
+        }
+        "master" => {
+            if parts.len() == 3 {
+                if let Ok(level) = parts[2].parse::<f32>() {
+                    spaph_audio::set_master_gain(level);
+                    return Ok(vec![format!("master volume set to {}", level)]);
+                }
+            }
+            Err(CommandError::failed(
+                "usage: audio master <level>".to_string(),
+            ))
+        }
+        "disconnect" => {
+            if parts.len() > 3 {
+                return Err(CommandError::failed(
+                    "usage: audio disconnect [plugin_id]".to_string(),
+                ));
+            }
+            let pid = if parts.len() >= 3 {
+                Some(
+                    resolve_plugin_arg(&parts[2])
+                        .ok_or_else(|| CommandError::failed("invalid plugin id or alias".to_string()))?,
+                )
+            } else {
+                None
+            };
+            disconnect_audio(pid).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            Ok(vec!["audio disconnected".to_string()])
+        }
+        other => Err(CommandError::failed(format!("unknown audio action: {}", other))),
+    }
+}
+
 fn backing_command(parts: &[String]) -> CommandResult {
     use spaph_types::SpaphError;
     let name = || parts[2..].join(" ");
