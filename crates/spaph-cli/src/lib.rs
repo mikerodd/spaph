@@ -2426,26 +2426,7 @@ pub(crate) fn run_line(line: &str) -> bool {
         return true;
     }
     match parts[0].as_str() {
-        "help" => {
-            let topic = parts.get(1).map(String::as_str);
-            match topic {
-                None => print_help(),
-                Some("all") => print_help_all(),
-                Some("plugin" | "plugins") => print_help_plugin(),
-                Some("midi") => print_help_midi(),
-                Some("audio") => print_help_audio(),
-                Some("backing") => print_help_backing(),
-                Some("session") => print_help_session(),
-                Some("disconnect") => print_help_disconnect(),
-                Some("exec") => print_help_exec(),
-                Some(other) => {
-                    cmd_err!(
-                        "unknown help topic: {} (try: plugin, midi, audio, backing, session, disconnect, exec, all)",
-                        other
-                    );
-                }
-            }
-        }
+        "help" => report_command(run_help(&parts)),
         "plugin" => report_command(run_plugin(&parts)),
         "midi" => report_command(run_midi(&parts)),
         "audio" => report_command(run_audio(&parts)),
@@ -2511,10 +2492,29 @@ pub(crate) fn run_line(line: &str) -> bool {
     true
 }
 
-/// `backing` commands: play a stereo file from `backing_dir` alongside the plugins.
-///
-/// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
-/// `gain <dB>` (absolute), and `backing` alone for status.
+/// `help [all|plugin|midi|audio|backing|session|disconnect|exec]`
+fn run_help(parts: &[String]) -> CommandResult {
+    let topic = parts.get(1).map(String::as_str);
+    match topic {
+        None => print_help(),
+        Some("all") => print_help_all(),
+        Some("plugin" | "plugins") => print_help_plugin(),
+        Some("midi") => print_help_midi(),
+        Some("audio") => print_help_audio(),
+        Some("backing") => print_help_backing(),
+        Some("session") => print_help_session(),
+        Some("disconnect") => print_help_disconnect(),
+        Some("exec") => print_help_exec(),
+        Some(other) => {
+            return Err(CommandError::failed(format!(
+                "unknown help topic: {} (try: plugin, midi, audio, backing, session, disconnect, exec, all)",
+                other
+            )));
+        }
+    }
+    Ok(Vec::new())
+}
+
 /// `plugin <load|list|unload|show|hide|connect|disconnect|preset|param|volume|...> ...`
 fn run_plugin(parts: &[String]) -> CommandResult {
     if parts.len() < 2 {
@@ -3457,6 +3457,10 @@ fn run_audio(parts: &[String]) -> CommandResult {
     }
 }
 
+/// `backing` commands: play a stereo file from `backing_dir` alongside the plugins.
+///
+/// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
+/// `gain <dB>` (absolute), and `backing` alone for status.
 fn backing_command(parts: &[String]) -> CommandResult {
     use spaph_types::SpaphError;
     let name = || parts[2..].join(" ");
