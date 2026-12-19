@@ -19,7 +19,7 @@ use spaph_types::{Result, SpaphError};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Virtual MIDI buses (`midi1`..`midiN`) and their routes. Scripts and sessions only
@@ -1550,18 +1550,8 @@ fn scan_presets(dir: &PathBuf) -> Vec<String> {
     }
 }
 
-static OSC_STOP: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
-    std::sync::OnceLock::new();
-static OSC_THREAD: std::sync::OnceLock<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>> =
-    std::sync::OnceLock::new();
-
 fn osc_stop() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
-    OSC_STOP
-        .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
-        .clone()
-}
-fn osc_thread_slot() -> &'static std::sync::Mutex<Option<std::thread::JoinHandle<()>>> {
-    OSC_THREAD.get_or_init(|| std::sync::Mutex::new(None))
+    state::runtime().osc_stop()
 }
 
 /// Stop every route. Bindings are rig state and are kept.
@@ -1966,25 +1956,9 @@ fn disconnect_audio(plugin_id: Option<u32>) -> std::result::Result<(), String> {
     }
 }
 
-static STDIN_STOP: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
-    std::sync::OnceLock::new();
-static STDIN_THREAD: std::sync::OnceLock<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>> =
-    std::sync::OnceLock::new();
-
 fn stdin_stop() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
-    STDIN_STOP
-        .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
-        .clone()
+    state::runtime().stdin_stop()
 }
-fn stdin_thread_slot() -> &'static std::sync::Mutex<Option<std::thread::JoinHandle<()>>> {
-    STDIN_THREAD.get_or_init(|| std::sync::Mutex::new(None))
-}
-
-// Saved terminal state, captured before rustyline puts the terminal in raw mode.
-#[cfg(unix)]
-static SAVED_TERM: std::sync::OnceLock<libc::termios> = std::sync::OnceLock::new();
-#[cfg(windows)]
-static SAVED_CONSOLE_MODE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
 fn save_terminal() {
     #[cfg(unix)]
@@ -1992,7 +1966,7 @@ fn save_terminal() {
         if libc::isatty(0) != 0 {
             let mut t: libc::termios = std::mem::zeroed();
             if libc::tcgetattr(0, &mut t) == 0 {
-                let _ = SAVED_TERM.set(t);
+                state::runtime().set_saved_term(t);
             }
         }
     }
@@ -2004,7 +1978,7 @@ fn save_terminal() {
         let handle = GetStdHandle(STD_INPUT_HANDLE);
         let mut mode = 0;
         if GetConsoleMode(handle, &mut mode) != 0 {
-            let _ = SAVED_CONSOLE_MODE.set(mode);
+            state::runtime().set_saved_console_mode(mode);
         }
     }
 }
@@ -2028,7 +2002,7 @@ fn restore_terminal() {
     #[cfg(unix)]
     unsafe {
         if libc::isatty(0) != 0 {
-            if let Some(t) = SAVED_TERM.get() {
+            if let Some(t) = state::runtime().saved_term() {
                 libc::tcsetattr(0, libc::TCSANOW, t);
             } else {
                 let _ = std::process::Command::new("stty").arg("sane").status();
@@ -2041,8 +2015,8 @@ fn restore_terminal() {
         use winapi::um::processenv::GetStdHandle;
         use winapi::um::winbase::STD_INPUT_HANDLE;
         let handle = GetStdHandle(STD_INPUT_HANDLE);
-        if let Some(mode) = SAVED_CONSOLE_MODE.get() {
-            SetConsoleMode(handle, *mode);
+        if let Some(mode) = state::runtime().saved_console_mode() {
+            SetConsoleMode(handle, mode);
         }
     }
 }
@@ -2052,26 +2026,8 @@ const EDITOR_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// The thread that owns the console. Plugins are loaded here, and their editor windows must be
 /// created and serviced here too (VST3 in particular is bound to the thread that loaded it).
-static CONSOLE_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
-
 fn on_console_thread() -> bool {
-    CONSOLE_THREAD
-        .get()
-        .map_or(false, |id| *id == std::thread::current().id())
-}
-
-/// An open editor window. Only ever touched on the console thread.
-struct OpenEditor(Box<dyn spaph_plugin::EditorSession>);
-
-// SAFETY: sessions are created, ticked and closed only on the console thread (enforced by
-// `open_editor_window`); the mutex is only needed to reach the registry from a static.
-unsafe impl Send for OpenEditor {}
-
-static EDITORS: std::sync::OnceLock<Mutex<std::collections::HashMap<u32, OpenEditor>>> =
-    std::sync::OnceLock::new();
-
-fn editors() -> &'static Mutex<std::collections::HashMap<u32, OpenEditor>> {
-    EDITORS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+    state::runtime().on_console_thread()
 }
 
 /// Open the editor window of plugin `pid`. Returns at once; the window is serviced by
@@ -2080,7 +2036,7 @@ fn open_editor_window(pid: u32) -> std::result::Result<(), String> {
     if !on_console_thread() {
         return Err("plugin show/hide must be used from the console or a script".into());
     }
-    if editors().lock().unwrap().contains_key(&pid) {
+    if state::runtime().editors().contains_key(&pid) {
         // Idempotent: opening an already-open editor is a no-op.
         return Ok(());
     }
@@ -2095,13 +2051,13 @@ fn open_editor_window(pid: u32) -> std::result::Result<(), String> {
         .unwrap()
         .open_editor_session()
         .map_err(|e| e.to_string())?;
-    editors().lock().unwrap().insert(pid, OpenEditor(session));
+    state::runtime().editors().insert(pid, state::OpenEditor(session));
     Ok(())
 }
 
 /// Service every open editor window once. Windows the user has closed are released.
 fn pump_editors() {
-    let mut map = editors().lock().unwrap();
+    let mut map = state::runtime().editors();
     let closed: Vec<u32> = map
         .iter_mut()
         .filter_map(|(id, e)| if e.0.tick() { None } else { Some(*id) })
@@ -2115,7 +2071,7 @@ fn pump_editors() {
 
 /// Close the editor window of plugin `pid`. Returns `false` if no window was open.
 fn close_editor_window(pid: u32) -> bool {
-    let entry = editors().lock().unwrap().remove(&pid);
+    let entry = state::runtime().editors().remove(&pid);
     match entry {
         Some(e) => {
             e.0.close();
@@ -2131,7 +2087,8 @@ fn close_all_editor_windows() {
     if !on_console_thread() {
         return;
     }
-    let all: Vec<OpenEditor> = editors().lock().unwrap().drain().map(|(_, e)| e).collect();
+    let all: Vec<state::OpenEditor> =
+        state::runtime().editors().drain().map(|(_, e)| e).collect();
     for e in all {
         e.0.close();
     }
@@ -2146,12 +2103,12 @@ fn cleanup_connections() {
     disconnect_all_midi();
     tracing::debug!("shutdown: stopping OSC server");
     osc_stop().store(true, std::sync::atomic::Ordering::Relaxed);
-    if let Some(h) = osc_thread_slot().lock().unwrap().take() {
+    if let Some(h) = state::runtime().osc_thread().take() {
         let _ = h.join();
     }
     stdin_stop().store(true, std::sync::atomic::Ordering::Relaxed);
     close_stdin();
-    if let Some(h) = stdin_thread_slot().lock().unwrap().take() {
+    if let Some(h) = state::runtime().stdin_thread().take() {
         let _ = h.join();
     }
     restore_terminal();
@@ -3306,28 +3263,6 @@ struct ConsoleMsg {
     from_osc: bool,
 }
 
-/// A closure queued for the console thread, used by the web server.
-#[cfg(feature = "web")]
-type ConsoleJob = Box<dyn FnOnce() + Send + 'static>;
-
-#[cfg(feature = "web")]
-struct ConsoleJobs {
-    tx: std::sync::mpsc::Sender<ConsoleJob>,
-    rx: Mutex<Option<std::sync::mpsc::Receiver<ConsoleJob>>>,
-}
-
-#[cfg(feature = "web")]
-fn console_jobs() -> &'static ConsoleJobs {
-    static JOBS: std::sync::OnceLock<ConsoleJobs> = std::sync::OnceLock::new();
-    JOBS.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        ConsoleJobs {
-            tx,
-            rx: Mutex::new(Some(rx)),
-        }
-    })
-}
-
 /// Run `f` on the console thread and wait for its result.
 ///
 /// Plugin loading and editor windows are owned by the console thread. Web handlers run on
@@ -3344,12 +3279,11 @@ where
         return Ok(f());
     }
     let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
-    console_jobs()
-        .tx
-        .send(Box::new(move || {
+    state::runtime()
+        .send_console_job(Box::new(move || {
             let _ = result_tx.send(f());
         }))
-        .map_err(|_| "console thread is not running".to_string())?;
+        .map_err(|()| "console thread is not running".to_string())?;
     result_rx
         .recv()
         .map_err(|_| "console thread stopped before running the command".to_string())
@@ -3385,11 +3319,8 @@ fn run_shell(osc_port: u16) {
     let (msg_tx, msg_rx) = std::sync::mpsc::channel::<ConsoleMsg>();
     // Web requests that need the console thread (plugin load/unload) wait here.
     #[cfg(feature = "web")]
-    let job_rx = console_jobs()
-        .rx
-        .lock()
-        .unwrap()
-        .take()
+    let job_rx = state::runtime()
+        .take_console_job_receiver()
         .expect("console job receiver already taken");
     let osc_tx = msg_tx.clone();
     let handle = std::thread::spawn(move || {
@@ -3403,7 +3334,7 @@ fn run_shell(osc_port: u16) {
             eprintln!("OSC server error: {}", e);
         }
     });
-    *osc_thread_slot().lock().unwrap() = Some(handle);
+    *state::runtime().osc_thread() = Some(handle);
     eprintln!("OSC listening on 0.0.0.0:{}", osc_port);
 
     // Save terminal state before rustyline changes it, so we can restore on exit.
@@ -3464,7 +3395,7 @@ fn run_shell(osc_port: u16) {
         }
         // Dropping rl here restores the terminal (rustyline's Drop).
     });
-    *stdin_thread_slot().lock().unwrap() = Some(handle);
+    *state::runtime().stdin_thread() = Some(handle);
 
     // Wait for commands, but wake up regularly to service open editor windows. The prompt
     // itself runs on its own thread, so this loop never blocks the console.
@@ -3828,7 +3759,7 @@ pub fn main() {
     unsafe {
         winapi::um::errhandlingapi::SetUnhandledExceptionFilter(Some(report_crash));
     }
-    let _ = CONSOLE_THREAD.set(std::thread::current().id());
+    state::runtime().set_console_thread(std::thread::current().id());
     // Startup banner (also shown for --help).
     match BUILD_NUMBER {
         Some(n) => eprintln!("Simple Portable Audio Plugin Host - Build {}", n),
