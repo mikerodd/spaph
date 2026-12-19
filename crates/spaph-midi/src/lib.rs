@@ -198,13 +198,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
-    fn list_input_ports_does_not_panic() {
-        let ports = list_input_ports();
-        assert!(ports.is_ok() || ports.is_err());
-    }
-
-    #[test]
     fn list_input_ports_returns_within_bounded_time() {
         let start = Instant::now();
         let _ = list_input_ports();
