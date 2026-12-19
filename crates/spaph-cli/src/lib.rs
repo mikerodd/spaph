@@ -345,7 +345,44 @@ impl CommandError {
     }
 }
 
-type CommandResult = std::result::Result<Vec<String>, CommandError>;
+pub(crate) enum CommandOutput {
+    Lines(Vec<String>),
+    /// Interactive command that reports lines as they happen. The dispatcher runs it on the
+    /// calling (console) thread and routes every emitted line through its own output path.
+    Live(Box<dyn FnOnce(&mut dyn FnMut(&str)) -> std::result::Result<(), CommandError>>),
+}
+
+type CommandResult = std::result::Result<CommandOutput, CommandError>;
+
+impl CommandOutput {
+    fn into_lines(self) -> Vec<String> {
+        match self {
+            CommandOutput::Lines(lines) => lines,
+            CommandOutput::Live(_) => unreachable!("interactive command cannot be embedded here"),
+        }
+    }
+}
+
+/// Lets command handlers convert plain line lists (and helper results carrying them)
+/// into `CommandOutput` without repeating the variant at every return site.
+trait ToCommandOutput {
+    type Out;
+    fn to_output(self) -> Self::Out;
+}
+
+impl ToCommandOutput for Vec<String> {
+    type Out = CommandOutput;
+    fn to_output(self) -> CommandOutput {
+        CommandOutput::Lines(self)
+    }
+}
+
+impl ToCommandOutput for std::result::Result<Vec<String>, CommandError> {
+    type Out = CommandResult;
+    fn to_output(self) -> CommandResult {
+        self.map(CommandOutput::Lines)
+    }
+}
 
 /// Accumulates a helper's stdout lines and stderr diagnostics before turning them
 /// into a `CommandResult`. Diagnostics keep their order; any error diagnostic marks
@@ -371,7 +408,7 @@ impl OutputBuffer {
 
     pub(crate) fn finish(self) -> CommandResult {
         if self.diagnostics.is_empty() {
-            return Ok(self.lines);
+            return Ok(CommandOutput::Lines(self.lines));
         }
         let sets_failure = self.diagnostics.iter().any(|(_, failed)| *failed);
         let message = self
@@ -404,15 +441,22 @@ impl LoadedPlugin {
 /// Print a command's outcome the way `run_line` reports it: output lines, then the error.
 fn report_command(result: CommandResult) {
     match result {
-        Ok(lines) => lines.iter().for_each(|l| println!("{l}")),
-        Err(e) => {
-            e.output.iter().for_each(|l| println!("{l}"));
-            if e.warning {
-                eprintln!("{}", e.message);
-            } else {
-                cmd_err!("{}", e.message);
+        Ok(CommandOutput::Lines(lines)) => lines.iter().for_each(|l| println!("{l}")),
+        Ok(CommandOutput::Live(run)) => {
+            if let Err(e) = run(&mut |line| println!("{line}")) {
+                report_error(e);
             }
         }
+        Err(e) => report_error(e),
+    }
+}
+
+fn report_error(e: CommandError) {
+    e.output.iter().for_each(|l| println!("{l}"));
+    if e.warning {
+        eprintln!("{}", e.message);
+    } else {
+        cmd_err!("{}", e.message);
     }
 }
 
@@ -595,7 +639,7 @@ pub(crate) fn load_plugin(
                     None,
                 ) {
                     Ok(lines) => {
-                        for line in lines {
+                        for line in lines.into_lines() {
                             out.line(line);
                         }
                     }
@@ -1690,49 +1734,63 @@ fn midi_name(ev: &MidiEvent) -> String {
     }
 }
 
-fn midi_listen(port: &str, channel: Option<u8>) {
-    let listener = if let Ok(idx) = port.parse::<usize>() {
-        spaph_midi::open_input(idx)
-    } else {
-        spaph_midi::open_input_by_name(port)
-    };
-    let listener = match listener {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("error: {}", e);
-            return;
-        }
-    };
-    println!("Listening on '{}'. Press Enter to stop.", port);
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let stop = Arc::new(AtomicBool::new(false));
-    let listener = Arc::new(Mutex::new(listener));
-    let l2 = listener.clone();
-    let stop2 = stop.clone();
-    let handle = std::thread::spawn(move || {
-        while !stop2.load(Ordering::Relaxed) {
-            let res = {
-                let l = l2.lock().unwrap();
-                l.rx.recv_timeout(Duration::from_millis(100))
-            };
-            match res {
-                Ok(ev) => {
-                    if midi_matches(&ev.data, channel) {
-                        println!("{}", midi_name(&ev));
+fn midi_listen(port: &str, channel: Option<u8>) -> CommandOutput {
+    let port = port.to_string();
+    CommandOutput::Live(Box::new(move |emit| {
+        let listener = if let Ok(idx) = port.parse::<usize>() {
+            spaph_midi::open_input(idx)
+        } else {
+            spaph_midi::open_input_by_name(&port)
+        };
+        let listener = match listener {
+            Ok(l) => l,
+            Err(e) => return Err(CommandError::warning(format!("error: {}", e))),
+        };
+        emit(&format!("Listening on '{}'. Press Enter to stop.", port));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (event_tx, event_rx) = std::sync::mpsc::channel::<String>();
+        let stop_worker = stop.clone();
+        let worker = std::thread::spawn(move || {
+            while !stop_worker.load(Ordering::Relaxed) {
+                let res = listener.rx.recv_timeout(Duration::from_millis(100));
+                match res {
+                    Ok(ev) => {
+                        if midi_matches(&ev.data, channel)
+                            && event_tx.send(midi_name(&ev)).is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(_) => {}
+                }
+            }
+        });
+        // Wait for Enter on a helper thread so MIDI events can be emitted while waiting.
+        let entered = Arc::new(AtomicBool::new(false));
+        let entered_reader = entered.clone();
+        let input = std::thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = std::io::stdin().read_line(&mut buf);
+            entered_reader.store(true, Ordering::Relaxed);
+        });
+        while !entered.load(Ordering::Relaxed) {
+            match event_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(line) => emit(&line),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    while !entered.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(50));
                     }
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(_) => {}
             }
         }
-    });
-    // wait for enter
-    let mut buf = String::new();
-    let _ = std::io::stdin().read_line(&mut buf);
-    stop.store(true, Ordering::Relaxed);
-    drop(listener);
-    let _ = handle.join();
-    println!("stopped.");
+        stop.store(true, Ordering::Relaxed);
+        let _ = worker.join();
+        let _ = input.join();
+        emit("stopped.");
+        Ok(())
+    }))
 }
 
 fn parse_midi_channel(s: &str) -> std::result::Result<u8, String> {
@@ -1842,11 +1900,11 @@ fn midi_connect(
         Ok(Connected::Added { device }) => Ok(vec![format!(
             "midi connected (virtual device {} via '{}') to plugin {}",
             bus, device, plugin_id
-        )]),
+        )].to_output()),
         Ok(Connected::Updated) => Ok(vec![format!(
             "midi connection updated (port {}) for plugin {}",
             bus, plugin_id
-        )]),
+        )].to_output()),
         Err(ConnectError::Bus(m)) => Err(CommandError::failed(m)),
         Err(ConnectError::Open(m)) => Err(CommandError::failed(format!("error: {}", m))),
         Err(ConnectError::Conflict(m)) => Err(CommandError::warning(format!("warning: {}", m))),
@@ -1858,7 +1916,7 @@ fn bind_virtual_midi_device(bus: &str, device: &str) -> CommandResult {
     midi_router()
         .bind(bus, device)
         .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-    Ok(vec![format!("virtual midi device {} connected to '{}'", bus, device)])
+    Ok(vec![format!("virtual midi device {} connected to '{}'", bus, device)].to_output())
 }
 
 fn scan_presets(dir: &PathBuf) -> Vec<String> {
@@ -1911,7 +1969,7 @@ fn disconnect_midi_routes(filter: RouteFilter) -> CommandResult {
     midi_router()
         .disconnect(&filter)
         .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-    Ok(vec!["midi disconnected".to_string()])
+    Ok(vec!["midi disconnected".to_string()].to_output())
 }
 
 /// Stop a plugin's MIDI routes (unload, or return to the pool). A plugin with no MIDI
@@ -1945,7 +2003,7 @@ fn run_midi(parts: &[String]) -> CommandResult {
                             .enumerate()
                             .map(|(i, p)| format!("  [{}] {}", i, p)),
                     );
-                    Ok(out)
+                    Ok(out.to_output())
                 }
                 Err(e) => Err(CommandError::failed(format!("error: {}", e)).with_output(out)),
             }
@@ -1970,8 +2028,7 @@ fn run_midi(parts: &[String]) -> CommandResult {
             let device = midi_router()
                 .bound_device(&parts[2])
                 .map_err(CommandError::failed)?;
-            midi_listen(&device, ch);
-            Ok(Vec::new())
+            Ok(midi_listen(&device, ch))
         }
         "connect" => {
             if parts.len() < 4 {
@@ -2068,7 +2125,7 @@ fn run_midi(parts: &[String]) -> CommandResult {
         "stats" => {
             if parts.len() >= 3 && parts[2] == "reset" {
                 spaph_audio::midi_stats::reset();
-                return Ok(vec!["midi stats reset".to_string()]);
+                return Ok(vec!["midi stats reset".to_string()].to_output());
             }
             let s = spaph_audio::midi_stats::snapshot();
             Ok(vec![
@@ -2091,19 +2148,19 @@ fn run_midi(parts: &[String]) -> CommandResult {
                     "  held      {:>10}  note-on minus note-off (0 when all keys are released)",
                     s.note_on as i64 - s.note_off as i64
                 ),
-            ])
+            ].to_output())
         }
         "transpose" => {
             if parts.len() == 2 {
                 Ok(vec![format!(
                     "midi transpose: {}",
                     midi_router().global_transpose()
-                )])
+                )].to_output())
             } else if parts.len() == 3 {
                 match parts[2].parse::<i8>() {
                     Ok(offset) => {
                         midi_router().set_global_transpose(offset);
-                        Ok(vec![format!("midi transpose set to {}", offset)])
+                        Ok(vec![format!("midi transpose set to {}", offset)].to_output())
                     }
                     Err(_) => Err(CommandError::failed(
                         "usage: midi transpose <offset>".to_string(),
@@ -2117,20 +2174,20 @@ fn run_midi(parts: &[String]) -> CommandResult {
         }
         "device" => {
             if parts.len() == 2 {
-                return Ok(virtual_midi_lines());
+                return Ok(virtual_midi_lines().to_output());
             }
             let bus = &parts[2];
             midi_router().check_bus(bus).map_err(CommandError::failed)?;
             if parts.len() == 3 {
                 // midi device <bus> -> disconnect the bus from its device
-                return Ok(if midi_router().unbind(bus) {
+                return Ok(CommandOutput::Lines(if midi_router().unbind(bus) {
                     vec![format!("virtual midi device {} disconnected", bus)]
                 } else {
                     vec![format!(
                         "virtual midi device {} is not connected to a device",
                         bus
                     )]
-                });
+                }));
             }
             // midi device <bus> <device...> -> bind (rest of line, like `audio device`)
             let token = parts[3..].join(" ");
@@ -2143,7 +2200,7 @@ fn run_midi(parts: &[String]) -> CommandResult {
             if parts.len() == 2 {
                 // midi disconnect (no args) -> disconnect all MIDI (bindings are kept)
                 disconnect_all_midi();
-                return Ok(vec!["midi disconnected".to_string()]);
+                return Ok(vec!["midi disconnected".to_string()].to_output());
             }
             if parts.len() == 4 || parts.len() == 5 {
                 // midi disconnect <virtual-device> <id> [channel]
@@ -2606,7 +2663,7 @@ fn run_exec(parts: &[String]) -> CommandResult {
     // A failing line in the executed script is an error of this command too,
     // so the calling script stops as well.
     result.map_err(|msg| CommandError::failed(format!("exec {}: {}", parts[1], msg)))?;
-    Ok(Vec::new())
+    Ok(Vec::new().to_output())
 }
 
 /// `backend list`
@@ -2619,7 +2676,8 @@ fn run_backend(parts: &[String]) -> CommandResult {
                 let status = if avail { "available" } else { "unavailable" };
                 format!("  {}  {}{}", name, status, mark)
             })
-            .collect())
+            .collect::<Vec<_>>()
+            .to_output())
     } else {
         Err(CommandError::failed("usage: backend list".to_string()))
     }
@@ -2629,15 +2687,15 @@ fn run_backend(parts: &[String]) -> CommandResult {
 fn run_help(parts: &[String]) -> CommandResult {
     let topic = parts.get(1).map(String::as_str);
     match topic {
-        None => Ok(print_help()),
-        Some("all") => Ok(print_help_all()),
-        Some("plugin" | "plugins") => Ok(print_help_plugin()),
-        Some("midi") => Ok(print_help_midi()),
-        Some("audio") => Ok(print_help_audio()),
-        Some("backing") => Ok(print_help_backing()),
-        Some("session") => Ok(print_help_session()),
-        Some("disconnect") => Ok(print_help_disconnect()),
-        Some("exec") => Ok(print_help_exec()),
+        None => Ok(print_help().to_output()),
+        Some("all") => Ok(print_help_all().to_output()),
+        Some("plugin" | "plugins") => Ok(print_help_plugin().to_output()),
+        Some("midi") => Ok(print_help_midi().to_output()),
+        Some("audio") => Ok(print_help_audio().to_output()),
+        Some("backing") => Ok(print_help_backing().to_output()),
+        Some("session") => Ok(print_help_session().to_output()),
+        Some("disconnect") => Ok(print_help_disconnect().to_output()),
+        Some("exec") => Ok(print_help_exec().to_output()),
         Some(other) => Err(CommandError::failed(format!(
             "unknown help topic: {} (try: plugin, midi, audio, backing, session, disconnect, exec, all)",
             other
@@ -2754,7 +2812,7 @@ fn run_plugin_toggle(parts: &[String]) -> CommandResult {
         disconnect_plugin_routes(pid);
         let _ = close_editor_window(pid);
     }
-    Ok(vec![format!("plugin {} {}", pid, target)])
+    Ok(vec![format!("plugin {} {}", pid, target)].to_output())
 }
 
 /// `plugin ready <plugin_id> [show]`
@@ -2782,7 +2840,7 @@ fn run_plugin_ready(parts: &[String]) -> CommandResult {
     } else {
         let _ = open_editor_window(pid);
     }
-    Ok(vec![format!("plugin {} ready", pid)])
+    Ok(vec![format!("plugin {} ready", pid)].to_output())
 }
 
 /// `plugin arm <plugin_id> [as <alias>]`
@@ -2806,7 +2864,7 @@ fn run_plugin_arm(parts: &[String]) -> CommandResult {
     let res = mgr.arm(pid, alias);
     drop(mgr);
     res.map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-    Ok(vec![format!("plugin {} armed", pid)])
+    Ok(vec![format!("plugin {} armed", pid)].to_output())
 }
 
 /// `plugin hide <plugin_id>`
@@ -2822,7 +2880,7 @@ fn run_plugin_hide(parts: &[String]) -> CommandResult {
         ));
     };
     if close_editor_window(pid) {
-        return Ok(vec![format!("editor closed for plugin {}", pid)]);
+        return Ok(vec![format!("editor closed for plugin {}", pid)].to_output());
     }
     if manager().lock().unwrap().get_instance(pid).is_some() {
         return Err(CommandError::failed(format!(
@@ -2852,7 +2910,7 @@ fn run_plugin_show(parts: &[String]) -> CommandResult {
     Ok(vec![format!(
         "editor opened for plugin {} (plugin hide {} closes it)",
         pid, pid
-    )])
+    )].to_output())
 }
 
 /// `plugin unload <plugin_id|all>`
@@ -2871,7 +2929,7 @@ fn run_plugin_unload(parts: &[String]) -> CommandResult {
         ));
     };
     unload_plugin(id).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-    Ok(vec![format!("unloaded {}", id)])
+    Ok(vec![format!("unloaded {}", id)].to_output())
 }
 
 /// `plugin disconnect <target>`
@@ -2887,7 +2945,7 @@ fn run_plugin_disconnect(parts: &[String]) -> CommandResult {
         ));
     };
     disconnect_plugin(dst).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-    Ok(vec![format!("plugin {} input disconnected", dst)])
+    Ok(vec![format!("plugin {} input disconnected", dst)].to_output())
 }
 
 /// `plugin connect <source> <target>`
@@ -2906,7 +2964,7 @@ fn run_plugin_connect(parts: &[String]) -> CommandResult {
         ));
     };
     connect_plugins(src, dst).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-    Ok(vec![format!("plugin {} feeds plugin {}", src, dst)])
+    Ok(vec![format!("plugin {} feeds plugin {}", src, dst)].to_output())
 }
 
 /// `plugin gain <plugin_id> <level>`
@@ -2925,7 +2983,7 @@ fn run_plugin_gain(parts: &[String]) -> CommandResult {
     mgr.set_gain(pid, level)
         .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
     drop(mgr);
-    Ok(vec![format!("volume set to {} for plugin {}", level, pid)])
+    Ok(vec![format!("volume set to {} for plugin {}", level, pid)].to_output())
 }
 
 /// `plugin param <list|get|set> ...`
@@ -2967,7 +3025,7 @@ fn run_plugin_param(parts: &[String]) -> CommandResult {
                     p.index, name, val, p.min, p.max
                 ));
             }
-            Ok(out)
+            Ok(out.to_output())
         }
         "get" => {
             if parts.len() < 5 {
@@ -2991,7 +3049,7 @@ fn run_plugin_param(parts: &[String]) -> CommandResult {
             };
             let inst = inst.lock().unwrap();
             let val = inst.get_param(idx);
-            Ok(vec![format!("{}", val)])
+            Ok(vec![format!("{}", val)].to_output())
         }
         "set" => {
             if parts.len() < 6 {
@@ -3020,7 +3078,7 @@ fn run_plugin_param(parts: &[String]) -> CommandResult {
             Ok(vec![format!(
                 "set param {} = {} for plugin {}",
                 idx, val, pid
-            )])
+            )].to_output())
         }
         other => Err(CommandError::failed(format!(
             "unknown param action: {}",
@@ -3054,13 +3112,14 @@ fn run_plugin_preset(parts: &[String]) -> CommandResult {
                 .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
             drop(mgr);
             if ps.is_empty() {
-                Ok(vec!["(no presets)".to_string()])
+                Ok(vec!["(no presets)".to_string()].to_output())
             } else {
                 Ok(ps
                     .iter()
                     .enumerate()
                     .map(|(i, name)| format!("  [{}] {}", i + 1, name))
-                    .collect())
+                    .collect::<Vec<_>>()
+                    .to_output())
             }
         }
         "select" => {
@@ -3090,7 +3149,7 @@ fn run_plugin_preset(parts: &[String]) -> CommandResult {
             Ok(vec![format!(
                 "selected preset {} for plugin {}: {}",
                 preset, pid, name
-            )])
+            )].to_output())
         }
         "scan" => {
             if parts.len() < 4 {
@@ -3099,7 +3158,7 @@ fn run_plugin_preset(parts: &[String]) -> CommandResult {
                 ));
             }
             let dir = resolve_against_working_dir(Path::new(&parts[3]));
-            Ok(scan_presets(&dir))
+            Ok(scan_presets(&dir).to_output())
         }
         "load" => {
             if parts.len() < 5 {
@@ -3126,7 +3185,7 @@ fn run_plugin_preset(parts: &[String]) -> CommandResult {
             let mut inst = inst.lock().unwrap();
             inst.load_preset_file(&file)
                 .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-            Ok(vec![format!("loaded preset {}", file.display())])
+            Ok(vec![format!("loaded preset {}", file.display())].to_output())
         }
         "save" => {
             if parts.len() < 5 {
@@ -3152,7 +3211,7 @@ fn run_plugin_preset(parts: &[String]) -> CommandResult {
             let inst = inst.lock().unwrap();
             inst.save_preset_file(&file)
                 .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-            Ok(vec![format!("saved preset {}", file.display())])
+            Ok(vec![format!("saved preset {}", file.display())].to_output())
         }
         other => Err(CommandError::failed(format!(
             "unknown preset action: {}",
@@ -3175,7 +3234,7 @@ fn run_plugin_fav(parts: &[String]) -> CommandResult {
                     "usage: plugin fav add <name-or-path>".to_string(),
                 ));
             }
-            fav_add(&parts[3]).map_err(|e| CommandError::failed(format!("error: {}", e)))
+            fav_add(&parts[3]).map_err(|e| CommandError::failed(format!("error: {}", e))).to_output()
         }
         "remove" => {
             if parts.len() < 4 {
@@ -3183,9 +3242,11 @@ fn run_plugin_fav(parts: &[String]) -> CommandResult {
                     "usage: plugin fav remove <name-or-path>".to_string(),
                 ));
             }
-            fav_remove(&parts[3]).map_err(|e| CommandError::failed(format!("error: {}", e)))
+            fav_remove(&parts[3]).map_err(|e| CommandError::failed(format!("error: {}", e))).to_output()
         }
-        "list" => fav_list().map_err(|e| CommandError::failed(format!("error: {}", e))),
+        "list" => fav_list()
+            .map_err(|e| CommandError::failed(format!("error: {}", e)))
+            .to_output(),
         _ => Err(CommandError::failed(
             "usage: plugin fav <add|remove|list>".to_string(),
         )),
@@ -3201,7 +3262,7 @@ fn run_plugin_scan() -> CommandResult {
 /// `plugin available [pattern]`
 fn run_plugin_available(parts: &[String]) -> CommandResult {
     let pattern = parts.get(2).map(|s| s.as_str());
-    list_available(pattern).map_err(|e| CommandError::failed(format!("error: {}", e)))
+    list_available(pattern).map_err(|e| CommandError::failed(format!("error: {}", e))).to_output()
 }
 
 /// `plugin classes <path>`
@@ -3218,7 +3279,7 @@ fn run_plugin_classes(parts: &[String]) -> CommandResult {
     for (name, cid) in classes {
         out.push(format!("  {}  ({})", name, cid));
     }
-    Ok(out)
+    Ok(out.to_output())
 }
 
 /// `plugin list [fav|avail|pool|all|armed]`
@@ -3226,29 +3287,32 @@ fn run_plugin_list(parts: &[String]) -> CommandResult {
     let sub = parts.get(2).map(|s| s.as_str());
     let pattern = parts.get(3).map(|s| s.as_str());
     if sub == Some("fav") {
-        return fav_list().map_err(|e| CommandError::failed(format!("error: {}", e)));
+        return fav_list().map_err(|e| CommandError::failed(format!("error: {}", e))).to_output();
     }
     if sub == Some("avail") {
-        return list_available(pattern).map_err(|e| CommandError::failed(format!("error: {}", e)));
+        return list_available(pattern)
+            .map_err(|e| CommandError::failed(format!("error: {}", e)))
+            .to_output();
     }
     if sub == Some("pool") {
         let mgr = manager().lock().unwrap();
         let list = mgr.list_pool();
         drop(mgr);
         if list.is_empty() {
-            return Ok(vec!["(no pooled plugins)".to_string()]);
+            return Ok(vec!["(no pooled plugins)".to_string()].to_output());
         }
         return Ok(list
             .iter()
             .map(|p| format!("  #{} {}", p.id, p.name))
-            .collect());
+            .collect::<Vec<_>>()
+            .to_output());
     }
     if sub == Some("all") {
         let mgr = manager().lock().unwrap();
         let list = mgr.list();
         drop(mgr);
         if list.is_empty() {
-            return Ok(vec!["(no plugins loaded)".to_string()]);
+            return Ok(vec!["(no plugins loaded)".to_string()].to_output());
         }
         return Ok(list
             .iter()
@@ -3260,7 +3324,8 @@ fn run_plugin_list(parts: &[String]) -> CommandResult {
                     if p.armed { " (armed)" } else { " (pool)" }
                 )
             })
-            .collect());
+            .collect::<Vec<_>>()
+            .to_output());
     }
     if sub.is_none() || sub == Some("armed") {
         let mgr = manager().lock().unwrap();
@@ -3273,7 +3338,7 @@ fn run_plugin_list(parts: &[String]) -> CommandResult {
         let audio_armed = spaph_audio::active_ids();
         drop(mgr);
         if list.is_empty() {
-            return Ok(vec!["(no armed plugins)".to_string()]);
+            return Ok(vec!["(no armed plugins)".to_string()].to_output());
         }
         let mut out = Vec::new();
         for p in list {
@@ -3337,9 +3402,9 @@ fn run_plugin_list(parts: &[String]) -> CommandResult {
                 audio_str
             ));
         }
-        return Ok(out);
+        return Ok(out.to_output());
     }
-    Ok(Vec::new())
+    Ok(Vec::new().to_output())
 }
 
 /// `scene <start|end|list> ...`
@@ -3358,21 +3423,22 @@ fn run_scene(parts: &[String]) -> CommandResult {
             }
             let manifest = resolve_against_working_dir(Path::new(&parts[2]));
             scene_start(&manifest).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-            Ok(vec!["scene started".to_string()])
+            Ok(vec!["scene started".to_string()].to_output())
         }
         "end" => {
             scene_end();
-            Ok(vec!["scene ended".to_string()])
+            Ok(vec!["scene ended".to_string()].to_output())
         }
         "list" => {
             let sessions = SCENE_SESSIONS.lock().unwrap();
             if sessions.is_empty() {
-                Ok(vec!["(no active scene)".to_string()])
+                Ok(vec!["(no active scene)".to_string()].to_output())
             } else {
                 Ok(sessions
                     .iter()
                     .map(|s| format!("  {}", s.display()))
-                    .collect())
+                    .collect::<Vec<_>>()
+                    .to_output())
             }
         }
         other => Err(CommandError::failed(format!(
@@ -3438,7 +3504,7 @@ fn run_session(parts: &[String]) -> CommandResult {
             }
             run_script(&script_path, &spaph_config::ParamValues::new())
                 .map_err(|msg| CommandError::failed(format!("session load {}: {}", parts[2], msg)))?;
-            Ok(Vec::new())
+            Ok(Vec::new().to_output())
         }
         other => Err(CommandError::failed(format!(
             "unknown session action: {}",
@@ -3452,21 +3518,21 @@ fn run_disconnect(parts: &[String]) -> CommandResult {
     if parts.len() == 1 {
         disconnect_all_audio();
         disconnect_all_midi();
-        return Ok(vec!["disconnected".to_string()]);
+        return Ok(vec!["disconnected".to_string()].to_output());
     }
     match parts[1].as_str() {
         "all" => {
             disconnect_all_audio();
             disconnect_all_midi();
-            Ok(vec!["disconnected".to_string()])
+            Ok(vec!["disconnected".to_string()].to_output())
         }
         "audio" => {
             disconnect_all_audio();
-            Ok(vec!["audio disconnected".to_string()])
+            Ok(vec!["audio disconnected".to_string()].to_output())
         }
         "midi" => {
             disconnect_all_midi();
-            Ok(vec!["midi disconnected".to_string()])
+            Ok(vec!["midi disconnected".to_string()].to_output())
         }
         other => Err(CommandError::failed(format!(
             "usage: disconnect <all|audio|midi> (got '{}')",
@@ -3494,7 +3560,7 @@ fn run_audio(parts: &[String]) -> CommandResult {
                         .enumerate()
                         .map(|(i, d)| format!("  [{}] {}", i, d)),
                 );
-                Ok(out)
+                Ok(out.to_output())
             }
             Err(e) => Err(CommandError::failed(format!("error: {}", e))),
         },
@@ -3529,7 +3595,7 @@ fn run_audio(parts: &[String]) -> CommandResult {
             Ok(vec![format!(
                 "audio connected for plugin {} on '{}'",
                 pid, dev_name
-            )])
+            )].to_output())
         }
         "device" => {
             if parts.len() < 3 {
@@ -3543,13 +3609,13 @@ fn run_audio(parts: &[String]) -> CommandResult {
                 .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
             let name = spaph_audio::device_name(Some(idx))
                 .unwrap_or_else(|| format!("device {}", idx));
-            Ok(vec![format!("audio output device set to '{}'", name)])
+            Ok(vec![format!("audio output device set to '{}'", name)].to_output())
         }
         "master" => {
             if parts.len() == 3 {
                 if let Ok(level) = parts[2].parse::<f32>() {
                     spaph_audio::set_master_gain(level);
-                    return Ok(vec![format!("master volume set to {}", level)]);
+                    return Ok(vec![format!("master volume set to {}", level)].to_output());
                 }
             }
             Err(CommandError::failed(
@@ -3571,7 +3637,7 @@ fn run_audio(parts: &[String]) -> CommandResult {
                 None
             };
             disconnect_audio(pid).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-            Ok(vec!["audio disconnected".to_string()])
+            Ok(vec!["audio disconnected".to_string()].to_output())
         }
         other => Err(CommandError::failed(format!("unknown audio action: {}", other))),
     }
@@ -3622,7 +3688,7 @@ fn backing_command(parts: &[String]) -> CommandResult {
             "usage: backing [load <name> | play | pause | stop | begin | unload | seek <s> | gain <dB>]".into(),
         )),
     };
-    result.map_err(|e| CommandError::failed(format!("backing: {}", e)))
+    result.map_err(|e| CommandError::failed(format!("backing: {}", e))).to_output()
 }
 
 /// Block until the main thread acknowledges the last command. Returns `false` if the
