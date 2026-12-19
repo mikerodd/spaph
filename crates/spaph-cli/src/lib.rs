@@ -2501,34 +2501,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                     "classes" => report_command(run_plugin_classes(&parts)),
                     "scan" => report_command(run_plugin_scan()),
                     "available" => report_command(run_plugin_available(&parts)),
-                    "fav" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: plugin fav <add|remove|list> ...");
-                        } else {
-                            match parts[2].as_str() {
-                                "add" => {
-                                    if parts.len() < 4 {
-                                        cmd_err!("usage: plugin fav add <name-or-path>");
-                                    } else if let Err(e) = fav_add(&parts[3]) {
-                                        cmd_err!("error: {}", e);
-                                    }
-                                }
-                                "remove" => {
-                                    if parts.len() < 4 {
-                                        cmd_err!("usage: plugin fav remove <name-or-path>");
-                                    } else if let Err(e) = fav_remove(&parts[3]) {
-                                        cmd_err!("error: {}", e);
-                                    }
-                                }
-                                "list" => {
-                                    if let Err(e) = fav_list() {
-                                        cmd_err!("error: {}", e);
-                                    }
-                                }
-                                _ => cmd_err!("usage: plugin fav <add|remove|list>"),
-                            }
-                        }
-                    }
+                    "fav" => report_command(run_plugin_fav(&parts)),
                     "list" => report_command(run_plugin_list(&parts)),
                     "connect" => {
                         // plugin connect <source> <target>
@@ -2975,6 +2948,42 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin fav <add|remove|list> ...`
+fn run_plugin_fav(parts: &[String]) -> CommandResult {
+    if parts.len() < 3 {
+        return Err(CommandError::failed(
+            "usage: plugin fav <add|remove|list> ...".to_string(),
+        ));
+    }
+    match parts[2].as_str() {
+        "add" => {
+            if parts.len() < 4 {
+                return Err(CommandError::failed(
+                    "usage: plugin fav add <name-or-path>".to_string(),
+                ));
+            }
+            fav_add(&parts[3]).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+        }
+        "remove" => {
+            if parts.len() < 4 {
+                return Err(CommandError::failed(
+                    "usage: plugin fav remove <name-or-path>".to_string(),
+                ));
+            }
+            fav_remove(&parts[3]).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+        }
+        "list" => {
+            fav_list().map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+        }
+        _ => {
+            return Err(CommandError::failed(
+                "usage: plugin fav <add|remove|list>".to_string(),
+            ));
+        }
+    }
+    Ok(Vec::new())
+}
+
 /// `plugin scan`
 fn run_plugin_scan() -> CommandResult {
     scan_plugins().map_err(|e| CommandError::failed(format!("error: {}", e)))?;
