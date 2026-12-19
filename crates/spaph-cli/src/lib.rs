@@ -2453,51 +2453,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                 );
             } else {
                 match parts[1].as_str() {
-                    "load" => {
-                        // plugin load <path>[,<class>] [as <name>] [auto]
-                        if parts.len() < 3 {
-                            cmd_err!("usage: plugin load <path>[,<class>] [as <name>] [auto]");
-                        } else {
-                            let raw = parts[2].as_str();
-                            let (path_str, class_id) = match raw.split_once(',') {
-                                Some((p, c)) => (p, Some(c.to_string())),
-                                None => (raw, None),
-                            };
-                            let path = PathBuf::from(path_str);
-                            let mut alias: Option<String> = None;
-                            let mut auto = false;
-                            let mut i = 3;
-                            let mut usage_error = false;
-                            while i < parts.len() {
-                                match parts[i].as_str() {
-                                    "as" => {
-                                        if i + 1 < parts.len() {
-                                            alias = Some(parts[i + 1].clone());
-                                            i += 2;
-                                        } else {
-                                            usage_error = true;
-                                            break;
-                                        }
-                                    }
-                                    "auto" => {
-                                        auto = true;
-                                        i += 1;
-                                    }
-                                    _ => {
-                                        usage_error = true;
-                                        break;
-                                    }
-                                }
-                            }
-                            if usage_error {
-                                cmd_err!("usage: plugin load <path>[,<class>] [as <name>] [auto]");
-                            } else if let Err(e) =
-                                load_plugin(&path, class_id.as_deref(), alias.as_deref(), auto)
-                            {
-                                cmd_err!("error: {}", e);
-                            }
-                        }
-                    }
+                    "load" => report_command(run_plugin_load(&parts)),
                     "classes" => report_command(run_plugin_classes(&parts)),
                     "scan" => report_command(run_plugin_scan()),
                     "available" => report_command(run_plugin_available(&parts)),
@@ -2586,6 +2542,54 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin load <path>[,<class>] [as <name>] [auto]`
+fn run_plugin_load(parts: &[String]) -> CommandResult {
+    if parts.len() < 3 {
+        return Err(CommandError::failed(
+            "usage: plugin load <path>[,<class>] [as <name>] [auto]".to_string(),
+        ));
+    }
+    let raw = parts[2].as_str();
+    let (path_str, class_id) = match raw.split_once(',') {
+        Some((p, c)) => (p, Some(c.to_string())),
+        None => (raw, None),
+    };
+    let path = PathBuf::from(path_str);
+    let mut alias: Option<String> = None;
+    let mut auto = false;
+    let mut i = 3;
+    let mut usage_error = false;
+    while i < parts.len() {
+        match parts[i].as_str() {
+            "as" => {
+                if i + 1 < parts.len() {
+                    alias = Some(parts[i + 1].clone());
+                    i += 2;
+                } else {
+                    usage_error = true;
+                    break;
+                }
+            }
+            "auto" => {
+                auto = true;
+                i += 1;
+            }
+            _ => {
+                usage_error = true;
+                break;
+            }
+        }
+    }
+    if usage_error {
+        return Err(CommandError::failed(
+            "usage: plugin load <path>[,<class>] [as <name>] [auto]".to_string(),
+        ));
+    }
+    load_plugin(&path, class_id.as_deref(), alias.as_deref(), auto)
+        .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    Ok(Vec::new())
+}
+
 /// `plugin toggle <plugin_id> [armed|ready]`
 fn run_plugin_toggle(parts: &[String]) -> CommandResult {
     if parts.len() < 3 {
