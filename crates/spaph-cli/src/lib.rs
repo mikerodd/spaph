@@ -2661,21 +2661,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                     }
                     "preset" => report_command(run_plugin_preset(&parts)),
                     "param" => report_command(run_plugin_param(&parts)),
-                    "gain" => {
-                        if parts.len() < 4 {
-                            cmd_err!("usage: plugin gain <plugin_id> <level>");
-                        } else if let (Some(pid), Ok(level)) =
-                            (resolve_plugin_arg(&parts[2]), parts[3].parse::<f32>())
-                        {
-                            let mgr = manager().lock().unwrap();
-                            match mgr.set_gain(pid, level) {
-                                Ok(_) => println!("volume set to {} for plugin {}", level, pid),
-                                Err(e) => cmd_err!("error: {}", e),
-                            }
-                        } else {
-                            cmd_err!("usage: plugin gain <plugin_id> <level>");
-                        }
-                    }
+                    "gain" => report_command(run_plugin_gain(&parts)),
                     other => cmd_err!("unknown plugin action: {}", other),
                 }
             }
@@ -2748,6 +2734,25 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin gain <plugin_id> <level>`
+fn run_plugin_gain(parts: &[String]) -> CommandResult {
+    if parts.len() < 4 {
+        return Err(CommandError::failed(
+            "usage: plugin gain <plugin_id> <level>".to_string(),
+        ));
+    }
+    let (Some(pid), Ok(level)) = (resolve_plugin_arg(&parts[2]), parts[3].parse::<f32>()) else {
+        return Err(CommandError::failed(
+            "usage: plugin gain <plugin_id> <level>".to_string(),
+        ));
+    };
+    let mgr = manager().lock().unwrap();
+    mgr.set_gain(pid, level)
+        .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    drop(mgr);
+    Ok(vec![format!("volume set to {} for plugin {}", level, pid)])
+}
+
 /// `plugin param <list|get|set> ...`
 fn run_plugin_param(parts: &[String]) -> CommandResult {
     if parts.len() < 3 {
