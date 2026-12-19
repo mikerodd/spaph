@@ -2659,127 +2659,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                             cmd_err!("invalid plugin id or alias");
                         }
                     }
-                    "preset" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: plugin preset <list|select|scan|load|save> ...");
-                        } else {
-                            match parts[2].as_str() {
-                                "list" => {
-                                    if parts.len() < 4 {
-                                        cmd_err!("usage: plugin preset list <plugin_id>");
-                                    } else if let Some(pid) = resolve_plugin_arg(&parts[3]) {
-                                        let mgr = manager().lock().unwrap();
-                                        match mgr.list_presets(pid) {
-                                            Ok(ps) => {
-                                                if ps.is_empty() {
-                                                    println!("(no presets)");
-                                                } else {
-                                                    for (i, name) in ps.iter().enumerate() {
-                                                        println!("  [{}] {}", i + 1, name);
-                                                    }
-                                                }
-                                            }
-                                            Err(e) => cmd_err!("error: {}", e),
-                                        }
-                                    } else {
-                                        cmd_err!("invalid plugin id or alias");
-                                    }
-                                }
-                                "select" => {
-                                    // plugin preset select <plugin_id> <preset_id>
-                                    // rebuild a pseudo-parts for parse_select_args compatibility is awkward; parse directly:
-                                    if parts.len() < 5 {
-                                        cmd_err!(
-                                            "usage: plugin preset select <plugin_id> <preset_id>"
-                                        );
-                                    } else if let (Some(pid), Ok(preset)) =
-                                        (resolve_plugin_arg(&parts[3]), parts[4].parse::<u32>())
-                                    {
-                                        if preset == 0 {
-                                            cmd_err!("preset id must be >= 1");
-                                        } else {
-                                            let mut mgr = manager().lock().unwrap();
-                                            match mgr.select_preset(pid, (preset - 1) as usize) {
-                                                Ok(_) => {
-                                                    let name = mgr
-                                                        .list_presets(pid)
-                                                        .ok()
-                                                        .and_then(|ps| {
-                                                            ps.get((preset - 1) as usize).cloned()
-                                                        })
-                                                        .unwrap_or_default();
-                                                    println!(
-                                                        "selected preset {} for plugin {}: {}",
-                                                        preset, pid, name
-                                                    );
-                                                }
-                                                Err(e) => cmd_err!("error: {}", e),
-                                            }
-                                        }
-                                    } else {
-                                        cmd_err!("invalid ids");
-                                    }
-                                }
-                                "scan" => {
-                                    if parts.len() < 4 {
-                                        cmd_err!("usage: plugin preset scan <dir>");
-                                    } else {
-                                        let dir = resolve_against_working_dir(Path::new(&parts[3]));
-                                        scan_presets(&dir);
-                                    }
-                                }
-                                "load" => {
-                                    if parts.len() < 5 {
-                                        cmd_err!("usage: plugin preset load <plugin_id> <file>");
-                                    } else if let Some(pid) = resolve_plugin_arg(&parts[3]) {
-                                        let file =
-                                            resolve_relative_to_script(&PathBuf::from(&parts[4]));
-                                        let file = resolve_against_working_dir(&file);
-                                        let mgr = manager().lock().unwrap();
-                                        let inst = mgr.get_instance(pid);
-                                        drop(mgr);
-                                        if let Some(inst) = inst {
-                                            let mut inst = inst.lock().unwrap();
-                                            match inst.load_preset_file(&file) {
-                                                Ok(_) => {
-                                                    println!("loaded preset {}", file.display())
-                                                }
-                                                Err(e) => cmd_err!("error: {}", e),
-                                            }
-                                        } else {
-                                            cmd_err!("plugin {} not found", pid);
-                                        }
-                                    } else {
-                                        cmd_err!("invalid plugin id or alias");
-                                    }
-                                }
-                                "save" => {
-                                    if parts.len() < 5 {
-                                        cmd_err!("usage: plugin preset save <plugin_id> <file>");
-                                    } else if let Some(pid) = resolve_plugin_arg(&parts[3]) {
-                                        let file = resolve_against_working_dir(Path::new(&parts[4]));
-                                        let mgr = manager().lock().unwrap();
-                                        let inst = mgr.get_instance(pid);
-                                        drop(mgr);
-                                        if let Some(inst) = inst {
-                                            let inst = inst.lock().unwrap();
-                                            match inst.save_preset_file(&file) {
-                                                Ok(_) => {
-                                                    println!("saved preset {}", file.display())
-                                                }
-                                                Err(e) => cmd_err!("error: {}", e),
-                                            }
-                                        } else {
-                                            cmd_err!("plugin {} not found", pid);
-                                        }
-                                    } else {
-                                        cmd_err!("invalid plugin id or alias");
-                                    }
-                                }
-                                other => cmd_err!("unknown preset action: {}", other),
-                            }
-                        }
-                    }
+                    "preset" => report_command(run_plugin_preset(&parts)),
                     "param" => {
                         if parts.len() < 3 {
                             cmd_err!("usage: plugin param <list|get|set> ...");
@@ -2948,6 +2828,139 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin preset <list|select|scan|load|save> ...`
+fn run_plugin_preset(parts: &[String]) -> CommandResult {
+    if parts.len() < 3 {
+        return Err(CommandError::failed(
+            "usage: plugin preset <list|select|scan|load|save> ...".to_string(),
+        ));
+    }
+    match parts[2].as_str() {
+        "list" => {
+            if parts.len() < 4 {
+                return Err(CommandError::failed(
+                    "usage: plugin preset list <plugin_id>".to_string(),
+                ));
+            }
+            let Some(pid) = resolve_plugin_arg(&parts[3]) else {
+                return Err(CommandError::failed(
+                    "invalid plugin id or alias".to_string(),
+                ));
+            };
+            let mgr = manager().lock().unwrap();
+            let ps = mgr
+                .list_presets(pid)
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            drop(mgr);
+            if ps.is_empty() {
+                Ok(vec!["(no presets)".to_string()])
+            } else {
+                Ok(ps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| format!("  [{}] {}", i + 1, name))
+                    .collect())
+            }
+        }
+        "select" => {
+            // plugin preset select <plugin_id> <preset_id>
+            if parts.len() < 5 {
+                return Err(CommandError::failed(
+                    "usage: plugin preset select <plugin_id> <preset_id>".to_string(),
+                ));
+            }
+            let (Some(pid), Ok(preset)) =
+                (resolve_plugin_arg(&parts[3]), parts[4].parse::<u32>())
+            else {
+                return Err(CommandError::failed("invalid ids".to_string()));
+            };
+            if preset == 0 {
+                return Err(CommandError::failed("preset id must be >= 1".to_string()));
+            }
+            let mut mgr = manager().lock().unwrap();
+            mgr.select_preset(pid, (preset - 1) as usize)
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            let name = mgr
+                .list_presets(pid)
+                .ok()
+                .and_then(|ps| ps.get((preset - 1) as usize).cloned())
+                .unwrap_or_default();
+            drop(mgr);
+            Ok(vec![format!(
+                "selected preset {} for plugin {}: {}",
+                preset, pid, name
+            )])
+        }
+        "scan" => {
+            if parts.len() < 4 {
+                return Err(CommandError::failed(
+                    "usage: plugin preset scan <dir>".to_string(),
+                ));
+            }
+            let dir = resolve_against_working_dir(Path::new(&parts[3]));
+            scan_presets(&dir);
+            Ok(Vec::new())
+        }
+        "load" => {
+            if parts.len() < 5 {
+                return Err(CommandError::failed(
+                    "usage: plugin preset load <plugin_id> <file>".to_string(),
+                ));
+            }
+            let Some(pid) = resolve_plugin_arg(&parts[3]) else {
+                return Err(CommandError::failed(
+                    "invalid plugin id or alias".to_string(),
+                ));
+            };
+            let file = resolve_relative_to_script(&PathBuf::from(&parts[4]));
+            let file = resolve_against_working_dir(&file);
+            let mgr = manager().lock().unwrap();
+            let inst = mgr.get_instance(pid);
+            drop(mgr);
+            let Some(inst) = inst else {
+                return Err(CommandError::failed(format!(
+                    "plugin {} not found",
+                    pid
+                )));
+            };
+            let mut inst = inst.lock().unwrap();
+            inst.load_preset_file(&file)
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            Ok(vec![format!("loaded preset {}", file.display())])
+        }
+        "save" => {
+            if parts.len() < 5 {
+                return Err(CommandError::failed(
+                    "usage: plugin preset save <plugin_id> <file>".to_string(),
+                ));
+            }
+            let Some(pid) = resolve_plugin_arg(&parts[3]) else {
+                return Err(CommandError::failed(
+                    "invalid plugin id or alias".to_string(),
+                ));
+            };
+            let file = resolve_against_working_dir(Path::new(&parts[4]));
+            let mgr = manager().lock().unwrap();
+            let inst = mgr.get_instance(pid);
+            drop(mgr);
+            let Some(inst) = inst else {
+                return Err(CommandError::failed(format!(
+                    "plugin {} not found",
+                    pid
+                )));
+            };
+            let inst = inst.lock().unwrap();
+            inst.save_preset_file(&file)
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            Ok(vec![format!("saved preset {}", file.display())])
+        }
+        other => Err(CommandError::failed(format!(
+            "unknown preset action: {}",
+            other
+        ))),
+    }
+}
+
 /// `plugin fav <add|remove|list> ...`
 fn run_plugin_fav(parts: &[String]) -> CommandResult {
     if parts.len() < 3 {
