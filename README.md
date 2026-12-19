@@ -14,10 +14,13 @@ To achieve this, the plugin container is separated from the graphical interface.
 All actions (loading a plugin, connecting it to MIDI, etc.) can be executed:
 - on the container locally, via a command line
 - through an OSC (Open Sound Control) call
-- via a web API and a dedicated graphical interface
+- via a web API and a dedicated graphical interface (very simple for now, not all actions are available)
 
 Plugin parameters can be saved, as well as the container state (which plugins are loaded, what their connections are, etc.)
+
 All these actions can be grouped into configurable scripts, allowing you to save sessions and chain them together.
+
+Sessions can be grouped in Scenes. when you start a scene, all needed plugins are loaded at startup, so switching from one session to another is immediate.
 
 ## Status
 spaph is a small personal project, developed with the help of AI, but it's now stable enough to consider using it in rehearsals (avoid concerts for the moment though ;-) )
