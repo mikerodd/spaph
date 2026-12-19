@@ -1,3 +1,4 @@
+mod state;
 #[cfg(feature = "web")]
 mod web;
 
@@ -179,28 +180,6 @@ impl LogLevel {
     }
 }
 
-/// True while a script line is being executed (see `run_script`).
-static IN_SCRIPT: AtomicBool = AtomicBool::new(false);
-/// True while a command received over OSC is being executed (non-interactive, like a script).
-static IN_OSC: AtomicBool = AtomicBool::new(false);
-/// Set by `cmd_err!` when a command fails; checked after each script line.
-static CMD_ERROR: AtomicBool = AtomicBool::new(false);
-/// Directory of the config file; relative `load` paths are resolved from it.
-pub(crate) static CONFIG_DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-/// Exact config file selected by `--config` or discovered at startup.
-pub(crate) static CONFIG_FILE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-/// Anchor for all relative-path resolution. Set once at startup from `--working-dir`
-/// / config `working_dir` / exe dir, and NEVER updated by plugins (some plugins,
-/// e.g. Dexed/JUCE, mutate the process CWD during load). Always read this instead
-/// of `std::env::current_dir()` for resolving user-typed paths.
-pub(crate) static WORKING_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-pub(crate) static SCENE_MODE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-pub(crate) static SCENE_SESSIONS: std::sync::Mutex<Vec<PathBuf>> =
-    std::sync::Mutex::new(Vec::new());
-pub(crate) static SCENE_MANIFEST_DIR: std::sync::Mutex<Option<PathBuf>> =
-    std::sync::Mutex::new(None);
-
 pub(crate) fn exe_dir() -> PathBuf {
     std::env::current_exe()
         .ok()
@@ -210,10 +189,10 @@ pub(crate) fn exe_dir() -> PathBuf {
 }
 
 /// The startup anchor for all relative-path resolution. Falls back to the live CWD
-/// (and ultimately `.`) only before `WORKING_DIR` is set during `main()`.
+/// (and ultimately `.`) only before the working directory is set during `main()`.
 pub(crate) fn working_dir() -> PathBuf {
-    WORKING_DIR
-        .get()
+    state::app()
+        .working_dir()
         .cloned()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
@@ -234,7 +213,7 @@ pub(crate) fn default_config_dir() -> PathBuf {
 }
 
 pub(crate) fn config_dir() -> Option<PathBuf> {
-    CONFIG_DIR.get().and_then(|d| d.clone())
+    state::app().config_dir()
 }
 
 /// Runtime state is a `state/` directory next to the `config/` directory.
@@ -246,26 +225,17 @@ pub(crate) fn state_dir() -> PathBuf {
 
 #[cfg(feature = "web")]
 pub(crate) fn config_path() -> Option<PathBuf> {
-    CONFIG_FILE
-        .get()
-        .and_then(|p| p.clone())
+    state::app()
+        .config_file()
         .or_else(|| config_dir().map(|d| d.join(spaph_config::DEFAULT_CONFIG_NAME)))
 }
-pub(crate) static CONFIG: std::sync::OnceLock<std::sync::RwLock<Config>> =
-    std::sync::OnceLock::new();
 
 pub(crate) fn config() -> &'static std::sync::RwLock<Config> {
-    CONFIG.get().expect("config initialized")
+    state::app().config()
 }
-/// Current `load` nesting depth.
-static LOAD_DEPTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// Stack of directories of scripts currently being executed, used to resolve relative paths
-/// (e.g. preset files) against the script's own location.
-static SCRIPT_DIR_STACK: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 pub(crate) fn current_script_dir() -> Option<PathBuf> {
-    SCRIPT_DIR_STACK.lock().unwrap().last().cloned()
+    state::execution().current_script_dir()
 }
 
 /// Resolve a (possibly relative) path against the current script's directory when available,
@@ -285,17 +255,14 @@ pub(crate) fn resolve_relative_to_script(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn push_script_dir(dir: Option<PathBuf>) {
-    if let Some(d) = dir {
-        SCRIPT_DIR_STACK.lock().unwrap().push(d);
-    }
+fn push_script_dir(dir: Option<PathBuf>) -> bool {
+    state::execution().push_script_dir(dir)
 }
 
 fn pop_script_dir(pushed: bool) {
-    if pushed {
-        SCRIPT_DIR_STACK.lock().unwrap().pop();
-    }
+    state::execution().pop_script_dir(pushed);
 }
+
 /// Maximum `load` nesting depth; deeper loads are refused with an error.
 const MAX_LOAD_DEPTH: u32 = 8;
 
@@ -309,7 +276,7 @@ macro_rules! push_line {
 /// Print a command error and flag it, so a script can stop on it.
 macro_rules! cmd_err {
     ($($arg:tt)*) => {{
-        CMD_ERROR.store(true, Ordering::Relaxed);
+        state::execution().set_cmd_error(true);
         eprintln!($($arg)*);
     }};
 }
@@ -536,7 +503,7 @@ pub(crate) fn load_plugin(
     auto: bool,
 ) -> Result<LoadedPlugin> {
     let mut out = OutputBuffer::default();
-    if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+    if state::scene().is_active() {
         let path = path.clone();
         let identity = PluginIdentity {
             path: path.clone(),
@@ -713,7 +680,11 @@ fn load_session(name: &Path) -> Result<PathBuf> {
     let resolved = if name.is_absolute() {
         name.to_path_buf()
     } else {
-        WORKING_DIR.get().cloned().unwrap_or_else(|| std::env::current_dir().unwrap_or_default()).join(name)
+        state::app()
+            .working_dir()
+            .cloned()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+            .join(name)
     };
     if resolved.is_dir() {
         let sp = resolved.join("session.spaph");
@@ -793,7 +764,7 @@ fn collect_plugins_from_session(path: &Path) -> Result<Vec<PluginIdentity>> {
 }
 
 fn scene_start(manifest: &Path) -> Result<()> {
-    if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+    if state::scene().is_active() {
         return Err(SpaphError::Plugin(
             "scene already active (use 'scene end' first)".into(),
         ));
@@ -801,8 +772,8 @@ fn scene_start(manifest: &Path) -> Result<()> {
     let manifest = if manifest.is_absolute() {
         manifest.to_path_buf()
     } else {
-        WORKING_DIR
-            .get()
+        state::app()
+            .working_dir()
             .cloned()
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
             .join(manifest)
@@ -875,9 +846,9 @@ fn scene_start(manifest: &Path) -> Result<()> {
         }
     }
 
-    *SCENE_SESSIONS.lock().unwrap() = sessions;
-    *SCENE_MANIFEST_DIR.lock().unwrap() = Some(std::fs::canonicalize(manifest_dir).unwrap_or_else(|_| manifest_dir.to_path_buf()));
-    SCENE_MODE.store(true, std::sync::atomic::Ordering::Relaxed);
+    *state::scene().sessions() = sessions;
+    *state::scene().manifest_dir() = Some(std::fs::canonicalize(manifest_dir).unwrap_or_else(|_| manifest_dir.to_path_buf()));
+    state::scene().set_active(true);
     Ok(())
 }
 
@@ -921,14 +892,14 @@ fn unload_all_instances() {
 }
 
 fn scene_end() {
-    if !SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+    if !state::scene().is_active() {
         return;
     }
     unload_all_instances();
     midi_router().set_global_transpose(0);
-    SCENE_MODE.store(false, std::sync::atomic::Ordering::Relaxed);
-    SCENE_SESSIONS.lock().unwrap().clear();
-    *SCENE_MANIFEST_DIR.lock().unwrap() = None;
+    state::scene().set_active(false);
+    state::scene().clear();
+    *state::scene().manifest_dir() = None;
 }
 
 /// Save the current session (plugins + connections + state).
@@ -2019,7 +1990,7 @@ fn run_midi(parts: &[String]) -> CommandResult {
             } else {
                 None
             };
-            if IN_SCRIPT.load(Ordering::Relaxed) || IN_OSC.load(Ordering::Relaxed) {
+            if state::execution().in_script() || state::execution().in_osc() {
                 return Err(CommandError::warning(
                     "warning: 'midi listen' is interactive only; skipped in script or over OSC"
                         .to_string(),
@@ -2284,7 +2255,7 @@ fn disconnect_plugin(dst: u32) -> std::result::Result<(), String> {
 /// `plugin unload all`: unload every plugin, reporting each failure.
 fn unload_all_plugins() -> CommandResult {
     let mut out = OutputBuffer::default();
-    if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+    if state::scene().is_active() {
         let ids: Vec<u32> = manager()
             .lock()
             .unwrap()
@@ -2623,7 +2594,7 @@ fn run_exec(parts: &[String]) -> CommandResult {
     if parts.len() < 2 {
         return Err(CommandError::failed("usage: exec <script>".to_string()));
     }
-    if LOAD_DEPTH.load(Ordering::Relaxed) >= MAX_LOAD_DEPTH {
+    if state::execution().load_depth() >= MAX_LOAD_DEPTH {
         return Err(CommandError::failed(format!(
             "exec: scripts nested too deep (max {})",
             MAX_LOAD_DEPTH
@@ -2631,7 +2602,8 @@ fn run_exec(parts: &[String]) -> CommandResult {
     }
     let params = spaph_config::parse_param_args(&parts[2..])
         .map_err(|e| CommandError::failed(format!("exec {}: {}", parts[1], e)))?;
-    let base = CONFIG_DIR.get().and_then(|d| d.as_deref());
+    let base = state::app().config_dir();
+    let base = base.as_deref();
     // exec only works with an explicit script filename (no session/directory resolution).
     let script_path = if Path::new(&parts[1]).is_absolute() {
         PathBuf::from(&parts[1])
@@ -2647,9 +2619,9 @@ fn run_exec(parts: &[String]) -> CommandResult {
     let Some(path) = spaph_config::resolve_script(&cfg, base) else {
         return Err(CommandError::failed("usage: exec <script>".to_string()));
     };
-    LOAD_DEPTH.fetch_add(1, Ordering::Relaxed);
+    state::execution().enter_load();
     let result = run_script(&path, &params);
-    LOAD_DEPTH.fetch_sub(1, Ordering::Relaxed);
+    state::execution().leave_load();
     // A failing line in the executed script is an error of this command too,
     // so the calling script stops as well.
     result.map_err(|msg| CommandError::failed(format!("exec {}: {}", parts[1], msg)))?;
@@ -3418,7 +3390,7 @@ fn run_scene(parts: &[String]) -> CommandResult {
             Ok(vec!["scene ended".to_string()].to_output())
         }
         "list" => {
-            let sessions = SCENE_SESSIONS.lock().unwrap();
+            let sessions = state::scene().sessions();
             if sessions.is_empty() {
                 Ok(vec!["(no active scene)".to_string()].to_output())
             } else {
@@ -3477,13 +3449,9 @@ fn run_session(parts: &[String]) -> CommandResult {
             let name = PathBuf::from(&parts[2]);
             let script_path = load_session(&name)
                 .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-            if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+            if state::scene().is_active() {
                 let canon = std::fs::canonicalize(&script_path).unwrap_or_else(|_| script_path.clone());
-                let allowed = SCENE_SESSIONS
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|s| s == &canon);
+                let allowed = state::scene().sessions().iter().any(|s| s == &canon);
                 if !allowed {
                     return Err(CommandError::failed(
                         "session is not part of active scene".to_string(),
@@ -3768,9 +3736,9 @@ fn run_osc_line(line: &str) {
         eprintln!("warning: 'quit' is ignored over OSC");
         return;
     }
-    IN_OSC.store(true, Ordering::Relaxed);
+    state::execution().set_in_osc(true);
     let _ = run_line(line);
-    IN_OSC.store(false, Ordering::Relaxed);
+    state::execution().set_in_osc(false);
 }
 
 fn run_shell(osc_port: u16) {
@@ -4146,14 +4114,13 @@ fn run_script(path: &Path, params: &spaph_config::ParamValues) -> std::result::R
     // Parameters are checked and substituted before the first command runs.
     let lines = spaph_config::bind_script(&text, params)
         .map_err(|e| format!("script {}: {}", path.display(), e))?;
-    let was_in_script = IN_SCRIPT.swap(true, Ordering::Relaxed);
-    let pushed = path.parent().is_some();
-    push_script_dir(path.parent().map(Path::to_path_buf));
+    let was_in_script = state::execution().set_in_script(true);
+    let pushed = push_script_dir(path.parent().map(Path::to_path_buf));
     let mut result = Ok(());
     for ScriptLine { line, command } in lines {
-        CMD_ERROR.store(false, Ordering::Relaxed);
+        state::execution().set_cmd_error(false);
         let keep_going = run_line(&command);
-        if CMD_ERROR.load(Ordering::Relaxed) {
+        if state::execution().cmd_error() {
             result = Err(format!(
                 "script {}, line {}: '{}' failed; stopping",
                 path.display(),
@@ -4167,7 +4134,7 @@ fn run_script(path: &Path, params: &spaph_config::ParamValues) -> std::result::R
         }
     }
     // Restore rather than clear: a nested `load` runs inside an outer script.
-    IN_SCRIPT.store(was_in_script, Ordering::Relaxed);
+    state::execution().set_in_script(was_in_script);
     pop_script_dir(pushed);
     result
 }
@@ -4256,7 +4223,7 @@ pub fn main() {
         })
         .unwrap_or_else(exe_dir);
     let _ = std::env::set_current_dir(&working_dir);
-    let _ = WORKING_DIR.set(working_dir);
+    state::app().set_working_dir(working_dir);
     // Diagnostic mode: load one plugin in a child process so a crash cannot take spaph down.
     // Runs before the config/audio/OSC setup, so nothing else can interfere.
     if let Some(path) = cli.probe.as_deref() {
@@ -4274,9 +4241,7 @@ pub fn main() {
         .and_then(|p| p.parent())
         .map(Path::to_path_buf)
         .unwrap_or_else(default_config_dir);
-    let _ = CONFIG_FILE.set(config_path.clone());
-    let _ = CONFIG_DIR.set(Some(config_dir_path.clone()));
-    let _ = CONFIG.set(std::sync::RwLock::new(cfg.clone()));
+    state::app().set_config(config_path.clone(), config_dir_path.clone(), cfg.clone());
 
     let overrides = Overrides {
         sample_rate: cli.sample_rate,
