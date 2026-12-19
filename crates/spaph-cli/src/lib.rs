@@ -299,6 +299,13 @@ fn pop_script_dir(pushed: bool) {
 /// Maximum `load` nesting depth; deeper loads are refused with an error.
 const MAX_LOAD_DEPTH: u32 = 8;
 
+/// Collect one output line into a `Vec<String>` being built by a command helper.
+macro_rules! push_line {
+    ($out:expr, $($arg:tt)*) => {{
+        $out.push(format!($($arg)*));
+    }};
+}
+
 /// Print a command error and flag it, so a script can stop on it.
 macro_rules! cmd_err {
     ($($arg:tt)*) => {{
@@ -339,6 +346,60 @@ impl CommandError {
 }
 
 type CommandResult = std::result::Result<Vec<String>, CommandError>;
+
+/// Accumulates a helper's stdout lines and stderr diagnostics before turning them
+/// into a `CommandResult`. Diagnostics keep their order; any error diagnostic marks
+/// the result as failed, while warnings alone leave the script failure flag clear.
+#[derive(Default)]
+pub(crate) struct OutputBuffer {
+    lines: Vec<String>,
+    diagnostics: Vec<(String, bool)>,
+}
+
+impl OutputBuffer {
+    fn line(&mut self, line: impl Into<String>) {
+        self.lines.push(line.into());
+    }
+
+    fn warning(&mut self, message: impl Into<String>) {
+        self.diagnostics.push((message.into(), false));
+    }
+
+    fn error(&mut self, message: impl Into<String>) {
+        self.diagnostics.push((message.into(), true));
+    }
+
+    pub(crate) fn finish(self) -> CommandResult {
+        if self.diagnostics.is_empty() {
+            return Ok(self.lines);
+        }
+        let sets_failure = self.diagnostics.iter().any(|(_, failed)| *failed);
+        let message = self
+            .diagnostics
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let err = if sets_failure {
+            CommandError::failed(message)
+        } else {
+            CommandError::warning(message)
+        };
+        Err(err.with_output(self.lines))
+    }
+}
+
+/// A loaded plugin plus the output produced while loading or auto-connecting it.
+pub(crate) struct LoadedPlugin {
+    pub(crate) id: u32,
+    output: OutputBuffer,
+}
+
+impl LoadedPlugin {
+    pub(crate) fn into_command_result(self) -> CommandResult {
+        self.output.finish()
+    }
+}
 
 /// Print a command's outcome the way `run_line` reports it: output lines, then the error.
 fn report_command(result: CommandResult) {
@@ -429,7 +490,8 @@ pub(crate) fn load_plugin(
     class_id: Option<&str>,
     alias: Option<&str>,
     auto: bool,
-) -> Result<u32> {
+) -> Result<LoadedPlugin> {
+    let mut out = OutputBuffer::default();
     if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         let path = path.clone();
         let identity = PluginIdentity {
@@ -448,8 +510,12 @@ pub(crate) fn load_plugin(
         if let Some(inst) = instance {
             let _ = inst.lock().unwrap().activate();
         }
-        println!("armed plugin #{}{}", id, alias.map(|a| format!(" as {}", a)).unwrap_or_default());
-        return Ok(id);
+        out.line(format!(
+            "armed plugin #{}{}",
+            id,
+            alias.map(|a| format!(" as {}", a)).unwrap_or_default()
+        ));
+        return Ok(LoadedPlugin { id, output: out });
     }
 
     // Allow loading by name from the scanned index.
@@ -487,12 +553,12 @@ pub(crate) fn load_plugin(
     let mgr = manager().lock().unwrap();
     let summary = mgr.list().into_iter().find(|s| s.id == id).unwrap();
     drop(mgr);
-    println!("Loaded plugin #{}: {}", id, summary.name);
-    println!("Vendor:  {}", summary.vendor);
-    println!("Format:  {:?}", summary.format);
-    println!("Inputs:  {}", summary.num_inputs);
-    println!("Outputs: {}", summary.num_outputs);
-    println!("Params:  {}", summary.num_params);
+    out.line(format!("Loaded plugin #{}: {}", id, summary.name));
+    out.line(format!("Vendor:  {}", summary.vendor));
+    out.line(format!("Format:  {:?}", summary.format));
+    out.line(format!("Inputs:  {}", summary.num_inputs));
+    out.line(format!("Outputs: {}", summary.num_outputs));
+    out.line(format!("Params:  {}", summary.num_params));
     // Activate the plugin before opening its editor: some plugins (e.g. sforzando) only paint
     // their UI correctly once processing has been started.
     if let Some(inst) = manager().lock().unwrap().get_instance(id) {
@@ -505,20 +571,50 @@ pub(crate) fn load_plugin(
             // Service the new window once immediately so it is painted without waiting for the
             // next console-loop tick.
             pump_editors();
-            println!(
+            out.line(format!(
                 "editor opened for plugin {} (plugin hide {} closes it)",
                 id, id
-            );
+            ));
         }
-        Err(e) => eprintln!("warning: could not open editor for plugin {}: {}", id, e),
+        Err(e) => out.warning(format!(
+            "warning: could not open editor for plugin {}: {}",
+            id, e
+        )),
     }
     // Auto-connect defaults only when explicitly requested (`auto`), so scripts and
     // interactive loads are consistent: connections are opt-in.
     if auto {
         if let Ok(cfg) = config().read() {
             if let Some(port) = &cfg.defaults.midi_input {
-                report_command(midi_connect(port.clone(), id, None, None, MidiEventFilter::All, None));
-                println!("  midi: connected to {}", port);
+                match midi_connect(
+                    port.clone(),
+                    id,
+                    None,
+                    None,
+                    MidiEventFilter::All,
+                    None,
+                ) {
+                    Ok(lines) => {
+                        for line in lines {
+                            out.line(line);
+                        }
+                    }
+                    Err(CommandError {
+                        output,
+                        message,
+                        warning,
+                    }) => {
+                        for line in output {
+                            out.line(line);
+                        }
+                        if warning {
+                            out.warning(message);
+                        } else {
+                            out.error(message);
+                        }
+                    }
+                }
+                out.line(format!("  midi: connected to {}", port));
             }
             if let Some(dev) = &cfg.defaults.audio_output {
                 let devs = spaph_audio::list_devices().unwrap_or_default();
@@ -533,15 +629,18 @@ pub(crate) fn load_plugin(
                     if let Ok(_) = spaph_audio::arm(id, inst, gain, q) {
                         let name = spaph_audio::device_name(idx).unwrap_or_else(|| dev.clone());
                         // Armed state is tracked by spaph_audio (active_ids); no manager update needed.
-                        println!("  audio: connected to {}", name);
+                        out.line(format!("  audio: connected to {}", name));
                     } else {
-                        eprintln!("warning: failed to arm audio for default device {}", dev);
+                        out.warning(format!(
+                            "warning: failed to arm audio for default device {}",
+                            dev
+                        ));
                     }
                 }
             }
         }
     }
-    Ok(id)
+    Ok(LoadedPlugin { id, output: out })
 }
 
 /// Validate a session name (final path component) for portability/safety.
@@ -793,7 +892,7 @@ fn scene_end() {
 /// Creates `<dir>/session.spaph` plus one preset file per plugin (`plugin_<n>.fxp` /
 /// `plugin_<n>.vstpreset` depending on format). The script starts with `plugin unload all`
 /// so loading it reproduces the session from a clean slate.
-pub(crate) fn save_session(name: &Path, force: bool) -> Result<()> {
+pub(crate) fn save_session(name: &Path, force: bool) -> Result<OutputBuffer> {
     let is_zip = name
         .extension()
         .and_then(|e| e.to_str())
@@ -808,12 +907,12 @@ pub(crate) fn save_session(name: &Path, force: bool) -> Result<()> {
         }
         std::fs::create_dir_all(&tmp).map_err(|e| SpaphError::Plugin(e.to_string()))?;
         // Reuse the directory logic by saving into tmp, then zipping tmp contents to `name`.
-        save_session_dir(&tmp, false)?;
+        let mut out = save_session_dir(&tmp, false)?;
         // zip tmp -> name
         zip_directory(&tmp, name)?;
         let _ = std::fs::remove_dir_all(&tmp);
-        println!("session saved: {} (zip)", name.display());
-        return Ok(());
+        out.line(format!("session saved: {} (zip)", name.display()));
+        return Ok(out);
     }
 
     // Directory mode.
@@ -828,13 +927,14 @@ pub(crate) fn save_session(name: &Path, force: bool) -> Result<()> {
     }
     std::fs::create_dir_all(name).map_err(|e| SpaphError::Plugin(e.to_string()))?;
 
-    save_session_dir(name, true)?;
-    println!("session saved: {}", name.display());
-    Ok(())
+    let mut out = save_session_dir(name, true)?;
+    out.line(format!("session saved: {}", name.display()));
+    Ok(out)
 }
 
 /// Inner implementation that writes session.spaph + preset files into `dir`.
-fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
+fn save_session_dir(dir: &Path, _keep: bool) -> Result<OutputBuffer> {
+    let mut out = OutputBuffer::default();
     let mgr = manager().lock().unwrap();
     let plugins = mgr.list();
 
@@ -860,7 +960,10 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
                 Ok(_) => {
                     preset_lines.push(format!("plugin preset load \"p{}\" \"{}\"", i + 1, fname))
                 }
-                Err(e) => eprintln!("warning: could not save state for plugin {}: {}", p.id, e),
+                Err(e) => out.warning(format!(
+                    "warning: could not save state for plugin {}: {}",
+                    p.id, e
+                )),
             }
         }
     }
@@ -963,7 +1066,7 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
     std::fs::write(&script_path, lines.join("\n") + "\n")
         .map_err(|e| SpaphError::Plugin(e.to_string()))?;
 
-    Ok(())
+    Ok(out)
 }
 
 fn zip_directory(dir: &Path, out: &Path) -> Result<()> {
@@ -1080,11 +1183,12 @@ pub(crate) fn find_index_entry_by_web_id(web_id: &str) -> Option<serde_json::Val
         .find(|e| e.get("web_id").and_then(|v| v.as_str()) == Some(web_id))
 }
 
-pub(crate) fn scan_plugins() -> Result<()> {
+pub(crate) fn scan_plugins() -> Result<OutputBuffer> {
+    let mut out = OutputBuffer::default();
     let cfg = config().read().map(|c| c.clone()).unwrap_or_default();
     if cfg.plugin_dirs.is_empty() {
-        eprintln!("warning: no plugin_dirs configured in spaph.json; nothing to scan");
-        return Ok(());
+        out.warning("warning: no plugin_dirs configured in spaph.json; nothing to scan");
+        return Ok(out);
     }
     let mut entries = Vec::new();
     for root in &cfg.plugin_dirs {
@@ -1162,21 +1266,22 @@ pub(crate) fn scan_plugins() -> Result<()> {
         serde_json::to_string_pretty(&index).unwrap(),
     )
     .map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
-    println!(
+    out.line(format!(
         "Scanned {} plugins -> {}",
         entries.len(),
         plugin_index_path().display()
-    );
-    Ok(())
+    ));
+    Ok(out)
 }
 
-fn list_available(pattern: Option<&str>) -> Result<()> {
+fn list_available(pattern: Option<&str>) -> Result<Vec<String>> {
     let path = plugin_index_path();
     let text = std::fs::read_to_string(&path).map_err(|e| {
         spaph_types::SpaphError::Plugin(format!("no index (run 'plugin scan'): {}", e))
     })?;
     let v: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
+    let mut out = Vec::new();
     if let Some(entries) = v.get("entries").and_then(|e| e.as_array()) {
         let filtered: Vec<&serde_json::Value> = entries
             .iter()
@@ -1190,15 +1295,15 @@ fn list_available(pattern: Option<&str>) -> Result<()> {
                 }
             })
             .collect();
-        println!("{} matching plugins:", filtered.len());
+        out.push(format!("{} matching plugins:", filtered.len()));
         for e in filtered {
             let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("?");
             let fmt = e.get("format").and_then(|x| x.as_str()).unwrap_or("?");
             let path = e.get("path").and_then(|x| x.as_str()).unwrap_or("?");
-            println!("  [{}] {}  {}", fmt, name, path);
+            out.push(format!("  [{}] {}  {}", fmt, name, path));
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 pub(crate) fn fav_file_path() -> PathBuf {
@@ -1286,7 +1391,7 @@ fn resolve_plugin_ref(token: &str) -> Result<(String, Option<String>, String)> {
     )))
 }
 
-fn fav_add(token: &str) -> Result<()> {
+fn fav_add(token: &str) -> Result<Vec<String>> {
     let (path, class_id, name) = resolve_plugin_ref(token)?;
     let mut favs = load_favorites();
     // dedup
@@ -1294,17 +1399,18 @@ fn fav_add(token: &str) -> Result<()> {
         f.get("path").and_then(|x| x.as_str()) == Some(&path)
             && f.get("class_id").and_then(|x| x.as_str()) == class_id.as_deref()
     });
+    let mut out = Vec::new();
     if !exists {
         favs.push(serde_json::json!({"path": path, "class_id": class_id, "name": name}));
         save_favorites(&favs)?;
-        println!("Added favorite: {}", name);
+        out.push(format!("Added favorite: {}", name));
     } else {
-        println!("Already a favorite: {}", name);
+        out.push(format!("Already a favorite: {}", name));
     }
-    Ok(())
+    Ok(out)
 }
 
-fn fav_remove(token: &str) -> Result<()> {
+fn fav_remove(token: &str) -> Result<Vec<String>> {
     let (path, class_id, _) =
         resolve_plugin_ref(token).unwrap_or((token.to_string(), None, token.to_string()));
     let mut favs = load_favorites();
@@ -1314,218 +1420,236 @@ fn fav_remove(token: &str) -> Result<()> {
             && f.get("class_id").and_then(|x| x.as_str()) == class_id.as_deref())
     });
     save_favorites(&favs)?;
-    println!("Removed {} favorite(s)", before - favs.len());
-    Ok(())
+    Ok(vec![format!("Removed {} favorite(s)", before - favs.len())])
 }
 
-fn fav_list() -> Result<()> {
+fn fav_list() -> Result<Vec<String>> {
     let favs = load_favorites();
+    let mut out = Vec::new();
     if favs.is_empty() {
-        println!("(no favorites)");
+        out.push("(no favorites)".to_string());
     } else {
-        println!("{} favorites:", favs.len());
+        out.push(format!("{} favorites:", favs.len()));
         for f in favs {
             let name = f.get("name").and_then(|x| x.as_str()).unwrap_or("?");
             let path = f.get("path").and_then(|x| x.as_str()).unwrap_or("?");
             let cid = f.get("class_id").and_then(|x| x.as_str()).unwrap_or("");
             if cid.is_empty() {
-                println!("  {}  {}", name, path);
+                out.push(format!("  {}  {}", name, path));
             } else {
-                println!("  {}  {}  ({})", name, path, cid);
+                out.push(format!("  {}  {}  ({})", name, path, cid));
             }
         }
     }
-    Ok(())
+    Ok(out)
 }
 
-fn print_help_all() {
-    println!("spaph - Simple Portable Audio Plugins Host");
-    println!("Commands:");
-    println!("  help                          Show this help");
-    println!(
+fn print_help_all() -> Vec<String> {
+    let mut out = Vec::new();
+    push_line!(out, "spaph - Simple Portable Audio Plugins Host");
+    push_line!(out, "Commands:");
+    push_line!(out, "  help                          Show this help");
+    push_line!(out, 
         "  plugin load <path>[,<class>] [as <name>] [auto]  Load a plugin; optional class, alias, auto-connect"
     );
-    println!("  plugin fav add <name-or-path>   Add a plugin to favorites");
-    println!("  plugin fav remove <name-or-path> Remove a plugin from favorites");
-    println!("  plugin scan                    Scan plugin_dirs and build plugin-index.json");
-    println!("  plugin classes <path>          List the plugin classes contained in a VST3 bundle");
-    println!("  plugin list                   List loaded plugins");
-    println!("  plugin list avail [pattern]    List available plugins from the index");
-    println!("  plugin list fav [pattern]      List favorite plugins");
-    println!(
+    push_line!(out, "  plugin fav add <name-or-path>   Add a plugin to favorites");
+    push_line!(out, "  plugin fav remove <name-or-path> Remove a plugin from favorites");
+    push_line!(out, "  plugin scan                    Scan plugin_dirs and build plugin-index.json");
+    push_line!(out, "  plugin classes <path>          List the plugin classes contained in a VST3 bundle");
+    push_line!(out, "  plugin list                   List loaded plugins");
+    push_line!(out, "  plugin list avail [pattern]    List available plugins from the index");
+    push_line!(out, "  plugin list fav [pattern]      List favorite plugins");
+    push_line!(out, 
         "  plugin unload <id|all>        Unload a plugin by id or alias, or all plugins (also disconnects MIDI and audio)"
     );
-    println!(
+    push_line!(out, 
         "  plugin show <id>              Open plugin editor window (VST2 and VST3); prompt stays usable"
     );
-    println!("  plugin hide <id>              Close plugin editor window");
-    println!(
+    push_line!(out, "  plugin hide <id>              Close plugin editor window");
+    push_line!(out, 
         "  plugin connect <src> <dst>    Feed plugin <src>'s output into plugin <dst>'s audio input"
     );
-    println!("  plugin disconnect <dst>       Remove the audio input link of plugin <dst>");
-    println!("  plugin preset list <id>       List presets of a plugin");
-    println!("  plugin preset select <id> <n> Select a preset (1-based)");
-    println!("  plugin preset scan <dir>      Scan a directory for preset files");
-    println!("  plugin preset load <id> <file> Load a preset file into a plugin");
-    println!("  plugin preset save <id> <file> Save current state as preset file");
-    println!("  plugin param list <id>         List plugin parameters");
-    println!("  plugin param get <id> <idx>   Get a parameter value");
-    println!("  plugin param set <id> <idx> <value>  Set a parameter value");
-    println!("  plugin gain <id> <level>      Set host-side output gain for a plugin");
-    println!("  midi list                     List virtual devices and MIDI input ports");
-    println!("  midi listen <virtual> [ch]    Capture MIDI input, optional channel filter 1..=16");
-    println!(
+    push_line!(out, "  plugin disconnect <dst>       Remove the audio input link of plugin <dst>");
+    push_line!(out, "  plugin preset list <id>       List presets of a plugin");
+    push_line!(out, "  plugin preset select <id> <n> Select a preset (1-based)");
+    push_line!(out, "  plugin preset scan <dir>      Scan a directory for preset files");
+    push_line!(out, "  plugin preset load <id> <file> Load a preset file into a plugin");
+    push_line!(out, "  plugin preset save <id> <file> Save current state as preset file");
+    push_line!(out, "  plugin param list <id>         List plugin parameters");
+    push_line!(out, "  plugin param get <id> <idx>   Get a parameter value");
+    push_line!(out, "  plugin param set <id> <idx> <value>  Set a parameter value");
+    push_line!(out, "  plugin gain <id> <level>      Set host-side output gain for a plugin");
+    push_line!(out, "  midi list                     List virtual devices and MIDI input ports");
+    push_line!(out, "  midi listen <virtual> [ch]    Capture MIDI input, optional channel filter 1..=16");
+    push_line!(out, 
         "  midi connect <virtual> <id> [only <range>] [ch] [NOCC|CC|ALL] [transpose <offset>]  Connect MIDI"
     );
-    println!("  midi device                   Show virtual MIDI devices (midi1..midiN) and bindings");
-    println!("  midi device <virtual> <name|index>  Bind virtual device to a real MIDI input (rest of line)");
-    println!("  midi device <virtual>         Disconnect virtual device from its real input");
-    println!("  midi disconnect               Stop all MIDI connections");
-    println!("  midi stats [reset]            Show or reset MIDI event counters");
-    println!("  midi transpose [<offset>]     Set or show global MIDI transpose in semitones");
-    println!("  midi disconnect <virtual> <id> [ch]  Disconnect one MIDI connection");
-    println!("  audio list                    List audio output devices");
-    println!("  backend list                  List available audio backends");
-    println!("  audio connect <id>            Connect plugin output to the current audio device");
-    println!(
+    push_line!(out, "  midi device                   Show virtual MIDI devices (midi1..midiN) and bindings");
+    push_line!(out, "  midi device <virtual> <name|index>  Bind virtual device to a real MIDI input (rest of line)");
+    push_line!(out, "  midi device <virtual>         Disconnect virtual device from its real input");
+    push_line!(out, "  midi disconnect               Stop all MIDI connections");
+    push_line!(out, "  midi stats [reset]            Show or reset MIDI event counters");
+    push_line!(out, "  midi transpose [<offset>]     Set or show global MIDI transpose in semitones");
+    push_line!(out, "  midi disconnect <virtual> <id> [ch]  Disconnect one MIDI connection");
+    push_line!(out, "  audio list                    List audio output devices");
+    push_line!(out, "  backend list                  List available audio backends");
+    push_line!(out, "  audio connect <id>            Connect plugin output to the current audio device");
+    push_line!(out, 
         "  audio device <name|index>     Set the current audio output device (restarts stream)"
     );
-    println!("  audio disconnect [id]         Disconnect audio (one or all)");
-    println!("  audio master <level>          Set master output gain");
-    println!("  backing                      Show backing track status");
-    println!("  backing load <name>           Load a backing track (name may contain spaces)");
-    println!("  backing unload                Unload the backing track");
-    println!("  backing play                  Start playback");
-    println!("  backing pause                 Pause playback");
-    println!("  backing stop                  Stop playback");
-    println!("  backing begin                 Seek to the beginning");
-    println!("  backing seek <seconds>        Seek by a relative number of seconds");
-    println!("  backing gain <level>          Set backing track volume (absolute dB)");
-    println!("  disconnect all                Stop all audio and MIDI connections");
-    println!("  disconnect audio              Stop all audio connections");
-    println!("  disconnect midi               Stop all MIDI connections");
-    println!(
+    push_line!(out, "  audio disconnect [id]         Disconnect audio (one or all)");
+    push_line!(out, "  audio master <level>          Set master output gain");
+    push_line!(out, "  backing                      Show backing track status");
+    push_line!(out, "  backing load <name>           Load a backing track (name may contain spaces)");
+    push_line!(out, "  backing unload                Unload the backing track");
+    push_line!(out, "  backing play                  Start playback");
+    push_line!(out, "  backing pause                 Pause playback");
+    push_line!(out, "  backing stop                  Stop playback");
+    push_line!(out, "  backing begin                 Seek to the beginning");
+    push_line!(out, "  backing seek <seconds>        Seek by a relative number of seconds");
+    push_line!(out, "  backing gain <level>          Set backing track volume (absolute dB)");
+    push_line!(out, "  disconnect all                Stop all audio and MIDI connections");
+    push_line!(out, "  disconnect audio              Stop all audio connections");
+    push_line!(out, "  disconnect midi               Stop all MIDI connections");
+    push_line!(out, 
         "  exec <script> [name=value...] Run a script file (relative to the config file folder), passing its parameters"
     );
-    println!(
+    push_line!(out, 
         "  session save <name>           Save current session (directory, or .zip if name ends in .zip)"
     );
-    println!("  session overwrite <name>      Replace an existing saved session (force)");
-    println!("  session load <name>           Load a saved session (directory or .zip)");
-    println!("  quit | exit                   Exit the shell");
+    push_line!(out, "  session overwrite <name>      Replace an existing saved session (force)");
+    push_line!(out, "  session load <name>           Load a saved session (directory or .zip)");
+    push_line!(out, "  quit | exit                   Exit the shell");
+    out
 }
 
 
-fn print_help() {
-    println!("spaph - Simple Portable Audio Plugins Host");
-    println!("Commands:");
-    println!("  help [topic|all]              Show this help, a topic, or all commands");
-    println!("  quit | exit                   Exit the shell");
-    println!("  disconnect all|audio|midi     Tear down connections");
-    println!("  backend list                  List audio backends");
-    println!("  exec <script> [name=value...]  Run a script");
-    println!("  session save|overwrite|load   Save, replace, or load a session");
-    println!();
-    println!("Topics: plugin, midi, audio, backing, session, disconnect, exec, all");
-    println!("Use 'help <topic>' for details, or 'help all' for the full list.");
+fn print_help() -> Vec<String> {
+    let mut out = Vec::new();
+    push_line!(out, "spaph - Simple Portable Audio Plugins Host");
+    push_line!(out, "Commands:");
+    push_line!(out, "  help [topic|all]              Show this help, a topic, or all commands");
+    push_line!(out, "  quit | exit                   Exit the shell");
+    push_line!(out, "  disconnect all|audio|midi     Tear down connections");
+    push_line!(out, "  backend list                  List audio backends");
+    push_line!(out, "  exec <script> [name=value...]  Run a script");
+    push_line!(out, "  session save|overwrite|load   Save, replace, or load a session");
+    push_line!(out, "");
+    push_line!(out, "Topics: plugin, midi, audio, backing, session, disconnect, exec, all");
+    push_line!(out, "Use 'help <topic>' for details, or 'help all' for the full list.");
+    out
 }
 
-fn print_help_plugin() {
-    println!("spaph - plugin commands:");
-    println!(
+fn print_help_plugin() -> Vec<String> {
+    let mut out = Vec::new();
+    push_line!(out, "spaph - plugin commands:");
+    push_line!(out, 
         "  plugin load <path>[,<class>] [as <name>] [auto]  Load a plugin; optional class, alias, auto-connect"
     );
-    println!("  plugin fav add <name-or-path>   Add a plugin to favorites");
-    println!("  plugin fav remove <name-or-path> Remove a plugin from favorites");
-    println!("  plugin scan                    Scan plugin_dirs and build plugin-index.json");
-    println!("  plugin classes <path>          List the plugin classes contained in a VST3 bundle");
-    println!("  plugin list                   List loaded plugins");
-    println!("  plugin list avail [pattern]    List available plugins from the index");
-    println!("  plugin list fav [pattern]      List favorite plugins");
-    println!(
+    push_line!(out, "  plugin fav add <name-or-path>   Add a plugin to favorites");
+    push_line!(out, "  plugin fav remove <name-or-path> Remove a plugin from favorites");
+    push_line!(out, "  plugin scan                    Scan plugin_dirs and build plugin-index.json");
+    push_line!(out, "  plugin classes <path>          List the plugin classes contained in a VST3 bundle");
+    push_line!(out, "  plugin list                   List loaded plugins");
+    push_line!(out, "  plugin list avail [pattern]    List available plugins from the index");
+    push_line!(out, "  plugin list fav [pattern]      List favorite plugins");
+    push_line!(out, 
         "  plugin unload <id|all>        Unload a plugin by id or alias, or all plugins (also disconnects MIDI and audio)"
     );
-    println!(
+    push_line!(out, 
         "  plugin show <id>              Open plugin editor window (VST2 and VST3); prompt stays usable"
     );
-    println!("  plugin hide <id>              Close plugin editor window");
-    println!(
+    push_line!(out, "  plugin hide <id>              Close plugin editor window");
+    push_line!(out, 
         "  plugin connect <src> <dst>    Feed plugin <src>'s output into plugin <dst>'s audio input"
     );
-    println!("  plugin disconnect <dst>       Remove the audio input link of plugin <dst>");
-    println!("  plugin preset list <id>       List presets of a plugin");
-    println!("  plugin preset select <id> <n> Select a preset (1-based)");
-    println!("  plugin preset scan <dir>      Scan a directory for preset files");
-    println!("  plugin preset load <id> <file> Load a preset file into a plugin");
-    println!("  plugin preset save <id> <file> Save current state as a preset file");
-    println!("  plugin param list <id>         List plugin parameters");
-    println!("  plugin param get <id> <idx>   Get a parameter value");
-    println!("  plugin param set <id> <idx> <value>  Set a parameter value");
-    println!("  plugin gain <id> <level>      Set host-side output gain for a plugin");
+    push_line!(out, "  plugin disconnect <dst>       Remove the audio input link of plugin <dst>");
+    push_line!(out, "  plugin preset list <id>       List presets of a plugin");
+    push_line!(out, "  plugin preset select <id> <n> Select a preset (1-based)");
+    push_line!(out, "  plugin preset scan <dir>      Scan a directory for preset files");
+    push_line!(out, "  plugin preset load <id> <file> Load a preset file into a plugin");
+    push_line!(out, "  plugin preset save <id> <file> Save current state as a preset file");
+    push_line!(out, "  plugin param list <id>         List plugin parameters");
+    push_line!(out, "  plugin param get <id> <idx>   Get a parameter value");
+    push_line!(out, "  plugin param set <id> <idx> <value>  Set a parameter value");
+    push_line!(out, "  plugin gain <id> <level>      Set host-side output gain for a plugin");
+    out
 }
 
-fn print_help_midi() {
-    println!("spaph - midi commands:");
-    println!("  midi list                     List virtual devices and MIDI input ports");
-    println!("  midi listen <virtual> [ch]    Capture MIDI input, optional channel filter 1..=16");
-    println!(
+fn print_help_midi() -> Vec<String> {
+    let mut out = Vec::new();
+    push_line!(out, "spaph - midi commands:");
+    push_line!(out, "  midi list                     List virtual devices and MIDI input ports");
+    push_line!(out, "  midi listen <virtual> [ch]    Capture MIDI input, optional channel filter 1..=16");
+    push_line!(out, 
         "  midi connect <virtual> <id> [only <range>] [ch] [NOCC|CC|ALL] [transpose <offset>]  Connect MIDI"
     );
-    println!("  midi device                   Show virtual MIDI devices (midi1..midiN) and bindings");
-    println!("  midi device <virtual> <name|index>  Bind virtual device to a real MIDI input (rest of line)");
-    println!("  midi device <virtual>         Disconnect virtual device from its real input");
-    println!("  midi disconnect               Stop all MIDI connections");
-    println!("  midi stats [reset]            Show or reset MIDI event counters");
-    println!("  midi transpose [<offset>]     Set or show global MIDI transpose in semitones");
-    println!("  midi disconnect <virtual> <id> [ch]  Disconnect one MIDI connection");
+    push_line!(out, "  midi device                   Show virtual MIDI devices (midi1..midiN) and bindings");
+    push_line!(out, "  midi device <virtual> <name|index>  Bind virtual device to a real MIDI input (rest of line)");
+    push_line!(out, "  midi device <virtual>         Disconnect virtual device from its real input");
+    push_line!(out, "  midi disconnect               Stop all MIDI connections");
+    push_line!(out, "  midi stats [reset]            Show or reset MIDI event counters");
+    push_line!(out, "  midi transpose [<offset>]     Set or show global MIDI transpose in semitones");
+    push_line!(out, "  midi disconnect <virtual> <id> [ch]  Disconnect one MIDI connection");
+    out
 }
 
-fn print_help_audio() {
-    println!("spaph - audio commands:");
-    println!("  audio list                    List audio output devices");
-    println!("  backend list                  List available audio backends");
-    println!("  audio connect <id>            Connect plugin output to the current audio device");
-    println!(
+fn print_help_audio() -> Vec<String> {
+    let mut out = Vec::new();
+    push_line!(out, "spaph - audio commands:");
+    push_line!(out, "  audio list                    List audio output devices");
+    push_line!(out, "  backend list                  List available audio backends");
+    push_line!(out, "  audio connect <id>            Connect plugin output to the current audio device");
+    push_line!(out, 
         "  audio device <name|index>     Set the current audio output device (restarts stream)"
     );
-    println!("  audio disconnect [id]         Disconnect audio (one or all)");
-    println!("  audio master <level>          Set master output gain");
+    push_line!(out, "  audio disconnect [id]         Disconnect audio (one or all)");
+    push_line!(out, "  audio master <level>          Set master output gain");
+    out
 }
 
-fn print_help_backing() {
-    println!("spaph - backing commands:");
-    println!("  backing                      Show backing track status");
-    println!("  backing load <name>           Load a backing track (name may contain spaces)");
-    println!("  backing unload                Unload the backing track");
-    println!("  backing play                  Start playback");
-    println!("  backing pause                 Pause playback");
-    println!("  backing stop                  Stop playback");
-    println!("  backing begin                 Seek to the beginning");
-    println!("  backing seek <seconds>        Seek by a relative number of seconds");
-    println!("  backing gain <level>          Set backing track volume (absolute dB)");
+fn print_help_backing() -> Vec<String> {
+    let mut out = Vec::new();
+    push_line!(out, "spaph - backing commands:");
+    push_line!(out, "  backing                      Show backing track status");
+    push_line!(out, "  backing load <name>           Load a backing track (name may contain spaces)");
+    push_line!(out, "  backing unload                Unload the backing track");
+    push_line!(out, "  backing play                  Start playback");
+    push_line!(out, "  backing pause                 Pause playback");
+    push_line!(out, "  backing stop                  Stop playback");
+    push_line!(out, "  backing begin                 Seek to the beginning");
+    push_line!(out, "  backing seek <seconds>        Seek by a relative number of seconds");
+    push_line!(out, "  backing gain <level>          Set backing track volume (absolute dB)");
+    out
 }
 
-fn print_help_session() {
-    println!("spaph - session commands:");
-    println!(
+fn print_help_session() -> Vec<String> {
+    let mut out = Vec::new();
+    push_line!(out, "spaph - session commands:");
+    push_line!(out, 
         "  session save <name>           Save current session (directory, or .zip if name ends in .zip)"
     );
-    println!("  session overwrite <name>      Replace an existing saved session (force)");
-    println!("  session load <name>           Load a saved session (directory or .zip)");
+    push_line!(out, "  session overwrite <name>      Replace an existing saved session (force)");
+    push_line!(out, "  session load <name>           Load a saved session (directory or .zip)");
+    out
 }
 
-fn print_help_disconnect() {
-    println!("spaph - disconnect commands:");
-    println!("  disconnect all                Stop all audio and MIDI connections");
-    println!("  disconnect audio              Stop all audio connections");
-    println!("  disconnect midi               Stop all MIDI connections");
+fn print_help_disconnect() -> Vec<String> {
+    let mut out = Vec::new();
+    push_line!(out, "spaph - disconnect commands:");
+    push_line!(out, "  disconnect all                Stop all audio and MIDI connections");
+    push_line!(out, "  disconnect audio              Stop all audio connections");
+    push_line!(out, "  disconnect midi               Stop all MIDI connections");
+    out
 }
 
-fn print_help_exec() {
-    println!("spaph - exec:");
-    println!(
+fn print_help_exec() -> Vec<String> {
+    let mut out = Vec::new();
+    push_line!(out, "spaph - exec:");
+    push_line!(out, 
         "  exec <script> [name=value...] Run a script file (relative to the config file folder), passing its parameters"
     );
+    out
 }
 
 fn midi_name(ev: &MidiEvent) -> String {
@@ -1737,7 +1861,7 @@ fn bind_virtual_midi_device(bus: &str, device: &str) -> CommandResult {
     Ok(vec![format!("virtual midi device {} connected to '{}'", bus, device)])
 }
 
-fn scan_presets(dir: &PathBuf) {
+fn scan_presets(dir: &PathBuf) -> Vec<String> {
     fn walk(dir: &PathBuf, out: &mut Vec<PathBuf>) {
         if let Ok(entries) = std::fs::read_dir(dir) {
             for e in entries.flatten() {
@@ -1757,11 +1881,9 @@ fn scan_presets(dir: &PathBuf) {
     walk(dir, &mut files);
     files.sort();
     if files.is_empty() {
-        println!("(no preset files found)");
+        vec!["(no preset files found)".to_string()]
     } else {
-        for f in files {
-            println!("{}", f.display());
-        }
+        files.iter().map(|f| f.display().to_string()).collect()
     }
 }
 
@@ -2112,7 +2234,8 @@ fn disconnect_plugin(dst: u32) -> std::result::Result<(), String> {
 }
 
 /// `plugin unload all`: unload every plugin, reporting each failure.
-fn unload_all_plugins() {
+fn unload_all_plugins() -> CommandResult {
+    let mut out = OutputBuffer::default();
     if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         let ids: Vec<u32> = manager()
             .lock()
@@ -2123,8 +2246,8 @@ fn unload_all_plugins() {
             .map(|p| p.id)
             .collect();
         if ids.is_empty() {
-            println!("no armed plugins to move to pool");
-            return;
+            out.line("no armed plugins to move to pool");
+            return out.finish();
         }
         let mut moved = 0;
         for id in ids {
@@ -2140,8 +2263,8 @@ fn unload_all_plugins() {
             let _ = close_editor_window(id);
         }
         sync_links();
-        println!("moved {} plugin(s) to pool", moved);
-        return;
+        out.line(format!("moved {} plugin(s) to pool", moved));
+        return out.finish();
     }
 
     let ids: Vec<u32> = manager()
@@ -2152,20 +2275,21 @@ fn unload_all_plugins() {
         .map(|p| p.id)
         .collect();
     if ids.is_empty() {
-        println!("no plugins to unload");
+        out.line("no plugins to unload");
         manager().lock().unwrap().reset_next_id();
-        return;
+        return out.finish();
     }
     let mut unloaded = 0;
     for id in ids {
         match unload_plugin(id) {
             Ok(()) => unloaded += 1,
-            Err(e) => cmd_err!("plugin {}: {}", id, e),
+            Err(e) => out.error(format!("plugin {}: {}", id, e)),
         }
     }
-    println!("unloaded {} plugin(s)", unloaded);
+    out.line(format!("unloaded {} plugin(s)", unloaded));
     // Reset ids so a session loaded afterwards gets predictable 1-based ids.
     manager().lock().unwrap().reset_next_id();
+    out.finish()
 }
 
 pub(crate) fn disconnect_all_audio() {
@@ -2505,23 +2629,20 @@ fn run_backend(parts: &[String]) -> CommandResult {
 fn run_help(parts: &[String]) -> CommandResult {
     let topic = parts.get(1).map(String::as_str);
     match topic {
-        None => print_help(),
-        Some("all") => print_help_all(),
-        Some("plugin" | "plugins") => print_help_plugin(),
-        Some("midi") => print_help_midi(),
-        Some("audio") => print_help_audio(),
-        Some("backing") => print_help_backing(),
-        Some("session") => print_help_session(),
-        Some("disconnect") => print_help_disconnect(),
-        Some("exec") => print_help_exec(),
-        Some(other) => {
-            return Err(CommandError::failed(format!(
-                "unknown help topic: {} (try: plugin, midi, audio, backing, session, disconnect, exec, all)",
-                other
-            )));
-        }
+        None => Ok(print_help()),
+        Some("all") => Ok(print_help_all()),
+        Some("plugin" | "plugins") => Ok(print_help_plugin()),
+        Some("midi") => Ok(print_help_midi()),
+        Some("audio") => Ok(print_help_audio()),
+        Some("backing") => Ok(print_help_backing()),
+        Some("session") => Ok(print_help_session()),
+        Some("disconnect") => Ok(print_help_disconnect()),
+        Some("exec") => Ok(print_help_exec()),
+        Some(other) => Err(CommandError::failed(format!(
+            "unknown help topic: {} (try: plugin, midi, audio, backing, session, disconnect, exec, all)",
+            other
+        ))),
     }
-    Ok(Vec::new())
 }
 
 /// `plugin <load|list|unload|show|hide|connect|disconnect|preset|param|volume|...> ...`
@@ -2600,9 +2721,9 @@ fn run_plugin_load(parts: &[String]) -> CommandResult {
             "usage: plugin load <path>[,<class>] [as <name>] [auto]".to_string(),
         ));
     }
-    load_plugin(&path, class_id.as_deref(), alias.as_deref(), auto)
+    let loaded = load_plugin(&path, class_id.as_deref(), alias.as_deref(), auto)
         .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-    Ok(Vec::new())
+    loaded.into_command_result()
 }
 
 /// `plugin toggle <plugin_id> [armed|ready]`
@@ -2742,8 +2863,7 @@ fn run_plugin_unload(parts: &[String]) -> CommandResult {
         ));
     }
     if parts[2] == "all" {
-        unload_all_plugins();
-        return Ok(Vec::new());
+        return unload_all_plugins();
     }
     let Some(id) = resolve_plugin_arg(&parts[2]) else {
         return Err(CommandError::failed(
@@ -2979,8 +3099,7 @@ fn run_plugin_preset(parts: &[String]) -> CommandResult {
                 ));
             }
             let dir = resolve_against_working_dir(Path::new(&parts[3]));
-            scan_presets(&dir);
-            Ok(Vec::new())
+            Ok(scan_presets(&dir))
         }
         "load" => {
             if parts.len() < 5 {
@@ -3056,7 +3175,7 @@ fn run_plugin_fav(parts: &[String]) -> CommandResult {
                     "usage: plugin fav add <name-or-path>".to_string(),
                 ));
             }
-            fav_add(&parts[3]).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            fav_add(&parts[3]).map_err(|e| CommandError::failed(format!("error: {}", e)))
         }
         "remove" => {
             if parts.len() < 4 {
@@ -3064,31 +3183,25 @@ fn run_plugin_fav(parts: &[String]) -> CommandResult {
                     "usage: plugin fav remove <name-or-path>".to_string(),
                 ));
             }
-            fav_remove(&parts[3]).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            fav_remove(&parts[3]).map_err(|e| CommandError::failed(format!("error: {}", e)))
         }
-        "list" => {
-            fav_list().map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-        }
-        _ => {
-            return Err(CommandError::failed(
-                "usage: plugin fav <add|remove|list>".to_string(),
-            ));
-        }
+        "list" => fav_list().map_err(|e| CommandError::failed(format!("error: {}", e))),
+        _ => Err(CommandError::failed(
+            "usage: plugin fav <add|remove|list>".to_string(),
+        )),
     }
-    Ok(Vec::new())
 }
 
 /// `plugin scan`
 fn run_plugin_scan() -> CommandResult {
-    scan_plugins().map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-    Ok(Vec::new())
+    let out = scan_plugins().map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    out.finish()
 }
 
 /// `plugin available [pattern]`
 fn run_plugin_available(parts: &[String]) -> CommandResult {
     let pattern = parts.get(2).map(|s| s.as_str());
-    list_available(pattern).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-    Ok(Vec::new())
+    list_available(pattern).map_err(|e| CommandError::failed(format!("error: {}", e)))
 }
 
 /// `plugin classes <path>`
@@ -3113,12 +3226,10 @@ fn run_plugin_list(parts: &[String]) -> CommandResult {
     let sub = parts.get(2).map(|s| s.as_str());
     let pattern = parts.get(3).map(|s| s.as_str());
     if sub == Some("fav") {
-        fav_list().map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-        return Ok(Vec::new());
+        return fav_list().map_err(|e| CommandError::failed(format!("error: {}", e)));
     }
     if sub == Some("avail") {
-        list_available(pattern).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-        return Ok(Vec::new());
+        return list_available(pattern).map_err(|e| CommandError::failed(format!("error: {}", e)));
     }
     if sub == Some("pool") {
         let mgr = manager().lock().unwrap();
@@ -3287,8 +3398,8 @@ fn run_session(parts: &[String]) -> CommandResult {
                 .map_err(|e| CommandError::failed(e.to_string()))?;
             let dir_or_zip = resolve_against_working_dir(Path::new(&parts[2]));
             save_session(&dir_or_zip, false)
-                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-            Ok(Vec::new())
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))?
+                .finish()
         }
         "overwrite" => {
             if parts.len() < 3 {
@@ -3300,8 +3411,8 @@ fn run_session(parts: &[String]) -> CommandResult {
                 .map_err(|e| CommandError::failed(e.to_string()))?;
             let dir_or_zip = resolve_against_working_dir(Path::new(&parts[2]));
             save_session(&dir_or_zip, true)
-                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-            Ok(Vec::new())
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))?
+                .finish()
         }
         "load" => {
             if parts.len() < 3 {

@@ -200,13 +200,14 @@ async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
     // Load on the console thread, exactly like `plugin load`, so the instance and its later
     // editor window share the thread they expect.
     let result = on_console(move || {
-        let id = crate::load_plugin(
+        let loaded = crate::load_plugin(
             &std::path::PathBuf::from(&path),
             class_id.as_deref(),
             alias.as_deref(),
             true, // web always auto-connects defaults
         )
         .map_err(|e| e.to_string())?;
+        let id = loaded.id;
         let mgr = crate::manager().lock().unwrap();
         let audio_armed = spaph_audio::active_ids();
         let p = mgr
