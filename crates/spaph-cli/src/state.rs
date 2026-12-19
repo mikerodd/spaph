@@ -385,3 +385,8 @@ impl RuntimeState {
         self.console_jobs.rx.lock().unwrap().take()
     }
 }
+
+/// The process plugin manager, whose link state drives the audio graph snapshot.
+pub(crate) fn manager() -> &'static Mutex<PluginManager> {
+    plugins().manager()
+}

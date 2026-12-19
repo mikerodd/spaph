@@ -2,6 +2,10 @@
 
 use crate::*;
 
+/// Virtual MIDI buses (`midi1`..`midiN`) and their routes. Scripts and sessions only
+/// ever name the virtual bus; the binding is rig-level state (like the current audio
+/// device) and is never written into a session. Bindings survive `disconnect midi` and
+/// session/scene loads; routes (bus -> plugin) do not.
 pub(crate) fn midi_router() -> &'static MidiRouter {
     state::midi().router()
 }
