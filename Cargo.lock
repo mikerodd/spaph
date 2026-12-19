@@ -2783,6 +2783,7 @@ dependencies = [
  "spaph-config",
  "spaph-core",
  "spaph-midi",
+ "spaph-midi-router",
  "spaph-osc",
  "spaph-plugin",
  "spaph-types",
@@ -2825,6 +2826,15 @@ dependencies = [
  "spaph-types",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "spaph-midi-router"
+version = "0.13.0"
+dependencies = [
+ "spaph-audio",
+ "spaph-midi",
+ "spaph-types",
 ]
 
 [[package]]

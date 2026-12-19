@@ -38,6 +38,25 @@ pub struct MidiEvent {
     pub data: Vec<u8>,
 }
 
+/// MIDI event filter applied to a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MidiEventFilter {
+    #[default]
+    All,
+    NotesOnly, // NOCC
+    CcOnly,    // CC
+}
+
+/// A MIDI route from a virtual bus to a plugin, optionally filtered.
+#[derive(Debug, Clone)]
+pub struct MidiConnection {
+    pub port: String,
+    pub channel: Option<u8>,
+    pub note_range: Option<(u8, u8)>,
+    pub event_filter: MidiEventFilter,
+    pub transpose: Option<i8>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Command {
     Help,

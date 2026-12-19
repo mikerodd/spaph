@@ -15,7 +15,8 @@
 - `crates/spaph-core` — `PluginManager`, pool/armed/scene logic, alias-based sessions.
 - `crates/spaph-plugin` — `PluginInstance` trait. `crates/spaph-vst2`, `spaph-vst3` — format hosts.
 - `crates/spaph-audio` — graph/attach/detach/links; features `asio`, `pipewire`.
-- `crates/spaph-midi` — midir wrapper; virtual MIDI buses live in cli, not here.
+- `crates/spaph-midi` — midir wrapper (enumerate/open ports, timeouts).
+- `crates/spaph-midi-router` — virtual MIDI buses (`midi1`..), bus→port bindings, bus→plugin routes and their worker threads, filters/transpose, MIDI stats hooks. Sole owner of route state; `spaph-cli` calls `midi_router()`.
 - `crates/spaph-backing`, `spaph-osc`, `spaph-types`.
 - `third_party/` — vst, vst3-host (vendored), cpal. Do not edit unless fixing vendored code; vst3-host unload fix is upstream's responsibility.
 - `config/`, `presets/`, `sessions/`, `scenes/`, `scripts/`, `packaging/`, `docs/`.

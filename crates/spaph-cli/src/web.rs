@@ -61,13 +61,9 @@ where
     }
 }
 
-fn loaded_plugin_json(
-    p: &spaph_core::PluginSummary,
-    mgr: &spaph_core::PluginManager,
-    audio_armed_ids: &[u32],
-) -> Value {
-    let midi = mgr
-        .midi_connections(p.id)
+fn loaded_plugin_json(p: &spaph_core::PluginSummary, audio_armed_ids: &[u32]) -> Value {
+    let midi = crate::midi_router()
+        .routes_for(p.id)
         .into_iter()
         .map(|c| {
             let range = c
@@ -120,7 +116,7 @@ async fn list_loaded() -> impl IntoResponse {
     let audio_armed = spaph_audio::active_ids();
     let out: Vec<Value> = list
         .iter()
-        .map(|p| loaded_plugin_json(p, &mgr, &audio_armed))
+        .map(|p| loaded_plugin_json(p, &audio_armed))
         .collect();
     ok(json!(out))
 }
@@ -218,7 +214,7 @@ async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
             .into_iter()
             .find(|p| p.id == id)
             .ok_or_else(|| "loaded plugin was not registered".to_string())?;
-        let mut obj = loaded_plugin_json(&p, &mgr, &audio_armed);
+        let mut obj = loaded_plugin_json(&p, &audio_armed);
         // ensure exact plugin_id from request
         if let Value::Object(ref mut m) = obj {
             m.insert("plugin_id".into(), Value::String(requested_id));

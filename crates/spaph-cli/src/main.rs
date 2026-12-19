@@ -5,12 +5,16 @@ use clap::{Parser, ValueEnum};
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
 use spaph_config::{Config, Overrides, ScriptLine};
-use spaph_core::{MidiEventFilter, PluginIdentity, PluginManager};
+use spaph_core::{PluginIdentity, PluginManager};
 use spaph_midi::{self, MidiEvent};
+use spaph_midi_router::{
+    ConnectError, Connected, MidiRouter, RouteFilter, RouteSpec, SystemMidiSource, midi_matches,
+};
+use spaph_types::MidiEventFilter;
 use spaph_types::{Result, SpaphError};
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,82 +38,19 @@ pub(crate) fn audio_defaults() -> &'static std::sync::Mutex<AudioDefaults> {
     })
 }
 
-/// Virtual MIDI devices (`midi1`..`midiN`): a fixed set created at startup, each
-/// optionally bound to one real MIDI input port with `midi device <bus> <device>`.
-/// Scripts and sessions only ever name the virtual bus; the binding is rig-level
-/// state (like the current audio device) and is never written into a session.
-/// Bindings survive `disconnect midi` and session/scene loads; subscriptions
-/// (bus -> plugin) do not.
-#[derive(Clone)]
-struct VirtualMidiDevices {
-    count: usize,
-    /// bus name -> real port name it is currently bound to
-    bindings: std::collections::HashMap<String, String>,
-}
+/// Virtual MIDI buses (`midi1`..`midiN`) and their routes. Scripts and sessions only
+/// ever name the virtual bus; the binding is rig-level state (like the current audio
+/// device) and is never written into a session. Bindings survive `disconnect midi` and
+/// session/scene loads; routes (bus -> plugin) do not.
+static MIDI_ROUTER: std::sync::OnceLock<MidiRouter> = std::sync::OnceLock::new();
 
-static VIRTUAL_MIDI_DEVICES: std::sync::OnceLock<std::sync::Mutex<VirtualMidiDevices>> =
-    std::sync::OnceLock::new();
-
-pub(crate) fn virtual_midi_devices() -> &'static std::sync::Mutex<VirtualMidiDevices> {
-    VIRTUAL_MIDI_DEVICES.get_or_init(|| {
-        std::sync::Mutex::new(VirtualMidiDevices {
-            count: spaph_config::DEFAULT_VIRTUAL_MIDI_COUNT,
-            bindings: std::collections::HashMap::new(),
-        })
-    })
+pub(crate) fn midi_router() -> &'static MidiRouter {
+    MIDI_ROUTER.get_or_init(|| MidiRouter::new(Arc::new(SystemMidiSource), spaph_config::DEFAULT_VIRTUAL_MIDI_COUNT))
 }
 
 /// Set the number of virtual MIDI devices from the startup configuration.
 pub(crate) fn init_virtual_midi_devices(count: usize) {
-    virtual_midi_devices().lock().unwrap().count = count;
-}
-
-/// Is `name` one of the configured virtual buses `midi1`..=`midi{count}`?
-/// Strictly lowercase, no leading zeros: `midi0`, `midi01`, `MIDI1` are not buses.
-fn is_virtual_midi_device(name: &str, count: usize) -> bool {
-    let Some(digits) = name.strip_prefix("midi") else {
-        return false;
-    };
-    let Ok(n) = digits.parse::<usize>() else {
-        return false;
-    };
-    (1..=count).contains(&n) && name == format!("midi{n}")
-}
-
-fn virtual_midi_count() -> usize {
-    virtual_midi_devices().lock().unwrap().count
-}
-
-/// Error message for a token that is not a configured virtual bus.
-fn unknown_virtual_midi_device(name: &str) -> String {
-    let count = virtual_midi_count();
-    if count == 0 {
-        format!("unknown virtual midi device '{name}' (no virtual midi devices configured)")
-    } else if count == 1 {
-        format!("unknown virtual midi device '{name}' (only 'midi1' is configured)")
-    } else {
-        format!("unknown virtual midi device '{name}' ('midi1'..='midi{count}' are configured)")
-    }
-}
-
-/// Validate that `name` is a configured virtual bus.
-fn validate_virtual_midi_device(name: &str) -> std::result::Result<(), String> {
-    if is_virtual_midi_device(name, virtual_midi_count()) {
-        Ok(())
-    } else {
-        Err(unknown_virtual_midi_device(name))
-    }
-}
-
-/// The real port a virtual bus is bound to, or why it cannot be used right now.
-fn virtual_midi_bound_device(name: &str) -> std::result::Result<String, String> {
-    validate_virtual_midi_device(name)?;
-    let devices = virtual_midi_devices().lock().unwrap();
-    devices.bindings.get(name).cloned().ok_or_else(|| {
-        format!(
-            "virtual midi device '{name}' is not connected to a device (use: midi device {name} <device>)"
-        )
-    })
+    midi_router().set_bus_count(count);
 }
 
 /// Resolve a `midi device` argument to a real port *name*: a numeric token is an
@@ -146,21 +87,23 @@ fn resolve_midi_device_token(token: &str, names: &[String]) -> std::result::Resu
     }
 }
 
-/// Print the configured virtual buses and what each is bound to (`midi device`, `midi list`).
-fn print_virtual_midi_devices() {
-    let devices = virtual_midi_devices().lock().unwrap();
-    println!("virtual midi devices:");
-    if devices.count == 0 {
-        println!("  (none configured)");
-        return;
+/// The configured virtual buses and what each is bound to (`midi list`, `midi device`).
+fn virtual_midi_lines() -> Vec<String> {
+    let router = midi_router();
+    let mut lines = vec!["virtual midi devices:".to_string()];
+    let count = router.bus_count();
+    if count == 0 {
+        lines.push("  (none configured)".to_string());
+        return lines;
     }
-    for i in 1..=devices.count {
+    for i in 1..=count {
         let name = format!("midi{i}");
-        match devices.bindings.get(&name) {
-            Some(device) => println!("  [{name}] \"{device}\""),
-            None => println!("  [{name}] (not connected)"),
+        match router.binding(&name) {
+            Some(device) => lines.push(format!("  [{name}] \"{device}\"")),
+            None => lines.push(format!("  [{name}] (not connected)")),
         }
     }
+    lines
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -260,7 +203,6 @@ impl LogLevel {
 static IN_SCRIPT: AtomicBool = AtomicBool::new(false);
 /// True while a command received over OSC is being executed (non-interactive, like a script).
 static IN_OSC: AtomicBool = AtomicBool::new(false);
-static MIDI_TRANSPOSE: AtomicI8 = AtomicI8::new(0);
 /// Set by `cmd_err!` when a command fails; checked after each script line.
 static CMD_ERROR: AtomicBool = AtomicBool::new(false);
 /// Directory of the config file; relative `load` paths are resolved from it.
@@ -383,6 +325,54 @@ macro_rules! cmd_err {
         CMD_ERROR.store(true, Ordering::Relaxed);
         eprintln!($($arg)*);
     }};
+}
+
+/// A command that failed. `output` is printed first (lines produced before the failure),
+/// then `message`. An error sets the failure flag that scripts check; a warning does not.
+struct CommandError {
+    output: Vec<String>,
+    message: String,
+    warning: bool,
+}
+
+impl CommandError {
+    fn failed(message: String) -> Self {
+        Self {
+            output: Vec::new(),
+            message,
+            warning: false,
+        }
+    }
+
+    fn warning(message: String) -> Self {
+        Self {
+            output: Vec::new(),
+            message,
+            warning: true,
+        }
+    }
+
+    fn with_output(mut self, output: Vec<String>) -> Self {
+        self.output = output;
+        self
+    }
+}
+
+type CommandResult = std::result::Result<Vec<String>, CommandError>;
+
+/// Print a command's outcome the way `run_line` reports it: output lines, then the error.
+fn report_command(result: CommandResult) {
+    match result {
+        Ok(lines) => lines.iter().for_each(|l| println!("{l}")),
+        Err(e) => {
+            e.output.iter().for_each(|l| println!("{l}"));
+            if e.warning {
+                eprintln!("{}", e.message);
+            } else {
+                cmd_err!("{}", e.message);
+            }
+        }
+    }
 }
 
 pub(crate) fn split_args(line: &str) -> Vec<String> {
@@ -547,7 +537,7 @@ pub(crate) fn load_plugin(
     if auto {
         if let Ok(cfg) = config().read() {
             if let Some(port) = &cfg.defaults.midi_input {
-                midi_connect(port.clone(), id, None, None, MidiEventFilter::All, None);
+                report_command(midi_connect(port.clone(), id, None, None, MidiEventFilter::All, None));
                 println!("  midi: connected to {}", port);
             }
             if let Some(dev) = &cfg.defaults.audio_output {
@@ -744,7 +734,7 @@ fn scene_start(manifest: &Path) -> Result<()> {
     // `session load` commands (and any previous scene state), and reset the
     // global transpose so it cannot leak into the scene's sessions.
     unload_all_instances();
-    MIDI_TRANSPOSE.store(0, Ordering::Relaxed);
+    midi_router().set_global_transpose(0);
 
     // Load pool instances.
     {
@@ -812,7 +802,7 @@ fn scene_end() {
         return;
     }
     unload_all_instances();
-    MIDI_TRANSPOSE.store(0, Ordering::Relaxed);
+    midi_router().set_global_transpose(0);
     SCENE_MODE.store(false, std::sync::atomic::Ordering::Relaxed);
     SCENE_SESSIONS.lock().unwrap().clear();
     *SCENE_MANIFEST_DIR.lock().unwrap() = None;
@@ -927,7 +917,7 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
         lines.extend(link_lines);
     }
 
-    let transpose = MIDI_TRANSPOSE.load(std::sync::atomic::Ordering::Relaxed);
+    let transpose = midi_router().global_transpose();
     if transpose != 0 {
         lines.push(String::new());
         lines.push(format!("midi transpose {}", transpose));
@@ -935,7 +925,7 @@ fn save_session_dir(dir: &Path, _keep: bool) -> Result<()> {
 
     let mut midi_lines: Vec<String> = Vec::new();
     for p in &plugins {
-        for c in mgr.midi_connections(p.id) {
+        for c in midi_router().routes_for(p.id) {
             let nid = &id_map[&p.id];
             let mut line = format!("midi connect \"{}\" \"{}\"", c.port, nid);
             if let Some((lo, hi)) = c.note_range {
@@ -1641,81 +1631,10 @@ fn midi_listen(port: &str, channel: Option<u8>) {
     println!("stopped.");
 }
 
-fn midi_channel_of(msg: &[u8]) -> Option<u8> {
-    if msg.is_empty() {
-        return None;
-    }
-    let status = msg[0];
-    if (0x80..=0xEF).contains(&status) {
-        Some((status & 0x0F) + 1)
-    } else {
-        None
-    }
-}
-
-fn midi_matches(msg: &[u8], filter: Option<u8>) -> bool {
-    match (filter, midi_channel_of(msg)) {
-        (Some(f), Some(ch)) => f == ch,
-        _ => true,
-    }
-}
-
 fn parse_midi_channel(s: &str) -> std::result::Result<u8, String> {
     match s.parse::<u8>() {
         Ok(c) if (1..=16).contains(&c) => Ok(c),
         _ => Err(format!("midi channel must be 1..=16, got '{}'", s)),
-    }
-}
-
-/// Whether a MIDI event passes the connection's note-range and event-type filter.
-fn midi_event_passes(data: &[u8], note_range: Option<(u8, u8)>, filter: MidiEventFilter) -> bool {
-    if data.is_empty() {
-        return true;
-    }
-    let status = data[0] & 0xF0;
-    let is_note = status == 0x80 || status == 0x90;
-    let is_cc = status == 0xB0;
-    match filter {
-        MidiEventFilter::NotesOnly => {
-            if !is_note {
-                return false;
-            }
-        }
-        MidiEventFilter::CcOnly => {
-            if !is_cc {
-                return false;
-            }
-        }
-        MidiEventFilter::All => {}
-    }
-    if is_note {
-        if let Some((lo, hi)) = note_range {
-            if data.len() >= 2 {
-                let note = data[1];
-                if note < lo || note > hi {
-                    return false;
-                }
-            }
-        }
-    }
-    true
-}
-
-/// Transpose the note number of note-related MIDI messages by `offset` semitones.
-/// Status bytes 0x80/0x90/0xA0 carry a note number in data[1]; other messages
-/// are returned unchanged. Out-of-range notes are clamped to 0..=127.
-pub(crate) fn transpose_midi_event(data: &[u8], offset: i8) -> Vec<u8> {
-    if data.is_empty() || offset == 0 {
-        return data.to_vec();
-    }
-    let status = data[0] & 0xF0;
-    if (status == 0x80 || status == 0x90 || status == 0xA0) && data.len() >= 2 {
-        let mut out = data.to_vec();
-        let note = out[1] as i16 + offset as i16;
-        out[1] = note.clamp(0, 127) as u8;
-        out
-    } else {
-        data.to_vec()
     }
 }
 
@@ -1791,261 +1710,51 @@ fn parse_note_range(s: &str) -> Option<(u8, u8)> {
     }
 }
 
-/// Connect a virtual MIDI device (`midi1`..) to a plugin.
-///
-/// The bus must be configured and bound to a real device (`midi device <bus> <device>`)
-/// before this is called: an unknown or unbound bus is an error and nothing is
-/// registered. The connection is stored under the *bus* name, so sessions only
-/// ever contain the virtual name, never a real device name.
-pub(crate) fn midi_connect(
+/// Connect a virtual MIDI device (`midi1`..) to a plugin. The bus must be configured and
+/// bound (`midi device <bus> <device>`). The route is stored under the bus name, so
+/// sessions only ever contain the virtual name, never a real device name.
+fn midi_connect(
     bus: String,
     plugin_id: u32,
     channel: Option<u8>,
     note_range: Option<(u8, u8)>,
     event_filter: MidiEventFilter,
     transpose: Option<i8>,
-) {
-    use std::sync::atomic::Ordering;
-    let mgr = manager().lock().unwrap();
-    let q = mgr.get_midi_queue(plugin_id);
-    drop(mgr);
-    let q = match q {
-        Some(q) => q,
-        None => {
-            cmd_err!("plugin {} not found", plugin_id);
-            return;
-        }
+) -> CommandResult {
+    let queue = manager().lock().unwrap().get_midi_queue(plugin_id);
+    let Some(queue) = queue else {
+        return Err(CommandError::failed(format!("plugin {} not found", plugin_id)));
     };
-    // Fail fast: the bus must exist and be bound before anything is registered.
-    let device = match virtual_midi_bound_device(&bus) {
-        Ok(d) => d,
-        Err(e) => {
-            cmd_err!("{}", e);
-            return;
-        }
-    };
-    let port_name = bus.clone();
-    // reject duplicate connection (same port + same channel filter) with a warning
-    let existing = {
-        let mgr = manager().lock().unwrap();
-        mgr.midi_connections(plugin_id).iter().any(|c| {
-            c.port == port_name
-                && c.channel == channel
-                && c.note_range == note_range
-                && c.event_filter == event_filter
-        })
-    };
-    {
-        let mut mgr = manager().lock().unwrap();
-        if let Err(e) = mgr.add_midi_connection(
-            plugin_id,
-            port_name.clone(),
-            channel,
-            note_range,
-            event_filter,
-            transpose,
-        ) {
-            eprintln!("warning: {}", e);
-            return;
-        }
-    }
-    if existing {
-        let conns = midi_connections().lock().unwrap();
-        if let Some(conn) = conns.iter().find(|c| {
-            c.port == port_name && c.plugin_id == plugin_id && c.channel == channel
-                && c.note_range == note_range && c.event_filter == event_filter
-        }) {
-            conn.has_transpose_override
-                .store(transpose.is_some(), Ordering::Relaxed);
-            conn.transpose_override
-                .store(transpose.unwrap_or(0), Ordering::Relaxed);
-        }
-        drop(conns);
-        println!(
-            "midi connection updated (port {}) for plugin {}",
-            bus, plugin_id
-        );
-        return;
-    }
-    let conn = spawn_midi_subscription(
-        device,
-        port_name,
+    let spec = RouteSpec {
+        bus: bus.clone(),
         plugin_id,
+        queue,
         channel,
         note_range,
         event_filter,
         transpose,
-        q,
-    );
-    midi_connections().lock().unwrap().push(conn);
-}
-
-/// Spawn the listener thread feeding one plugin from one real device on behalf of
-/// virtual bus `bus` (stored as the connection's port). The thread opens the real
-/// `device` by name; on failure it removes the stored (bus) connection from the core.
-#[allow(clippy::too_many_arguments)]
-fn spawn_midi_subscription(
-    device: String,
-    bus: String,
-    plugin_id: u32,
-    channel: Option<u8>,
-    note_range: Option<(u8, u8)>,
-    event_filter: MidiEventFilter,
-    transpose: Option<i8>,
-    q: Arc<Mutex<Vec<MidiEvent>>>,
-) -> MidiConn {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let route_transpose = Arc::new(AtomicI8::new(transpose.unwrap_or(0)));
-    let route_has_transpose = Arc::new(AtomicBool::new(transpose.is_some()));
-    let route_transpose_for_conn = route_transpose.clone();
-    let route_has_transpose_for_conn = route_has_transpose.clone();
-    let stop = Arc::new(AtomicBool::new(false));
-    let device_for_thread = device.clone();
-    let bus_for_thread = bus.clone();
-    let stop_for_conn = stop.clone();
-    let note_range_for_thread = note_range;
-    let event_filter_for_thread = event_filter;
-    let handle = std::thread::spawn(move || {
-        let listener = spaph_midi::open_input_by_name(&device_for_thread);
-        let listener = match listener {
-            Ok(l) => l,
-            Err(e) => {
-                cmd_err!("error: {}", e);
-                manager().lock().unwrap().remove_midi_connection(
-                    plugin_id,
-                    &bus_for_thread,
-                    channel,
-                );
-                return;
-            }
-        };
-        println!(
-            "midi connected (virtual device {} via '{}') to plugin {}",
-            bus_for_thread, device_for_thread, plugin_id
-        );
-        loop {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            match listener
-                .rx
-                .recv_timeout(std::time::Duration::from_millis(100))
-            {
-                Ok(ev) => {
-                    spaph_audio::midi_stats::on_received();
-
-                    if midi_matches(&ev.data, channel)
-                        && midi_event_passes(
-                            &ev.data,
-                            note_range_for_thread,
-                            event_filter_for_thread,
-                        )
-                    {
-                        spaph_audio::midi_stats::on_queued();
-                        let offset = if route_has_transpose.load(Ordering::Relaxed) {
-                            route_transpose.load(Ordering::Relaxed)
-                        } else {
-                            MIDI_TRANSPOSE.load(Ordering::Relaxed)
-                        };
-                        let mut ev = ev;
-                        if offset != 0 {
-                            ev.data = transpose_midi_event(&ev.data, offset);
-                        }
-                        let mut q = q.lock().unwrap();
-                        q.push(ev);
-                    } else {
-                        spaph_audio::midi_stats::on_filtered();
-                    }
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(_) => {}
-            }
-        }
-    });
-    MidiConn {
-        port: bus,
-        plugin_id,
-        channel,
-        note_range,
-        event_filter,
-        transpose_override: route_transpose_for_conn,
-        has_transpose_override: route_has_transpose_for_conn,
-        stop: stop_for_conn,
-        handle,
-    }
-}
-
-/// Restart every subscription of `bus` on its (new) bound device, keeping each
-/// subscription's plugin, filters and transpose. No-op when nothing is subscribed.
-fn respawn_virtual_bus_subscriptions(bus: &str) {
-    use std::sync::atomic::Ordering;
-    type Spec = (
-        u32,
-        Option<u8>,
-        Option<(u8, u8)>,
-        MidiEventFilter,
-        Option<i8>,
-    );
-    let specs: Vec<Spec> = {
-        let conns = midi_connections().lock().unwrap();
-        conns
-            .iter()
-            .filter(|c| c.port == bus)
-            .map(|c| {
-                let transpose = if c.has_transpose_override.load(Ordering::Relaxed) {
-                    Some(c.transpose_override.load(Ordering::Relaxed))
-                } else {
-                    None
-                };
-                (
-                    c.plugin_id,
-                    c.channel,
-                    c.note_range,
-                    c.event_filter,
-                    transpose,
-                )
-            })
-            .collect()
     };
-    if specs.is_empty() {
-        return;
-    }
-    // Stop the old threads and drop the core connections; the binding stays.
-    let _ = disconnect_midi_filtered(Some(bus), None, None);
-    for (plugin_id, channel, note_range, event_filter, transpose) in specs {
-        midi_connect(
-            bus.to_string(),
-            plugin_id,
-            channel,
-            note_range,
-            event_filter,
-            transpose,
-        );
+    match midi_router().connect(spec) {
+        Ok(Connected::Added { device }) => Ok(vec![format!(
+            "midi connected (virtual device {} via '{}') to plugin {}",
+            bus, device, plugin_id
+        )]),
+        Ok(Connected::Updated) => Ok(vec![format!(
+            "midi connection updated (port {}) for plugin {}",
+            bus, plugin_id
+        )]),
+        Err(ConnectError::Bus(m)) => Err(CommandError::failed(m)),
+        Err(ConnectError::Open(m)) => Err(CommandError::failed(format!("error: {}", m))),
+        Err(ConnectError::Conflict(m)) => Err(CommandError::warning(format!("warning: {}", m))),
     }
 }
 
-/// Bind `bus` to the real device `device` (already resolved to a port name) and
-/// restart its subscriptions on the new device.
-fn bind_virtual_midi_device(bus: &str, device: &str) {
-    virtual_midi_devices()
-        .lock()
-        .unwrap()
-        .bindings
-        .insert(bus.to_string(), device.to_string());
-    respawn_virtual_bus_subscriptions(bus);
-    println!("virtual midi device {} connected to '{}'", bus, device);
-}
-
-/// Unbind `bus`: drop its subscriptions and its binding. Returns whether it was bound.
-fn unbind_virtual_midi_device(bus: &str) -> bool {
-    let was_bound = virtual_midi_devices()
-        .lock()
-        .unwrap()
-        .bindings
-        .remove(bus)
-        .is_some();
-    let _ = disconnect_midi_filtered(Some(bus), None, None);
-    was_bound
+/// Bind `bus` to the real device `device` (a port name) and move its routes onto it.
+fn bind_virtual_midi_device(bus: &str, device: &str) -> CommandResult {
+    midi_router()
+        .bind(bus, device)
+        .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    Ok(vec![format!("virtual midi device {} connected to '{}'", bus, device)])
 }
 
 fn scan_presets(dir: &PathBuf) {
@@ -2090,77 +1799,273 @@ fn osc_thread_slot() -> &'static std::sync::Mutex<Option<std::thread::JoinHandle
     OSC_THREAD.get_or_init(|| std::sync::Mutex::new(None))
 }
 
-struct MidiConn {
-    port: String,
-    plugin_id: u32,
-    channel: Option<u8>,
-    note_range: Option<(u8, u8)>,
-    event_filter: MidiEventFilter,
-    transpose_override: std::sync::Arc<std::sync::atomic::AtomicI8>,
-    has_transpose_override: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    handle: std::thread::JoinHandle<()>,
-}
-
-static MIDI_CONNECTIONS: std::sync::OnceLock<std::sync::Mutex<Vec<MidiConn>>> =
-    std::sync::OnceLock::new();
-
-fn midi_connections() -> &'static std::sync::Mutex<Vec<MidiConn>> {
-    MIDI_CONNECTIONS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
-}
-
-fn resolve_midi_port_name(port: &str) -> String {
-    if let Ok(idx) = port.parse::<usize>() {
-        spaph_midi::list_input_ports()
-            .ok()
-            .and_then(|ps| ps.get(idx).cloned())
-            .unwrap_or_else(|| port.to_string())
-    } else {
-        port.to_string()
-    }
-}
-
+/// Stop every route. Bindings are rig state and are kept.
 pub(crate) fn disconnect_all_midi() {
-    let conns: Vec<MidiConn> = midi_connections().lock().unwrap().drain(..).collect();
-    for c in conns {
-        c.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let _ = c.handle.join();
-    }
-    manager().lock().unwrap().clear_all_midi_connections();
+    midi_router().disconnect_all();
 }
 
-fn disconnect_midi_filtered(
-    port: Option<&str>,
-    plugin_id: Option<u32>,
-    channel: Option<u8>,
-) -> std::result::Result<(), String> {
-    let port_name = port.map(resolve_midi_port_name);
-    let mut conns = midi_connections().lock().unwrap();
-    let mut to_remove = Vec::new();
-    for (i, c) in conns.iter().enumerate() {
-        let port_ok = port_name.as_ref().map_or(true, |p| c.port == *p);
-        let plugin_ok = plugin_id.map_or(true, |id| c.plugin_id == id);
-        let channel_ok = channel.map_or(true, |ch| c.channel == Some(ch));
-        if port_ok && plugin_ok && channel_ok {
-            to_remove.push(i);
+/// Stop the routes matching `filter`, reporting the outcome as `midi disconnect` does.
+fn disconnect_midi_routes(filter: RouteFilter) -> CommandResult {
+    midi_router()
+        .disconnect(&filter)
+        .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    Ok(vec!["midi disconnected".to_string()])
+}
+
+/// Stop a plugin's MIDI routes (unload, or return to the pool). A plugin with no MIDI
+/// input has nothing to stop, which is not an error here.
+fn disconnect_plugin_routes(plugin_id: u32) {
+    let _ = midi_router().disconnect(&RouteFilter {
+        plugin_id: Some(plugin_id),
+        ..Default::default()
+    });
+}
+
+/// `midi <list|listen|connect|disconnect|device|stats|transpose> ...`
+fn run_midi(parts: &[String]) -> CommandResult {
+    if parts.len() < 2 {
+        return Err(CommandError::failed(
+            "usage: midi <list|listen|connect|disconnect|device|stats|transpose> ...".to_string(),
+        ));
+    }
+    match parts[1].as_str() {
+        "list" => {
+            let mut out = virtual_midi_lines();
+            out.push("midi input ports:".to_string());
+            match spaph_midi::list_input_ports() {
+                Ok(ports) => {
+                    if ports.is_empty() {
+                        out.push("(no midi input ports)".to_string());
+                    }
+                    out.extend(
+                        ports
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| format!("  [{}] {}", i, p)),
+                    );
+                    Ok(out)
+                }
+                Err(e) => Err(CommandError::failed(format!("error: {}", e)).with_output(out)),
+            }
         }
+        "listen" => {
+            if parts.len() < 3 {
+                return Err(CommandError::failed(
+                    "usage: midi listen <virtual-device> [midi_channel]".to_string(),
+                ));
+            }
+            let ch = if parts.len() >= 4 {
+                Some(parse_midi_channel(&parts[3]).map_err(CommandError::failed)?)
+            } else {
+                None
+            };
+            if IN_SCRIPT.load(Ordering::Relaxed) || IN_OSC.load(Ordering::Relaxed) {
+                return Err(CommandError::warning(
+                    "warning: 'midi listen' is interactive only; skipped in script or over OSC"
+                        .to_string(),
+                ));
+            }
+            let device = midi_router()
+                .bound_device(&parts[2])
+                .map_err(CommandError::failed)?;
+            midi_listen(&device, ch);
+            Ok(Vec::new())
+        }
+        "connect" => {
+            if parts.len() < 4 {
+                return Err(CommandError::failed(
+                    "usage: midi connect <virtual-device> <plugin> [only <range>] [channel] [NOCC|CC|ALL]"
+                        .to_string(),
+                ));
+            }
+            let Some(pid) = resolve_plugin_arg(&parts[3]) else {
+                return Err(CommandError::failed("invalid plugin id or alias".to_string()));
+            };
+            let mut channel: Option<u8> = None;
+            let mut note_range: Option<(u8, u8)> = None;
+            let mut event_filter = MidiEventFilter::All;
+            let mut transpose: Option<i8> = None;
+            let mut parse_error = false;
+            let mut i = 4;
+            // Fixed order: only <range>, then channel, then event filter.
+            if i < parts.len() && parts[i] == "only" {
+                if i + 1 >= parts.len() {
+                    parse_error = true;
+                } else {
+                    match parse_note_range(&parts[i + 1]) {
+                        Some(r) => {
+                            note_range = Some(r);
+                            i += 2;
+                        }
+                        None => parse_error = true,
+                    }
+                }
+            }
+            if !parse_error && i < parts.len() {
+                let tok = parts[i].as_str();
+                if tok == "transpose" {
+                    // handled below
+                } else if tok != "NOCC" && tok != "CC" && tok != "ALL" {
+                    match parse_midi_channel(tok) {
+                        Ok(c) => {
+                            channel = Some(c);
+                            i += 1;
+                        }
+                        Err(_) => parse_error = true,
+                    }
+                }
+            }
+            if !parse_error && i < parts.len() {
+                match parts[i].as_str() {
+                    "NOCC" => {
+                        event_filter = MidiEventFilter::NotesOnly;
+                        i += 1;
+                    }
+                    "CC" => {
+                        event_filter = MidiEventFilter::CcOnly;
+                        i += 1;
+                    }
+                    "ALL" => {
+                        event_filter = MidiEventFilter::All;
+                        i += 1;
+                    }
+                    "transpose" => {
+                        // handled below
+                    }
+                    _ => parse_error = true,
+                }
+            }
+            if !parse_error && i < parts.len() {
+                if parts[i] == "transpose" {
+                    if i + 1 >= parts.len() {
+                        parse_error = true;
+                    } else {
+                        match parts[i + 1].parse::<i8>() {
+                            Ok(v) => {
+                                transpose = Some(v);
+                                i += 2;
+                            }
+                            Err(_) => parse_error = true,
+                        }
+                    }
+                } else {
+                    parse_error = true;
+                }
+            }
+            if !parse_error && i != parts.len() {
+                parse_error = true;
+            }
+            if parse_error {
+                return Err(CommandError::failed(
+                    "usage: midi connect <virtual-device> <plugin> [only <range>] [channel] [NOCC|CC|ALL] [transpose <offset>]"
+                        .to_string(),
+                ));
+            }
+            midi_connect(parts[2].clone(), pid, channel, note_range, event_filter, transpose)
+        }
+        "stats" => {
+            if parts.len() >= 3 && parts[2] == "reset" {
+                spaph_audio::midi_stats::reset();
+                return Ok(vec!["midi stats reset".to_string()]);
+            }
+            let s = spaph_audio::midi_stats::snapshot();
+            Ok(vec![
+                "midi events (all connections, since start or last reset):".to_string(),
+                format!("  received  {:>10}  from input ports", s.received),
+                format!("  filtered  {:>10}  rejected by channel filter", s.filtered),
+                format!("  queued    {:>10}  waiting for a plugin", s.queued),
+                format!("  delivered {:>10}  handed to plugins", s.delivered),
+                format!(
+                    "  deferred  {:>10}  audio blocks that waited for a busy plugin",
+                    s.deferred
+                ),
+                format!(
+                    "  pending   {:>10}  queued but not yet delivered",
+                    s.queued.saturating_sub(s.delivered)
+                ),
+                format!("  note-on   {:>10}  delivered", s.note_on),
+                format!("  note-off  {:>10}  delivered", s.note_off),
+                format!(
+                    "  held      {:>10}  note-on minus note-off (0 when all keys are released)",
+                    s.note_on as i64 - s.note_off as i64
+                ),
+            ])
+        }
+        "transpose" => {
+            if parts.len() == 2 {
+                Ok(vec![format!(
+                    "midi transpose: {}",
+                    midi_router().global_transpose()
+                )])
+            } else if parts.len() == 3 {
+                match parts[2].parse::<i8>() {
+                    Ok(offset) => {
+                        midi_router().set_global_transpose(offset);
+                        Ok(vec![format!("midi transpose set to {}", offset)])
+                    }
+                    Err(_) => Err(CommandError::failed(
+                        "usage: midi transpose <offset>".to_string(),
+                    )),
+                }
+            } else {
+                Err(CommandError::failed(
+                    "usage: midi transpose [<offset>]".to_string(),
+                ))
+            }
+        }
+        "device" => {
+            if parts.len() == 2 {
+                return Ok(virtual_midi_lines());
+            }
+            let bus = &parts[2];
+            midi_router().check_bus(bus).map_err(CommandError::failed)?;
+            if parts.len() == 3 {
+                // midi device <bus> -> disconnect the bus from its device
+                return Ok(if midi_router().unbind(bus) {
+                    vec![format!("virtual midi device {} disconnected", bus)]
+                } else {
+                    vec![format!(
+                        "virtual midi device {} is not connected to a device",
+                        bus
+                    )]
+                });
+            }
+            // midi device <bus> <device...> -> bind (rest of line, like `audio device`)
+            let token = parts[3..].join(" ");
+            let names = spaph_midi::list_input_ports()
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            let name = resolve_midi_device_token(&token, &names).map_err(CommandError::failed)?;
+            bind_virtual_midi_device(bus, &name)
+        }
+        "disconnect" => {
+            if parts.len() == 2 {
+                // midi disconnect (no args) -> disconnect all MIDI (bindings are kept)
+                disconnect_all_midi();
+                return Ok(vec!["midi disconnected".to_string()]);
+            }
+            if parts.len() == 4 || parts.len() == 5 {
+                // midi disconnect <virtual-device> <id> [channel]
+                let port = &parts[2];
+                midi_router().check_bus(port).map_err(CommandError::failed)?;
+                let pid = resolve_plugin_arg(&parts[3])
+                    .ok_or_else(|| CommandError::failed("invalid plugin id or alias".to_string()))?;
+                let channel = if parts.len() == 5 {
+                    Some(parse_midi_channel(&parts[4]).map_err(CommandError::failed)?)
+                } else {
+                    None
+                };
+                return disconnect_midi_routes(RouteFilter {
+                    bus: Some(port.clone()),
+                    plugin_id: Some(pid),
+                    channel,
+                });
+            }
+            Err(CommandError::failed(
+                "usage: midi disconnect [<virtual-device> <plugin_id> [channel]]".to_string(),
+            ))
+        }
+        other => Err(CommandError::failed(format!("unknown midi action: {}", other))),
     }
-    if to_remove.is_empty() {
-        return Err("no matching MIDI connection".to_string());
-    }
-    let mut removed = Vec::new();
-    for &i in to_remove.iter().rev() {
-        let c = conns.remove(i);
-        c.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let _ = c.handle.join();
-        removed.push((c.plugin_id, c.port, c.channel));
-    }
-    drop(conns);
-    let mut mgr = manager().lock().unwrap();
-    for (pid, port, ch) in removed {
-        mgr.remove_midi_connection(pid, &port, ch);
-    }
-    Ok(())
 }
 
 /// Unload one plugin: close its editor, disconnect its audio and MIDI, then drop it.
@@ -2170,7 +2075,7 @@ pub(crate) fn unload_plugin(id: u32) -> std::result::Result<(), String> {
     close_editor_window(id);
     // MIDI threads keep feeding the plugin's queue until stopped; "no matching connection"
     // just means this plugin had no MIDI input.
-    let _ = disconnect_midi_filtered(None, Some(id), None);
+    disconnect_plugin_routes(id);
     {
         let mut mgr = manager().lock().unwrap();
         // Unloading also removes links where this plugin was a source.
@@ -2245,7 +2150,7 @@ fn unload_all_plugins() {
         for id in ids {
             // Drop MIDI subscriptions (threads + core connections); virtual-bus
             // bindings are rig state and are kept. Ignore "no matching connection".
-            let _ = disconnect_midi_filtered(None, Some(id), None);
+            disconnect_plugin_routes(id);
             let mut mgr = manager().lock().unwrap();
             if mgr.ready(id).is_ok() {
                 moved += 1;
@@ -2707,9 +2612,9 @@ pub(crate) fn run_line(line: &str) -> bool {
                             let mgr = manager().lock().unwrap();
                             let list: Vec<_> = mgr.list().into_iter().filter(|p| p.armed).collect();
                             // snapshot midi connections and audio armed status
-                            let midi_info: Vec<(u32, Vec<spaph_core::MidiConnection>)> = list
+                            let midi_info: Vec<(u32, Vec<spaph_types::MidiConnection>)> = list
                                 .iter()
-                                .map(|p| (p.id, mgr.midi_connections(p.id)))
+                                .map(|p| (p.id, midi_router().routes_for(p.id)))
                                 .collect();
                             let audio_armed = spaph_audio::active_ids();
                             drop(mgr);
@@ -2895,6 +2800,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                                     drop(mgr);
                                     let _ = spaph_audio::disarm(pid);
                                     spaph_audio::set_links(&filtered);
+                                    disconnect_plugin_routes(pid);
                                     if !keep_editor {
                                         let _ = close_editor_window(pid);
                                     } else {
@@ -2934,6 +2840,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                                             .collect();
                                         let _ = spaph_audio::disarm(pid);
                                         spaph_audio::set_links(&filtered);
+                                        disconnect_plugin_routes(pid);
                                         let _ = close_editor_window(pid);
                                     }
                                     println!("plugin {} {}", pid, target);
@@ -3168,286 +3075,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                 }
             }
         }
-        "midi" => {
-            if parts.len() < 2 {
-                cmd_err!("usage: midi <list|listen|connect|disconnect|device|stats|transpose> ...");
-            } else {
-                match parts[1].as_str() {
-                    "list" => {
-                        print_virtual_midi_devices();
-                        println!("midi input ports:");
-                        match spaph_midi::list_input_ports() {
-                            Ok(ps) => {
-                                if ps.is_empty() {
-                                    println!("(no midi input ports)");
-                                }
-                                for (i, p) in ps.iter().enumerate() {
-                                    println!("  [{}] {}", i, p);
-                                }
-                            }
-                            Err(e) => cmd_err!("error: {}", e),
-                        }
-                    }
-                    "listen" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: midi listen <virtual-device> [midi_channel]");
-                        } else {
-                            let ch = if parts.len() >= 4 {
-                                match parse_midi_channel(&parts[3]) {
-                                    Ok(c) => Some(c),
-                                    Err(e) => {
-                                        cmd_err!("{}", e);
-                                        None
-                                    }
-                                }
-                            } else {
-                                None
-                            };
-                            // if parse failed, ch is None but we already errored; skip
-                            if parts.len() >= 4 && ch.is_none() {
-                                // error already reported
-                            } else if IN_SCRIPT.load(Ordering::Relaxed)
-                                || IN_OSC.load(Ordering::Relaxed)
-                            {
-                                eprintln!(
-                                    "warning: 'midi listen' is interactive only; skipped in script or over OSC"
-                                );
-                            } else {
-                                match virtual_midi_bound_device(&parts[2]) {
-                                    Ok(device) => midi_listen(&device, ch),
-                                    Err(e) => cmd_err!("{}", e),
-                                }
-                            }
-                        }
-                    }
-                    "connect" => {
-                        if parts.len() < 4 {
-                            cmd_err!(
-                                "usage: midi connect <virtual-device> <plugin> [only <range>] [channel] [NOCC|CC|ALL]"
-                            );
-                        } else if let Some(pid) = resolve_plugin_arg(&parts[3]) {
-                            let mut channel: Option<u8> = None;
-                            let mut note_range: Option<(u8, u8)> = None;
-                            let mut event_filter = MidiEventFilter::All;
-                            let mut transpose: Option<i8> = None;
-                            let mut parse_error = false;
-                            let mut i = 4;
-                            // Fixed order: only <range>, then channel, then event filter.
-                            if i < parts.len() && parts[i] == "only" {
-                                if i + 1 >= parts.len() {
-                                    parse_error = true;
-                                } else {
-                                    match parse_note_range(&parts[i + 1]) {
-                                        Some(r) => {
-                                            note_range = Some(r);
-                                            i += 2;
-                                        }
-                                        None => parse_error = true,
-                                    }
-                                }
-                            }
-                            if !parse_error && i < parts.len() {
-                                let tok = parts[i].as_str();
-                                if tok == "transpose" {
-                                    // handled below
-                                } else if tok != "NOCC" && tok != "CC" && tok != "ALL" {
-                                    match parse_midi_channel(tok) {
-                                        Ok(c) => {
-                                            channel = Some(c);
-                                            i += 1;
-                                        }
-                                        Err(_) => parse_error = true,
-                                    }
-                                }
-                            }
-                            if !parse_error && i < parts.len() {
-                                match parts[i].as_str() {
-                                    "NOCC" => {
-                                        event_filter = MidiEventFilter::NotesOnly;
-                                        i += 1;
-                                    }
-                                    "CC" => {
-                                        event_filter = MidiEventFilter::CcOnly;
-                                        i += 1;
-                                    }
-                                    "ALL" => {
-                                        event_filter = MidiEventFilter::All;
-                                        i += 1;
-                                    }
-                                    "transpose" => {
-                                        // handled below
-                                    }
-                                    _ => parse_error = true,
-                                }
-                            }
-                            if !parse_error && i < parts.len() {
-                                if parts[i] == "transpose" {
-                                    if i + 1 >= parts.len() {
-                                        parse_error = true;
-                                    } else {
-                                        match parts[i + 1].parse::<i8>() {
-                                            Ok(v) => {
-                                                transpose = Some(v);
-                                                i += 2;
-                                            }
-                                            Err(_) => parse_error = true,
-                                        }
-                                    }
-                                } else {
-                                    parse_error = true;
-                                }
-                            }
-                            if !parse_error && i != parts.len() {
-                                parse_error = true;
-                            }
-                            if parse_error {
-                                cmd_err!(
-                                    "usage: midi connect <virtual-device> <plugin> [only <range>] [channel] [NOCC|CC|ALL] [transpose <offset>]"
-                                );
-                            } else {
-                                midi_connect(
-                                    parts[2].clone(),
-                                    pid,
-                                    channel,
-                                    note_range,
-                                    event_filter,
-                                    transpose,
-                                );
-                            }
-                        } else {
-                            cmd_err!("invalid plugin id or alias");
-                        }
-                    }
-                    "stats" => {
-                        if parts.len() >= 3 && parts[2] == "reset" {
-                            spaph_audio::midi_stats::reset();
-                            println!("midi stats reset");
-                        } else {
-                            let s = spaph_audio::midi_stats::snapshot();
-                            println!("midi events (all connections, since start or last reset):");
-                            println!("  received  {:>10}  from input ports", s.received);
-                            println!("  filtered  {:>10}  rejected by channel filter", s.filtered);
-                            println!("  queued    {:>10}  waiting for a plugin", s.queued);
-                            println!("  delivered {:>10}  handed to plugins", s.delivered);
-                            println!(
-                                "  deferred  {:>10}  audio blocks that waited for a busy plugin",
-                                s.deferred
-                            );
-                            println!(
-                                "  pending   {:>10}  queued but not yet delivered",
-                                s.queued.saturating_sub(s.delivered)
-                            );
-                            println!("  note-on   {:>10}  delivered", s.note_on);
-                            println!("  note-off  {:>10}  delivered", s.note_off);
-                            println!(
-                                "  held      {:>10}  note-on minus note-off (0 when all keys are released)",
-                                s.note_on as i64 - s.note_off as i64
-                            );
-                        }
-                    }
-                    "transpose" => {
-                        if parts.len() == 2 {
-                            println!("midi transpose: {}", MIDI_TRANSPOSE.load(Ordering::Relaxed));
-                        } else if parts.len() == 3 {
-                            if let Ok(offset) = parts[2].parse::<i8>() {
-                                MIDI_TRANSPOSE.store(offset, Ordering::Relaxed);
-                                println!("midi transpose set to {}", offset);
-                            } else {
-                                cmd_err!("usage: midi transpose <offset>");
-                            }
-                        } else {
-                            cmd_err!("usage: midi transpose [<offset>]");
-                        }
-                    }
-                    "device" => {
-                        if parts.len() == 2 {
-                            // midi device -> show the configured virtual buses and their bindings
-                            print_virtual_midi_devices();
-                        } else {
-                            let bus = &parts[2];
-                            if let Err(e) = validate_virtual_midi_device(bus) {
-                                cmd_err!("{}", e);
-                            } else if parts.len() == 3 {
-                                // midi device <bus> -> disconnect the bus from its device
-                                if unbind_virtual_midi_device(bus) {
-                                    println!("virtual midi device {} disconnected", bus);
-                                } else {
-                                    println!(
-                                        "virtual midi device {} is not connected to a device",
-                                        bus
-                                    );
-                                }
-                            } else {
-                                // midi device <bus> <device...> -> bind (rest of line, like `audio device`)
-                                let token = parts[3..].join(" ");
-                                match spaph_midi::list_input_ports() {
-                                    Ok(names) => match resolve_midi_device_token(&token, &names) {
-                                        Ok(name) => bind_virtual_midi_device(bus, &name),
-                                        Err(e) => cmd_err!("{}", e),
-                                    },
-                                    Err(e) => cmd_err!("error: {}", e),
-                                }
-                            }
-                        }
-                    }
-                    "disconnect" => {
-                        if parts.len() == 2 {
-                            // midi disconnect (no args) -> disconnect all MIDI (bindings are kept)
-                            disconnect_all_midi();
-                            println!("midi disconnected");
-                        } else if parts.len() == 4 {
-                            // midi disconnect <virtual-device> <id>
-                            let port = &parts[2];
-                            if let Err(e) = validate_virtual_midi_device(port) {
-                                cmd_err!("{}", e);
-                                return true;
-                            }
-                            let pid: u32 = match resolve_plugin_arg(&parts[3]) {
-                                Some(v) => v,
-                                None => {
-                                    cmd_err!("invalid plugin id or alias");
-                                    return true;
-                                }
-                            };
-                            match disconnect_midi_filtered(Some(port), Some(pid), None) {
-                                Ok(_) => println!("midi disconnected"),
-                                Err(e) => cmd_err!("error: {}", e),
-                            }
-                        } else if parts.len() == 5 {
-                            // midi disconnect <virtual-device> <id> <channel>
-                            let port = &parts[2];
-                            if let Err(e) = validate_virtual_midi_device(port) {
-                                cmd_err!("{}", e);
-                                return true;
-                            }
-                            let pid: u32 = match resolve_plugin_arg(&parts[3]) {
-                                Some(v) => v,
-                                None => {
-                                    cmd_err!("invalid plugin id or alias");
-                                    return true;
-                                }
-                            };
-                            let ch = match parse_midi_channel(&parts[4]) {
-                                Ok(c) => c,
-                                Err(e) => {
-                                    cmd_err!("{}", e);
-                                    return true;
-                                }
-                            };
-                            match disconnect_midi_filtered(Some(port), Some(pid), Some(ch)) {
-                                Ok(_) => println!("midi disconnected"),
-                                Err(e) => cmd_err!("error: {}", e),
-                            }
-                        } else {
-                            cmd_err!(
-                                "usage: midi disconnect [<virtual-device> <plugin_id> [channel]]"
-                            );
-                        }
-                    }
-                    other => cmd_err!("unknown midi action: {}", other),
-                }
-            }
-        }
+        "midi" => report_command(run_midi(&parts)),
         "audio" => {
             if parts.len() < 2 {
                 cmd_err!("usage: audio <list|connect|disconnect|device> ...");
@@ -4458,11 +4086,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_quit_command, is_virtual_midi_device, match_device, midi_channel_of,
-        midi_event_passes, midi_matches, parse_midi_channel, parse_note, parse_note_range,
-        resolve_midi_device_token, split_args, transpose_midi_event,
+        is_quit_command, match_device, parse_midi_channel, parse_note, parse_note_range,
+        resolve_midi_device_token, split_args,
     };
-    use spaph_core::MidiEventFilter;
+    use spaph_midi_router::is_virtual_midi_device;
 
     #[test]
     fn quit_detected_as_first_word() {
@@ -4525,47 +4152,6 @@ mod tests {
     }
 
     #[test]
-    fn midi_channel_of_note_on() {
-        assert_eq!(midi_channel_of(&[0x90, 60, 100]), Some(1));
-        assert_eq!(midi_channel_of(&[0x9F, 60, 100]), Some(16));
-    }
-
-    #[test]
-    fn midi_channel_of_cc() {
-        assert_eq!(midi_channel_of(&[0xB3, 7, 100]), Some(4));
-    }
-
-    #[test]
-    fn midi_channel_of_system_is_none() {
-        assert_eq!(midi_channel_of(&[0xF8]), None);
-        assert_eq!(midi_channel_of(&[0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7]), None);
-        assert_eq!(midi_channel_of(&[]), None);
-    }
-
-    #[test]
-    fn midi_event_passes_range() {
-        let range = Some((55u8, 67u8));
-        // G3 (55) passes
-        assert!(midi_event_passes(
-            &[0x90, 55, 100],
-            range,
-            MidiEventFilter::All
-        ));
-        // G#4 (68) filtered
-        assert!(!midi_event_passes(
-            &[0x90, 68, 100],
-            range,
-            MidiEventFilter::All
-        ));
-        // G4 (67) passes
-        assert!(midi_event_passes(
-            &[0x90, 67, 100],
-            range,
-            MidiEventFilter::All
-        ));
-    }
-
-    #[test]
     fn note_parsing_roundtrip() {
         assert_eq!(parse_note("C4"), Some(60));
         assert_eq!(parse_note("G3"), Some(55));
@@ -4574,42 +4160,6 @@ mod tests {
         assert_eq!(parse_note("G#4"), Some(68));
         assert_eq!(parse_note_range("G3-G4"), Some((55, 67)));
         assert_eq!(parse_note_range("G3"), Some((55, 55)));
-    }
-
-    #[test]
-    fn midi_matches_no_filter_matches_all() {
-        assert!(midi_matches(&[0x90, 60, 100], None));
-        assert!(midi_matches(&[0x80, 60, 0], None));
-        assert!(midi_matches(&[0xF8], None));
-    }
-
-    #[test]
-    fn midi_matches_filter_accepts_matching_channel() {
-        assert!(midi_matches(&[0x90, 60, 100], Some(1)));
-        assert!(midi_matches(&[0xB0, 7, 100], Some(1)));
-    }
-
-    #[test]
-    fn midi_matches_filter_rejects_other_channel() {
-        assert!(!midi_matches(&[0x91, 60, 100], Some(1)));
-        assert!(!midi_matches(&[0x9F, 60, 100], Some(1)));
-    }
-
-    #[test]
-    fn transpose_midi_event_transposes_notes() {
-        assert_eq!(transpose_midi_event(&[0x90, 60, 100], 2), vec![0x90, 62, 100]);
-        assert_eq!(transpose_midi_event(&[0x80, 60, 0], -2), vec![0x80, 58, 0]);
-        assert_eq!(transpose_midi_event(&[0xA0, 60, 50], 12), vec![0xA0, 72, 50]);
-        assert_eq!(transpose_midi_event(&[0xB0, 7, 100], 5), vec![0xB0, 7, 100]);
-        assert_eq!(transpose_midi_event(&[0x90, 127, 100], 2), vec![0x90, 127, 100]);
-        assert_eq!(transpose_midi_event(&[0x90, 0, 100], -2), vec![0x90, 0, 100]);
-        assert_eq!(transpose_midi_event(&[], 3), Vec::<u8>::new());
-    }
-
-    #[test]
-    fn midi_matches_filter_passes_system_messages() {
-        assert!(midi_matches(&[0xF8], Some(1)));
-        assert!(midi_matches(&[0xF0, 0x00], Some(1)));
     }
 
     #[test]
