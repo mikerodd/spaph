@@ -420,7 +420,7 @@ pub(crate) fn run_script(path: &Path, params: &spaph_config::ParamValues) -> std
     let mut result = Ok(());
     for ScriptLine { line, command } in lines {
         state::execution().set_cmd_error(false);
-        let keep_going = run_line(&command);
+        let keep_going = crate::services::run_line(&command);
         if state::execution().cmd_error() {
             result = Err(format!(
                 "script {}, line {}: '{}' failed; stopping",
@@ -602,3 +602,46 @@ pub(crate) fn run_main() {
     shutdown(0);
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn script_option_parses() {
+        use clap::Parser;
+        let cli = Cli::try_parse_from(["spaph", "--script", "/tmp/gig.spaph"]).unwrap();
+        assert_eq!(
+            cli.script.as_deref(),
+            Some(std::path::Path::new("/tmp/gig.spaph"))
+        );
+    }
+    #[test]
+    fn probe_options_parse() {
+        use clap::Parser;
+        let cli = Cli::try_parse_from([
+            "spaph",
+            "--probe",
+            "/tmp/plugin.vst3",
+            "--probe-class",
+            "ABCD",
+            "--probe-com",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.probe.as_deref(),
+            Some(std::path::Path::new("/tmp/plugin.vst3"))
+        );
+        assert_eq!(cli.probe_class.as_deref(), Some("ABCD"));
+        assert!(cli.probe_com);
+        assert!(!cli.probe_child);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn describe_exit_names_a_crash_signal() {
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("kill -SEGV $$")
+            .status()
+            .unwrap();
+        assert!(describe_exit(&status).contains("SIGSEGV"));
+    }
+}

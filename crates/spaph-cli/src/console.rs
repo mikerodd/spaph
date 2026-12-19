@@ -270,7 +270,7 @@ pub(crate) fn run_osc_line(line: &str) {
         return;
     }
     state::execution().set_in_osc(true);
-    let _ = run_line(line);
+    let _ = crate::services::run_line(line);
     state::execution().set_in_osc(false);
 }
 
@@ -374,7 +374,7 @@ pub(crate) fn run_shell(osc_port: u16) {
         match msg_rx.recv_timeout(EDITOR_FRAME) {
             Ok(msg) if msg.from_osc => run_osc_line(&msg.text),
             Ok(msg) => {
-                if !run_line(&msg.text) {
+                if !crate::services::run_line(&msg.text) {
                     break;
                 }
                 let _ = ack_tx.send(());
@@ -398,3 +398,19 @@ pub(crate) fn run_shell(osc_port: u16) {
     // Teardown (including the audio stream) runs in shutdown(), under its timeout.
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quit_detected_as_first_word() {
+        assert!(is_quit_command("quit"));
+        assert!(is_quit_command("  exit  "));
+        assert!(is_quit_command("quit now"));
+    }
+    #[test]
+    fn other_commands_are_not_quit() {
+        assert!(!is_quit_command("master 0.5"));
+        assert!(!is_quit_command("load quit.spaph"));
+        assert!(!is_quit_command(""));
+    }
+}

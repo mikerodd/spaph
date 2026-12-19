@@ -161,3 +161,48 @@ pub(crate) fn run_disconnect(parts: &[String]) -> CommandResult {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn split_simple() {
+        assert_eq!(split_args("help"), vec!["help".to_string()]);
+    }
+    #[test]
+    fn split_quoted_path_with_spaces() {
+        assert_eq!(
+            split_args("plugin load \"/usr/lib/vst3/Surge XT.vst3\""),
+            vec![
+                "plugin".to_string(),
+                "load".to_string(),
+                "/usr/lib/vst3/Surge XT.vst3".to_string()
+            ]
+        );
+    }
+    #[test]
+    fn split_single_quoted_path_with_spaces() {
+        assert_eq!(
+            split_args("plugin load '/usr/lib/vst3/Surge XT.vst3'"),
+            vec![
+                "plugin".to_string(),
+                "load".to_string(),
+                "/usr/lib/vst3/Surge XT.vst3".to_string()
+            ]
+        );
+    }
+    #[test]
+    fn split_apostrophe_inside_double_quotes() {
+        assert_eq!(
+            split_args("plugin load \"it's here\""),
+            vec![
+                "plugin".to_string(),
+                "load".to_string(),
+                "it's here".to_string()
+            ]
+        );
+    }
+    #[test]
+    fn split_empty() {
+        assert!(split_args("   ").is_empty());
+    }
+}

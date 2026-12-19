@@ -559,3 +559,85 @@ pub(crate) fn run_midi(parts: &[String]) -> CommandResult {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spaph_midi_router::is_virtual_midi_device;
+    #[test]
+    fn note_parsing_roundtrip() {
+        assert_eq!(parse_note("C4"), Some(60));
+        assert_eq!(parse_note("G3"), Some(55));
+        assert_eq!(parse_note("G#3"), Some(56));
+        assert_eq!(parse_note("G4"), Some(67));
+        assert_eq!(parse_note("G#4"), Some(68));
+        assert_eq!(parse_note_range("G3-G4"), Some((55, 67)));
+        assert_eq!(parse_note_range("G3"), Some((55, 55)));
+    }
+    #[test]
+    fn parse_midi_channel_valid() {
+        for c in 1u8..=16 {
+            assert_eq!(parse_midi_channel(&c.to_string()).unwrap(), c);
+        }
+    }
+    #[test]
+    fn parse_midi_channel_invalid() {
+        assert!(parse_midi_channel("0").is_err());
+        assert!(parse_midi_channel("17").is_err());
+        assert!(parse_midi_channel("abc").is_err());
+        assert!(parse_midi_channel("").is_err());
+    }
+    #[test]
+    fn virtual_midi_device_names_within_count() {
+        assert!(is_virtual_midi_device("midi1", 3));
+        assert!(is_virtual_midi_device("midi2", 3));
+        assert!(is_virtual_midi_device("midi3", 3));
+        assert!(is_virtual_midi_device("midi1", 1));
+    }
+    #[test]
+    fn virtual_midi_device_names_outside_count() {
+        assert!(!is_virtual_midi_device("midi4", 3));
+        assert!(!is_virtual_midi_device("midi2", 1));
+        assert!(!is_virtual_midi_device("midi1", 0));
+    }
+    #[test]
+    fn virtual_midi_device_names_are_strict() {
+        assert!(!is_virtual_midi_device("midi0", 3));
+        assert!(!is_virtual_midi_device("midi01", 3));
+        assert!(!is_virtual_midi_device("MIDI1", 3));
+        assert!(!is_virtual_midi_device("midi", 3));
+        assert!(!is_virtual_midi_device("midi1x", 3));
+        assert!(!is_virtual_midi_device("1", 3));
+        assert!(!is_virtual_midi_device("", 3));
+    }
+    #[test]
+    fn resolve_midi_device_by_index_and_exact_name() {
+        let names = vec![
+            "Minilab 3".to_string(),
+            "KeyLab 61".to_string(),
+            "Midi Through:Midi Through Port-0 14:0".to_string(),
+        ];
+        assert_eq!(resolve_midi_device_token("1", &names).unwrap(), "KeyLab 61");
+        assert_eq!(
+            resolve_midi_device_token("Minilab 3", &names).unwrap(),
+            "Minilab 3"
+        );
+    }
+    #[test]
+    fn resolve_midi_device_by_unique_partial_name() {
+        let names = vec!["Minilab 3".to_string(), "KeyLab 61".to_string()];
+        assert_eq!(
+            resolve_midi_device_token("minilab", &names).unwrap(),
+            "Minilab 3"
+        );
+    }
+    #[test]
+    fn resolve_midi_device_ambiguous_and_unknown_are_errors() {
+        let names = vec!["USB MIDI A".to_string(), "USB MIDI B".to_string()];
+        let err = resolve_midi_device_token("usb", &names).unwrap_err();
+        assert!(err.contains("more than one port"), "{err}");
+        let err = resolve_midi_device_token("Nope", &names).unwrap_err();
+        assert!(err.contains("no midi input port matches"), "{err}");
+        let err = resolve_midi_device_token("9", &names).unwrap_err();
+        assert!(err.contains("no midi input port at index 9"), "{err}");
+    }
+}
