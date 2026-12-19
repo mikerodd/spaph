@@ -2432,45 +2432,7 @@ pub(crate) fn run_line(line: &str) -> bool {
         "audio" => report_command(run_audio(&parts)),
         "disconnect" => report_command(run_disconnect(&parts)),
         "backend" => report_command(run_backend(&parts)),
-        "exec" => {
-            if parts.len() < 2 {
-                cmd_err!("usage: exec <script>");
-            } else if LOAD_DEPTH.load(Ordering::Relaxed) >= MAX_LOAD_DEPTH {
-                cmd_err!("exec: scripts nested too deep (max {})", MAX_LOAD_DEPTH);
-            } else {
-                match spaph_config::parse_param_args(&parts[2..]) {
-                    Err(e) => cmd_err!("exec {}: {}", parts[1], e),
-                    Ok(params) => {
-                        let base = CONFIG_DIR.get().and_then(|d| d.as_deref());
-                        // exec only works with an explicit script filename (no session/directory resolution).
-                        let script_path = if Path::new(&parts[1]).is_absolute() {
-    PathBuf::from(&parts[1])
-} else {
-    // exec resolves relative to the current script's dir (if any) or the config dir,
-    // NOT the working dir — scripts are authored relative to the config/script location.
-    resolve_relative_to_script(Path::new(&parts[1]))
-};
-                        let cfg = spaph_config::Config {
-                            script: Some(script_path),
-                            ..Default::default()
-                        };
-                        match spaph_config::resolve_script(&cfg, base) {
-                            Some(path) => {
-                                LOAD_DEPTH.fetch_add(1, Ordering::Relaxed);
-                                let result = run_script(&path, &params);
-                                LOAD_DEPTH.fetch_sub(1, Ordering::Relaxed);
-                                // A failing line in the executed script is an error of this command too,
-                                // so the calling script stops as well.
-                                if let Err(msg) = result {
-                                    cmd_err!("exec {}: {}", parts[1], msg);
-                                }
-                            }
-                            None => cmd_err!("usage: exec <script>"),
-                        }
-                    }
-                }
-            }
-        }
+        "exec" => report_command(run_exec(&parts)),
         "scene" => report_command(run_scene(&parts)),
         "session" => report_command(run_session(&parts)),
         "backing" => report_command(backing_command(&parts)),
@@ -2480,6 +2442,44 @@ pub(crate) fn run_line(line: &str) -> bool {
         other => cmd_err!("unknown command: {}", other),
     }
     true
+}
+
+/// `exec <script> [param=value ...]`
+fn run_exec(parts: &[String]) -> CommandResult {
+    if parts.len() < 2 {
+        return Err(CommandError::failed("usage: exec <script>".to_string()));
+    }
+    if LOAD_DEPTH.load(Ordering::Relaxed) >= MAX_LOAD_DEPTH {
+        return Err(CommandError::failed(format!(
+            "exec: scripts nested too deep (max {})",
+            MAX_LOAD_DEPTH
+        )));
+    }
+    let params = spaph_config::parse_param_args(&parts[2..])
+        .map_err(|e| CommandError::failed(format!("exec {}: {}", parts[1], e)))?;
+    let base = CONFIG_DIR.get().and_then(|d| d.as_deref());
+    // exec only works with an explicit script filename (no session/directory resolution).
+    let script_path = if Path::new(&parts[1]).is_absolute() {
+        PathBuf::from(&parts[1])
+    } else {
+        // exec resolves relative to the current script's dir (if any) or the config dir,
+        // NOT the working dir — scripts are authored relative to the config/script location.
+        resolve_relative_to_script(Path::new(&parts[1]))
+    };
+    let cfg = spaph_config::Config {
+        script: Some(script_path),
+        ..Default::default()
+    };
+    let Some(path) = spaph_config::resolve_script(&cfg, base) else {
+        return Err(CommandError::failed("usage: exec <script>".to_string()));
+    };
+    LOAD_DEPTH.fetch_add(1, Ordering::Relaxed);
+    let result = run_script(&path, &params);
+    LOAD_DEPTH.fetch_sub(1, Ordering::Relaxed);
+    // A failing line in the executed script is an error of this command too,
+    // so the calling script stops as well.
+    result.map_err(|msg| CommandError::failed(format!("exec {}: {}", parts[1], msg)))?;
+    Ok(Vec::new())
 }
 
 /// `backend list`
