@@ -362,6 +362,30 @@ fn disconnecting_one_plugin_leaves_the_others_running() {
 }
 
 #[test]
+fn pool_move_drops_routes_but_keeps_device_bindings() {
+    let _serial = SERIAL.lock().unwrap();
+    let (src, router) = setup(&["devA"], 1);
+    router.bind("midi1", "devA").unwrap();
+    let q = queue();
+    router.connect(spec("midi1", 1, &q)).unwrap();
+    assert_eq!(src.live(), 1);
+
+    // `plugin unload all` in scene mode moves armed plugins to the pool: it removes each
+    // plugin's routes but treats the virtual-device binding as rig state.
+    disconnect_plugin(&router, 1).unwrap();
+
+    assert_eq!(src.live(), 0);
+    assert!(router.routes_for(1).is_empty());
+    assert_eq!(router.binding("midi1").as_deref(), Some("devA"));
+
+    // The retained binding remains usable without rebinding.
+    let q2 = queue();
+    router.connect(spec("midi1", 2, &q2)).unwrap();
+    src.send("devA", &[0x90, 60, 100]);
+    assert_eq!(wait_for(&q2, 1), vec![vec![0x90, 60, 100]]);
+}
+
+#[test]
 fn disconnect_without_a_match_reports_no_connection() {
     let _serial = SERIAL.lock().unwrap();
     let (_src, router) = setup(&["devA"], 2);
