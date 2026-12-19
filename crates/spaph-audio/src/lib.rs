@@ -240,7 +240,7 @@ fn lock_instance(
         Ok(g) => g,
         Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => {
-            midi_stats::on_deferred();
+            spaph_types::midi_stats::on_deferred();
             m.lock().unwrap_or_else(|p| p.into_inner())
         }
     }
@@ -304,88 +304,6 @@ pub fn route_channels(src: &[&[f32]], dst: &mut [&mut [f32]]) {
         let n = d.len().min(s.len());
         d[..n].copy_from_slice(&s[..n]);
         d[n..].fill(0.0);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// MIDI event counters (diagnostics for lost or delayed events)
-// ---------------------------------------------------------------------------
-
-pub mod midi_stats {
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-
-    static RECEIVED: AtomicU64 = AtomicU64::new(0);
-    static FILTERED: AtomicU64 = AtomicU64::new(0);
-    static QUEUED: AtomicU64 = AtomicU64::new(0);
-    static DELIVERED: AtomicU64 = AtomicU64::new(0);
-    static DEFERRED: AtomicU64 = AtomicU64::new(0);
-    static NOTE_ON: AtomicU64 = AtomicU64::new(0);
-    static NOTE_OFF: AtomicU64 = AtomicU64::new(0);
-
-    /// A MIDI message arrived from an input port (before channel filtering).
-    pub fn on_received() {
-        RECEIVED.fetch_add(1, Relaxed);
-    }
-    /// A message was rejected by the channel filter.
-    pub fn on_filtered() {
-        FILTERED.fetch_add(1, Relaxed);
-    }
-    /// A message was placed in a plugin's queue.
-    pub fn on_queued() {
-        QUEUED.fetch_add(1, Relaxed);
-    }
-    /// Messages were handed to a plugin during an audio block; note-on and note-off are
-    /// counted separately so a stuck note shows up as more note-ons than note-offs.
-    pub fn on_delivered(events: &[super::MidiEvent]) {
-        DELIVERED.fetch_add(events.len() as u64, Relaxed);
-        for ev in events {
-            let status = ev.data.first().copied().unwrap_or(0);
-            let velocity = ev.data.get(2).copied().unwrap_or(0);
-            match status & 0xF0 {
-                0x90 if velocity > 0 => {
-                    NOTE_ON.fetch_add(1, Relaxed);
-                }
-                0x90 | 0x80 => {
-                    NOTE_OFF.fetch_add(1, Relaxed);
-                }
-                _ => {}
-            }
-        }
-    }
-    /// An audio block found a plugin busy; its queued events were kept for the next block.
-    pub fn on_deferred() {
-        DEFERRED.fetch_add(1, Relaxed);
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct Snapshot {
-        pub received: u64,
-        pub filtered: u64,
-        pub queued: u64,
-        pub delivered: u64,
-        pub deferred: u64,
-        pub note_on: u64,
-        pub note_off: u64,
-    }
-
-    pub fn snapshot() -> Snapshot {
-        Snapshot {
-            received: RECEIVED.load(Relaxed),
-            filtered: FILTERED.load(Relaxed),
-            queued: QUEUED.load(Relaxed),
-            delivered: DELIVERED.load(Relaxed),
-            deferred: DEFERRED.load(Relaxed),
-            note_on: NOTE_ON.load(Relaxed),
-            note_off: NOTE_OFF.load(Relaxed),
-        }
-    }
-
-    pub fn reset() {
-        for c in [
-            &RECEIVED, &FILTERED, &QUEUED, &DELIVERED, &DEFERRED, &NOTE_ON, &NOTE_OFF,
-        ] {
-            c.store(0, Relaxed);
-        }
     }
 }
 
@@ -633,7 +551,7 @@ pub fn start_stream() -> Result<()> {
                 .try_lock()
                 .map(|mut q| std::mem::take(&mut *q))
                 .unwrap_or_default();
-            midi_stats::on_delivered(&events);
+            spaph_types::midi_stats::on_delivered(&events);
             // One batch per block: VST2 plugins expect all events of a block in a single
             // effProcessEvents call; sending them one by one can drop earlier events.
             if !events.is_empty() {
@@ -1008,40 +926,6 @@ mod tests {
         assert!(nodes_to_keep(&nodes, &[]).is_empty());
     }
 
-    #[test]
-    fn midi_stats_count_and_reset() {
-        // Counters are process-wide; this is the only test that touches them.
-        midi_stats::reset();
-        midi_stats::on_received();
-        midi_stats::on_received();
-        midi_stats::on_filtered();
-        midi_stats::on_queued();
-        let ev = |data: &[u8]| MidiEvent {
-            timestamp: 0,
-            data: data.to_vec(),
-        };
-        midi_stats::on_delivered(&[
-            ev(&[0x90, 60, 100]), // note on
-            ev(&[0x90, 60, 0]),   // note on with velocity 0 is a note off
-            ev(&[0x81, 62, 40]),  // note off, channel 2
-        ]);
-        midi_stats::on_deferred();
-        let s = midi_stats::snapshot();
-        assert_eq!(
-            s,
-            midi_stats::Snapshot {
-                received: 2,
-                filtered: 1,
-                queued: 1,
-                delivered: 3,
-                deferred: 1,
-                note_on: 1,
-                note_off: 2,
-            }
-        );
-        midi_stats::reset();
-        assert_eq!(midi_stats::snapshot().received, 0);
-    }
 }
 
 #[cfg(test)]

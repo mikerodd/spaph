@@ -456,10 +456,10 @@ pub(crate) fn run_midi(parts: &[String]) -> CommandResult {
         }
         "stats" => {
             if parts.len() >= 3 && parts[2] == "reset" {
-                spaph_audio::midi_stats::reset();
+                spaph_types::midi_stats::reset();
                 return Ok(vec!["midi stats reset".to_string()].to_output());
             }
-            let s = spaph_audio::midi_stats::snapshot();
+            let s = spaph_types::midi_stats::snapshot();
             Ok(vec![
                 "midi events (all connections, since start or last reset):".to_string(),
                 format!("  received  {:>10}  from input ports", s.received),

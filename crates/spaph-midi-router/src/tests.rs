@@ -426,7 +426,7 @@ fn route_transpose_overrides_the_global_transpose() {
 #[test]
 fn stats_count_received_filtered_and_queued() {
     let _serial = SERIAL.lock().unwrap();
-    spaph_audio::midi_stats::reset();
+    spaph_types::midi_stats::reset();
     let (src, router) = setup(&["devA"], 1);
     router.bind("midi1", "devA").unwrap();
     let q = queue();
@@ -440,14 +440,14 @@ fn stats_count_received_filtered_and_queued() {
     wait_for(&q, 2);
 
     let start = Instant::now();
-    while spaph_audio::midi_stats::snapshot().received < 3 {
+    while spaph_types::midi_stats::snapshot().received < 3 {
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "stats not updated"
         );
         std::thread::sleep(Duration::from_millis(2));
     }
-    let snap = spaph_audio::midi_stats::snapshot();
+    let snap = spaph_types::midi_stats::snapshot();
     assert_eq!(snap.received, 3);
     assert_eq!(snap.filtered, 1);
     assert_eq!(snap.queued, 2);

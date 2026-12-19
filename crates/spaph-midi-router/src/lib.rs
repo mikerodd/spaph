@@ -186,15 +186,15 @@ impl Worker {
     }
 
     fn deliver(&self, ev: MidiEvent) {
-        spaph_audio::midi_stats::on_received();
+        spaph_types::midi_stats::on_received();
         let spec = &self.spec;
         if !(midi_matches(&ev.data, spec.channel)
             && midi_event_passes(&ev.data, spec.note_range, spec.event_filter))
         {
-            spaph_audio::midi_stats::on_filtered();
+            spaph_types::midi_stats::on_filtered();
             return;
         }
-        spaph_audio::midi_stats::on_queued();
+        spaph_types::midi_stats::on_queued();
         let offset = if self.has_override.load(Ordering::Relaxed) {
             self.transpose_override.load(Ordering::Relaxed)
         } else {

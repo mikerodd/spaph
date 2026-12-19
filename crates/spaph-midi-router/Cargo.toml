@@ -8,4 +8,3 @@ license.workspace = true
 [dependencies]
 spaph-types = { workspace = true }
 spaph-midi = { workspace = true }
-spaph-audio = { workspace = true }

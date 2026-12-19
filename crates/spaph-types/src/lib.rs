@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod midi_stats;
+
 #[derive(Debug, Error)]
 pub enum SpaphError {
     #[error("io error: {0}")]
