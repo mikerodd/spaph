@@ -4,9 +4,52 @@
 //! accesses state through methods instead of loose module-level statics.
 
 use spaph_config::Config;
+use spaph_core::PluginManager;
+use spaph_midi_router::{MidiRouter, SystemMidiSource};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+
+/// All process-wide services for the CLI front-ends.
+pub(crate) struct Services {
+    app: AppState,
+    execution: ExecutionState,
+    scene: SceneState,
+    midi: MidiState,
+    plugins: PluginState,
+}
+
+static SERVICES: OnceLock<Services> = OnceLock::new();
+
+pub(crate) fn services() -> &'static Services {
+    SERVICES.get_or_init(|| Services {
+        app: AppState::new(),
+        execution: ExecutionState::new(),
+        scene: SceneState::new(),
+        midi: MidiState::new(),
+        plugins: PluginState::new(),
+    })
+}
+
+pub(crate) fn app() -> &'static AppState {
+    &services().app
+}
+
+pub(crate) fn execution() -> &'static ExecutionState {
+    &services().execution
+}
+
+pub(crate) fn scene() -> &'static SceneState {
+    &services().scene
+}
+
+pub(crate) fn midi() -> &'static MidiState {
+    &services().midi
+}
+
+pub(crate) fn plugins() -> &'static PluginState {
+    &services().plugins
+}
 
 /// Startup configuration, selected config paths, and the working-directory anchor.
 pub(crate) struct AppState {
@@ -16,18 +59,16 @@ pub(crate) struct AppState {
     working_dir: OnceLock<PathBuf>,
 }
 
-static APP: OnceLock<AppState> = OnceLock::new();
-
-pub(crate) fn app() -> &'static AppState {
-    APP.get_or_init(|| AppState {
-        config: OnceLock::new(),
-        config_dir: OnceLock::new(),
-        config_file: OnceLock::new(),
-        working_dir: OnceLock::new(),
-    })
-}
-
 impl AppState {
+    fn new() -> Self {
+        Self {
+            config: OnceLock::new(),
+            config_dir: OnceLock::new(),
+            config_file: OnceLock::new(),
+            working_dir: OnceLock::new(),
+        }
+    }
+
     pub(crate) fn set_working_dir(&self, dir: PathBuf) {
         let _ = self.working_dir.set(dir);
     }
@@ -64,19 +105,17 @@ pub(crate) struct ExecutionState {
     script_dir_stack: Mutex<Vec<PathBuf>>,
 }
 
-static EXECUTION: OnceLock<ExecutionState> = OnceLock::new();
-
-pub(crate) fn execution() -> &'static ExecutionState {
-    EXECUTION.get_or_init(|| ExecutionState {
-        in_script: AtomicBool::new(false),
-        in_osc: AtomicBool::new(false),
-        cmd_error: AtomicBool::new(false),
-        load_depth: AtomicU32::new(0),
-        script_dir_stack: Mutex::new(Vec::new()),
-    })
-}
-
 impl ExecutionState {
+    fn new() -> Self {
+        Self {
+            in_script: AtomicBool::new(false),
+            in_osc: AtomicBool::new(false),
+            cmd_error: AtomicBool::new(false),
+            load_depth: AtomicU32::new(0),
+            script_dir_stack: Mutex::new(Vec::new()),
+        }
+    }
+
     pub(crate) fn in_script(&self) -> bool {
         self.in_script.load(Ordering::Relaxed)
     }
@@ -140,17 +179,15 @@ pub(crate) struct SceneState {
     manifest_dir: Mutex<Option<PathBuf>>,
 }
 
-static SCENE: OnceLock<SceneState> = OnceLock::new();
-
-pub(crate) fn scene() -> &'static SceneState {
-    SCENE.get_or_init(|| SceneState {
-        mode: AtomicBool::new(false),
-        sessions: Mutex::new(Vec::new()),
-        manifest_dir: Mutex::new(None),
-    })
-}
-
 impl SceneState {
+    fn new() -> Self {
+        Self {
+            mode: AtomicBool::new(false),
+            sessions: Mutex::new(Vec::new()),
+            manifest_dir: Mutex::new(None),
+        }
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         self.mode.load(Ordering::Relaxed)
     }
@@ -170,5 +207,47 @@ impl SceneState {
     pub(crate) fn clear(&self) {
         self.sessions.lock().unwrap().clear();
         *self.manifest_dir.lock().unwrap() = None;
+    }
+}
+
+/// Virtual MIDI router (buses, rig bindings, routes, and worker handles).
+pub(crate) struct MidiState {
+    router: OnceLock<MidiRouter>,
+}
+
+impl MidiState {
+    fn new() -> Self {
+        Self {
+            router: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn router(&self) -> &MidiRouter {
+        self.router.get_or_init(|| {
+            MidiRouter::new(
+                Arc::new(SystemMidiSource),
+                spaph_config::DEFAULT_VIRTUAL_MIDI_COUNT,
+            )
+        })
+    }
+}
+
+/// Loaded plugin manager. The manager owns the authoritative audio links and pushes
+/// every change into the audio graph snapshot.
+pub(crate) struct PluginState {
+    manager: Mutex<PluginManager>,
+}
+
+impl PluginState {
+    fn new() -> Self {
+        let mut mgr = PluginManager::new();
+        mgr.set_link_listener(spaph_audio::set_links);
+        Self {
+            manager: Mutex::new(mgr),
+        }
+    }
+
+    pub(crate) fn manager(&self) -> &Mutex<PluginManager> {
+        &self.manager
     }
 }

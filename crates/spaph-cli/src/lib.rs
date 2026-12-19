@@ -10,7 +10,7 @@ use spaph_config::{Config, Overrides, ScriptLine};
 use spaph_core::{PluginIdentity, PluginManager};
 use spaph_midi::{self, MidiEvent};
 use spaph_midi_router::{
-    ConnectError, Connected, MidiRouter, RouteFilter, RouteSpec, SystemMidiSource, midi_matches,
+    ConnectError, Connected, MidiRouter, RouteFilter, RouteSpec, midi_matches,
 };
 use spaph_types::MidiEventFilter;
 use spaph_types::{Result, SpaphError};
@@ -24,10 +24,8 @@ use std::time::Duration;
 /// ever name the virtual bus; the binding is rig-level state (like the current audio
 /// device) and is never written into a session. Bindings survive `disconnect midi` and
 /// session/scene loads; routes (bus -> plugin) do not.
-static MIDI_ROUTER: std::sync::OnceLock<MidiRouter> = std::sync::OnceLock::new();
-
 pub(crate) fn midi_router() -> &'static MidiRouter {
-    MIDI_ROUTER.get_or_init(|| MidiRouter::new(Arc::new(SystemMidiSource), spaph_config::DEFAULT_VIRTUAL_MIDI_COUNT))
+    state::midi().router()
 }
 
 /// Set the number of virtual MIDI devices from the startup configuration.
@@ -3656,15 +3654,8 @@ fn run_shell(osc_port: u16) {
     // Teardown (including the audio stream) runs in shutdown(), under its timeout.
 }
 
-static MANAGER: std::sync::OnceLock<std::sync::Mutex<PluginManager>> = std::sync::OnceLock::new();
-
 pub(crate) fn manager() -> &'static std::sync::Mutex<PluginManager> {
-    MANAGER.get_or_init(|| {
-        let mut mgr = PluginManager::new();
-        // The manager owns the authoritative links; keep the audio graph snapshot in step.
-        mgr.set_link_listener(spaph_audio::set_links);
-        std::sync::Mutex::new(mgr)
-    })
+    state::plugins().manager()
 }
 
 /// Load the configuration: `--config` if given (must exist), else `config/spaph.json`
