@@ -217,14 +217,6 @@ pub fn detach(id: u32) {
             inst.deactivate();
         }
     }
-    let links: Vec<(u32, u32)> = LINKS
-        .lock()
-        .unwrap()
-        .iter()
-        .copied()
-        .filter(|(t, s)| *t != id && *s != id)
-        .collect();
-    set_links(&links);
 }
 
 /// Remove every node and deactivate it (shutdown).
@@ -1049,5 +1041,33 @@ mod tests {
         );
         midi_stats::reset();
         assert_eq!(midi_stats::snapshot().received, 0);
+    }
+}
+
+#[cfg(test)]
+mod link_state_tests {
+    use super::*;
+
+    /// `LINKS` is global, so these tests run one at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn detach_leaves_the_link_snapshot_to_its_owner() {
+        let _serial = SERIAL.lock().unwrap();
+        let before = LINKS.lock().unwrap().clone();
+        set_links(&[(2, 1)]);
+        detach(1);
+        assert_eq!(*LINKS.lock().unwrap(), vec![(2, 1)], "the owner prunes after detach");
+        set_links(&before);
+    }
+
+    #[test]
+    fn set_links_replaces_the_snapshot() {
+        let _serial = SERIAL.lock().unwrap();
+        let before = LINKS.lock().unwrap().clone();
+        set_links(&[(2, 1)]);
+        set_links(&[(3, 2), (2, 1)]);
+        assert_eq!(*LINKS.lock().unwrap(), vec![(3, 2), (2, 1)]);
+        set_links(&before);
     }
 }

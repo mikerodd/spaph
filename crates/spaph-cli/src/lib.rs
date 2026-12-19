@@ -18,26 +18,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[derive(Clone, Copy)]
-struct AudioDefaults {
-    sample_rate: Option<u32>,
-    buffer_size: Option<u32>,
-    device_index: Option<usize>,
-}
-
-static AUDIO_DEFAULTS: std::sync::OnceLock<std::sync::Mutex<AudioDefaults>> =
-    std::sync::OnceLock::new();
-
-pub(crate) fn audio_defaults() -> &'static std::sync::Mutex<AudioDefaults> {
-    AUDIO_DEFAULTS.get_or_init(|| {
-        std::sync::Mutex::new(AudioDefaults {
-            sample_rate: None,
-            buffer_size: None,
-            device_index: None,
-        })
-    })
-}
-
 /// Virtual MIDI buses (`midi1`..`midiN`) and their routes. Scripts and sessions only
 /// ever name the virtual bus; the binding is rig-level state (like the current audio
 /// device) and is never written into a session. Bindings survive `disconnect midi` and
@@ -2159,9 +2139,7 @@ fn unload_all_plugins() {
             let _ = spaph_audio::disarm(id);
             let _ = close_editor_window(id);
         }
-        let mgr = manager().lock().unwrap();
-        spaph_audio::set_links(&mgr.links());
-        drop(mgr);
+        sync_links();
         println!("moved {} plugin(s) to pool", moved);
         return;
     }
@@ -2791,15 +2769,9 @@ pub(crate) fn run_line(line: &str) -> bool {
                             let mut mgr = manager().lock().unwrap();
                             match mgr.ready(pid) {
                                 Ok(()) => {
-                                    // clear audio and plugin-to-plugin links involving this plugin
-                                    let links = mgr.links();
-                                    let filtered: Vec<(u32, u32)> = links
-                                        .into_iter()
-                                        .filter(|(t, s)| *t != pid && *s != pid)
-                                        .collect();
                                     drop(mgr);
+                                    sync_links();
                                     let _ = spaph_audio::disarm(pid);
-                                    spaph_audio::set_links(&filtered);
                                     disconnect_plugin_routes(pid);
                                     if !keep_editor {
                                         let _ = close_editor_window(pid);
@@ -2831,15 +2803,10 @@ pub(crate) fn run_line(line: &str) -> bool {
                             };
                             match res {
                                 Ok(()) => {
-                                    let links = mgr.links();
                                     drop(mgr);
                                     if target != "armed" {
-                                        let filtered: Vec<(u32, u32)> = links
-                                            .into_iter()
-                                            .filter(|(t, s)| *t != pid && *s != pid)
-                                            .collect();
+                                        sync_links();
                                         let _ = spaph_audio::disarm(pid);
-                                        spaph_audio::set_links(&filtered);
                                         disconnect_plugin_routes(pid);
                                         let _ = close_editor_window(pid);
                                     }
@@ -3101,9 +3068,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                             let q = mgr.get_midi_queue(pid);
                             let gain = mgr.get_gain_handle(pid);
                             drop(mgr);
-                            let defaults = audio_defaults().lock().unwrap();
-                            let dev_idx = defaults.device_index;
-                            drop(defaults);
+                            let dev_idx = spaph_audio::get_device_index();
                             match (inst, q, gain) {
                                 (Some(inst), Some(q), Some(gain)) => {
                                     if let Err(e) = spaph_audio::set_output_device(dev_idx) {
@@ -3142,9 +3107,6 @@ pub(crate) fn run_line(line: &str) -> bool {
                                     if let Err(e) = spaph_audio::set_output_device(Some(idx)) {
                                         cmd_err!("error: {}", e);
                                     } else {
-                                        let mut d = audio_defaults().lock().unwrap();
-                                        d.device_index = Some(idx);
-                                        drop(d);
                                         let name = spaph_audio::device_name(Some(idx))
                                             .unwrap_or_else(|| format!("device {}", idx));
                                         println!("audio output device set to '{}'", name);
@@ -4040,12 +4002,6 @@ pub fn main() {
     if let Err(e) = spaph_audio::set_backend(cfg.audio.backend.as_deref()) {
         eprintln!("error: {}", e);
         std::process::exit(1);
-    }
-    {
-        let mut d = audio_defaults().lock().unwrap();
-        d.sample_rate = cfg.audio.sample_rate;
-        d.buffer_size = cfg.audio.buffer_size;
-        d.device_index = cfg.audio.device_index;
     }
     // Virtual MIDI devices are fixed for the process lifetime (count from CLI flag,
     // config file, or the built-in default of 1); bindings are set with `midi device`.

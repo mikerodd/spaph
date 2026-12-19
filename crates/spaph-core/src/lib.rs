@@ -234,24 +234,30 @@ impl PluginManager {
     }
 
     pub fn ready(&mut self, id: u32) -> Result<()> {
+        {
+            let p = self
+                .plugins
+                .iter_mut()
+                .find(|p| p.id == id)
+                .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
+            // A plugin moved to the pool keeps no audio links, armed or not.
+            p.input_from = None;
+        }
+        let id_copy = id;
+        for other in self.plugins.iter_mut() {
+            if other.input_from == Some(id_copy) {
+                other.input_from = None;
+            }
+        }
+        // reactivate borrow for the armed-state change
         let p = self
             .plugins
             .iter_mut()
-            .find(|p| p.id == id)
-            .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
+            .find(|p| p.id == id_copy)
+            .expect("plugin exists");
         if p.armed {
             p.armed = false;
             p.alias = None;
-            if p.input_from.take().is_some() {}
-            let id_copy = id;
-            // clear downstream links after releasing the mutable borrow
-            let _ = p;
-            for other in self.plugins.iter_mut() {
-                if other.input_from == Some(id_copy) {
-                    other.input_from = None;
-                }
-            }
-            // reactivate borrow to deactivate
             if let Some(p) = self.plugins.iter_mut().find(|p| p.id == id_copy) {
                 if let Ok(mut inst) = p.instance.lock() {
                     inst.deactivate();
@@ -880,6 +886,20 @@ mod tests {
         let b = insert_mock(&mut mgr);
         mgr.connect(a, b).unwrap();
         mgr.unload(b).unwrap();
+        assert!(mgr.links().is_empty());
+    }
+
+    #[test]
+    fn ready_clears_links_even_for_an_unarmed_plugin() {
+        let mut mgr = PluginManager::new();
+        let a = insert_mock(&mut mgr);
+        let b = insert_mock(&mut mgr);
+        mgr.arm(b, None).unwrap();
+        mgr.connect(a, b).unwrap();
+        assert_eq!(mgr.input_source(b), Some(a));
+        // b is armed, a is not: moving a to the pool still drops the link.
+        mgr.ready(a).unwrap();
+        assert_eq!(mgr.input_source(b), None);
         assert!(mgr.links().is_empty());
     }
 

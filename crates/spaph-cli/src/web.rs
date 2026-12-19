@@ -383,8 +383,8 @@ struct DefaultsReq {
 
 async fn put_defaults(Json(req): Json<DefaultsReq>) -> impl IntoResponse {
     // Apply an audio-output change at runtime: resolve the device name to an index and switch
-    // the stream (set_output_device restarts it). Keep audio_defaults in sync so future
-    // `audio connect <id>` calls use the new default.
+    // the stream (set_output_device restarts it). The live index is owned by spaph_audio, so
+    // future `audio connect <id>` calls use the new default.
     let old_audio = crate::config()
         .read()
         .unwrap()
@@ -402,8 +402,6 @@ async fn put_defaults(Json(req): Json<DefaultsReq>) -> impl IntoResponse {
         if let Err(e) = spaph_audio::set_output_device(idx) {
             return bad_request(e);
         }
-        let mut d = crate::audio_defaults().lock().unwrap();
-        d.device_index = idx;
     }
     // Only midi_input and audio_output may be changed via API.
     {
