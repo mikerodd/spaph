@@ -3044,30 +3044,7 @@ pub(crate) fn run_line(line: &str) -> bool {
         }
         "midi" => report_command(run_midi(&parts)),
         "audio" => report_command(run_audio(&parts)),
-        "disconnect" => {
-            if parts.len() == 1 {
-                disconnect_all_audio();
-                disconnect_all_midi();
-                println!("disconnected");
-            } else {
-                match parts[1].as_str() {
-                    "all" => {
-                        disconnect_all_audio();
-                        disconnect_all_midi();
-                        println!("disconnected");
-                    }
-                    "audio" => {
-                        disconnect_all_audio();
-                        println!("audio disconnected");
-                    }
-                    "midi" => {
-                        disconnect_all_midi();
-                        println!("midi disconnected");
-                    }
-                    other => cmd_err!("usage: disconnect <all|audio|midi> (got '{}')", other),
-                }
-            }
-        }
+        "disconnect" => report_command(run_disconnect(&parts)),
         "backend" => {
             if parts.len() >= 2 && parts[1] == "list" {
                 for (name, avail, current) in spaph_audio::backend_list() {
@@ -3231,6 +3208,34 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `disconnect [all|audio|midi]`
+fn run_disconnect(parts: &[String]) -> CommandResult {
+    if parts.len() == 1 {
+        disconnect_all_audio();
+        disconnect_all_midi();
+        return Ok(vec!["disconnected".to_string()]);
+    }
+    match parts[1].as_str() {
+        "all" => {
+            disconnect_all_audio();
+            disconnect_all_midi();
+            Ok(vec!["disconnected".to_string()])
+        }
+        "audio" => {
+            disconnect_all_audio();
+            Ok(vec!["audio disconnected".to_string()])
+        }
+        "midi" => {
+            disconnect_all_midi();
+            Ok(vec!["midi disconnected".to_string()])
+        }
+        other => Err(CommandError::failed(format!(
+            "usage: disconnect <all|audio|midi> (got '{}')",
+            other
+        ))),
+    }
+}
+
 /// `audio <list|connect|device|master|disconnect> ...`
 fn run_audio(parts: &[String]) -> CommandResult {
     if parts.len() < 2 {
