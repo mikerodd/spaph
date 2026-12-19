@@ -2503,20 +2503,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                     "available" => report_command(run_plugin_available(&parts)),
                     "fav" => report_command(run_plugin_fav(&parts)),
                     "list" => report_command(run_plugin_list(&parts)),
-                    "connect" => {
-                        // plugin connect <source> <target>
-                        if parts.len() != 4 {
-                            cmd_err!("usage: plugin connect <source> <target>");
-                        } else {
-                            match (resolve_plugin_arg(&parts[2]), resolve_plugin_arg(&parts[3])) {
-                                (Some(src), Some(dst)) => match connect_plugins(src, dst) {
-                                    Ok(()) => println!("plugin {} feeds plugin {}", src, dst),
-                                    Err(e) => cmd_err!("error: {}", e),
-                                },
-                                _ => cmd_err!("invalid plugin id or alias"),
-                            }
-                        }
-                    }
+                    "connect" => report_command(run_plugin_connect(&parts)),
                     "disconnect" => {
                         // plugin disconnect <target>
                         if parts.len() != 3 {
@@ -2734,6 +2721,25 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin connect <source> <target>`
+fn run_plugin_connect(parts: &[String]) -> CommandResult {
+    if parts.len() != 4 {
+        return Err(CommandError::failed(
+            "usage: plugin connect <source> <target>".to_string(),
+        ));
+    }
+    let (Some(src), Some(dst)) = (
+        resolve_plugin_arg(&parts[2]),
+        resolve_plugin_arg(&parts[3]),
+    ) else {
+        return Err(CommandError::failed(
+            "invalid plugin id or alias".to_string(),
+        ));
+    };
+    connect_plugins(src, dst).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    Ok(vec![format!("plugin {} feeds plugin {}", src, dst)])
+}
+
 /// `plugin gain <plugin_id> <level>`
 fn run_plugin_gain(parts: &[String]) -> CommandResult {
     if parts.len() < 4 {
