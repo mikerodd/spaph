@@ -2498,22 +2498,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                             }
                         }
                     }
-                    "classes" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: plugin classes <path>");
-                        } else {
-                            let path = resolve_against_working_dir(Path::new(&parts[2]));
-                            match spaph_vst3::list_classes(&path) {
-                                Ok(classes) => {
-                                    println!("{} classes:", classes.len());
-                                    for (name, cid) in classes {
-                                        println!("  {}  ({})", name, cid);
-                                    }
-                                }
-                                Err(e) => cmd_err!("error: {}", e),
-                            }
-                        }
-                    }
+                    "classes" => report_command(run_plugin_classes(&parts)),
                     "scan" => {
                         if let Err(e) = scan_plugins() {
                             cmd_err!("error: {}", e);
@@ -2999,6 +2984,23 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin classes <path>`
+fn run_plugin_classes(parts: &[String]) -> CommandResult {
+    if parts.len() < 3 {
+        return Err(CommandError::failed(
+            "usage: plugin classes <path>".to_string(),
+        ));
+    }
+    let path = resolve_against_working_dir(Path::new(&parts[2]));
+    let classes = spaph_vst3::list_classes(&path)
+        .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    let mut out = vec![format!("{} classes:", classes.len())];
+    for (name, cid) in classes {
+        out.push(format!("  {}  ({})", name, cid));
+    }
+    Ok(out)
+}
+
 /// `plugin list [fav|avail|pool|all|armed]`
 fn run_plugin_list(parts: &[String]) -> CommandResult {
     let sub = parts.get(2).map(|s| s.as_str());
