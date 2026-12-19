@@ -2431,17 +2431,7 @@ pub(crate) fn run_line(line: &str) -> bool {
         "midi" => report_command(run_midi(&parts)),
         "audio" => report_command(run_audio(&parts)),
         "disconnect" => report_command(run_disconnect(&parts)),
-        "backend" => {
-            if parts.len() >= 2 && parts[1] == "list" {
-                for (name, avail, current) in spaph_audio::backend_list() {
-                    let mark = if current { " (current)" } else { "" };
-                    let status = if avail { "available" } else { "unavailable" };
-                    println!("  {}  {}{}", name, status, mark);
-                }
-            } else {
-                cmd_err!("usage: backend list");
-            }
-        }
+        "backend" => report_command(run_backend(&parts)),
         "exec" => {
             if parts.len() < 2 {
                 cmd_err!("usage: exec <script>");
@@ -2490,6 +2480,22 @@ pub(crate) fn run_line(line: &str) -> bool {
         other => cmd_err!("unknown command: {}", other),
     }
     true
+}
+
+/// `backend list`
+fn run_backend(parts: &[String]) -> CommandResult {
+    if parts.len() >= 2 && parts[1] == "list" {
+        Ok(spaph_audio::backend_list()
+            .into_iter()
+            .map(|(name, avail, current)| {
+                let mark = if current { " (current)" } else { "" };
+                let status = if avail { "available" } else { "unavailable" };
+                format!("  {}  {}{}", name, status, mark)
+            })
+            .collect())
+    } else {
+        Err(CommandError::failed("usage: backend list".to_string()))
+    }
 }
 
 /// `help [all|plugin|midi|audio|backing|session|disconnect|exec]`
