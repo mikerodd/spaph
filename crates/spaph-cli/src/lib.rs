@@ -2499,11 +2499,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                         }
                     }
                     "classes" => report_command(run_plugin_classes(&parts)),
-                    "scan" => {
-                        if let Err(e) = scan_plugins() {
-                            cmd_err!("error: {}", e);
-                        }
-                    }
+                    "scan" => report_command(run_plugin_scan()),
                     "available" => report_command(run_plugin_available(&parts)),
                     "fav" => {
                         if parts.len() < 3 {
@@ -2979,6 +2975,12 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin scan`
+fn run_plugin_scan() -> CommandResult {
+    scan_plugins().map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    Ok(Vec::new())
+}
+
 /// `plugin available [pattern]`
 fn run_plugin_available(parts: &[String]) -> CommandResult {
     let pattern = parts.get(2).map(|s| s.as_str());
