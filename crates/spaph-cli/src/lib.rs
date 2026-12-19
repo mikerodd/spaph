@@ -2508,30 +2508,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                     "unload" => report_command(run_plugin_unload(&parts)),
                     "show" => report_command(run_plugin_show(&parts)),
                     "hide" => report_command(run_plugin_hide(&parts)),
-                    "arm" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: plugin arm <plugin_id> [as <alias>]");
-                        } else if let Some(pid) = resolve_plugin_arg(&parts[2]) {
-                            let alias = if parts.len() >= 5 && parts[3] == "as" {
-                                Some(parts[4].as_str())
-                            } else {
-                                None
-                            };
-                            let mut mgr = manager().lock().unwrap();
-                            match mgr.arm(pid, alias) {
-                                Ok(()) => {
-                                    drop(mgr);
-                                    println!("plugin {} armed", pid);
-                                }
-                                Err(e) => {
-                                    drop(mgr);
-                                    cmd_err!("error: {}", e);
-                                }
-                            }
-                        } else {
-                            cmd_err!("invalid plugin id or alias");
-                        }
-                    }
+                    "arm" => report_command(run_plugin_arm(&parts)),
                     "ready" => {
                         // plugin ready <plugin_id> [show]
                         if parts.len() < 3 {
@@ -2668,6 +2645,30 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin arm <plugin_id> [as <alias>]`
+fn run_plugin_arm(parts: &[String]) -> CommandResult {
+    if parts.len() < 3 {
+        return Err(CommandError::failed(
+            "usage: plugin arm <plugin_id> [as <alias>]".to_string(),
+        ));
+    }
+    let Some(pid) = resolve_plugin_arg(&parts[2]) else {
+        return Err(CommandError::failed(
+            "invalid plugin id or alias".to_string(),
+        ));
+    };
+    let alias = if parts.len() >= 5 && parts[3] == "as" {
+        Some(parts[4].as_str())
+    } else {
+        None
+    };
+    let mut mgr = manager().lock().unwrap();
+    let res = mgr.arm(pid, alias);
+    drop(mgr);
+    res.map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    Ok(vec![format!("plugin {} armed", pid)])
+}
+
 /// `plugin hide <plugin_id>`
 fn run_plugin_hide(parts: &[String]) -> CommandResult {
     if parts.len() < 3 {
