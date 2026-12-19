@@ -3129,72 +3129,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                 }
             }
         }
-        "session" => {
-            if parts.len() < 2 {
-                cmd_err!("usage: session <save|overwrite|load> ...");
-            } else {
-                match parts[1].as_str() {
-                    "save" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: session save <name>");
-                        } else if let Err(e) = validate_session_name(Path::new(&parts[2])) {
-                            cmd_err!("{}", e);
-                        } else {
-                            let dir_or_zip = resolve_against_working_dir(Path::new(&parts[2]));
-                            if let Err(e) = save_session(&dir_or_zip, false) {
-                                cmd_err!("error: {}", e);
-                            }
-                        }
-                    }
-                    "overwrite" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: session overwrite <name>");
-                        } else if let Err(e) = validate_session_name(Path::new(&parts[2])) {
-                            cmd_err!("{}", e);
-                        } else {
-                            let dir_or_zip = resolve_against_working_dir(Path::new(&parts[2]));
-                            if let Err(e) = save_session(&dir_or_zip, true) {
-                                cmd_err!("error: {}", e);
-                            }
-                        }
-                    }
-                    "load" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: session load <name>");
-                        } else if let Err(e) = validate_session_name(Path::new(&parts[2])) {
-                            cmd_err!("{}", e);
-                        } else {
-                            let name = PathBuf::from(&parts[2]);
-                            match load_session(&name) {
-                                Ok(script_path) => {
-                                    if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-                                        let canon = std::fs::canonicalize(&script_path).unwrap_or_else(|_| script_path.clone());
-                                        let allowed = SCENE_SESSIONS
-                                            .lock()
-                                            .unwrap()
-                                            .iter()
-                                            .any(|s| s == &canon);
-                                        if !allowed {
-                                            cmd_err!("session is not part of active scene");
-                                        } else if let Err(msg) =
-                                            run_script(&script_path, &spaph_config::ParamValues::new())
-                                        {
-                                            cmd_err!("session load {}: {}", parts[2], msg);
-                                        }
-                                    } else if let Err(msg) =
-                                        run_script(&script_path, &spaph_config::ParamValues::new())
-                                    {
-                                        cmd_err!("session load {}: {}", parts[2], msg);
-                                    }
-                                }
-                                Err(e) => cmd_err!("error: {}", e),
-                            }
-                        }
-                    }
-                    other => cmd_err!("unknown session action: {}", other),
-                }
-            }
-        }
+        "session" => report_command(run_session(&parts)),
         "backing" => report_command(backing_command(&parts)),
         "quit" | "exit" => {
             return false;
@@ -3208,6 +3143,71 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `session <save|overwrite|load> ...`
+fn run_session(parts: &[String]) -> CommandResult {
+    if parts.len() < 2 {
+        return Err(CommandError::failed(
+            "usage: session <save|overwrite|load> ...".to_string(),
+        ));
+    }
+    match parts[1].as_str() {
+        "save" => {
+            if parts.len() < 3 {
+                return Err(CommandError::failed("usage: session save <name>".to_string()));
+            }
+            validate_session_name(Path::new(&parts[2]))
+                .map_err(|e| CommandError::failed(e.to_string()))?;
+            let dir_or_zip = resolve_against_working_dir(Path::new(&parts[2]));
+            save_session(&dir_or_zip, false)
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            Ok(Vec::new())
+        }
+        "overwrite" => {
+            if parts.len() < 3 {
+                return Err(CommandError::failed(
+                    "usage: session overwrite <name>".to_string(),
+                ));
+            }
+            validate_session_name(Path::new(&parts[2]))
+                .map_err(|e| CommandError::failed(e.to_string()))?;
+            let dir_or_zip = resolve_against_working_dir(Path::new(&parts[2]));
+            save_session(&dir_or_zip, true)
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            Ok(Vec::new())
+        }
+        "load" => {
+            if parts.len() < 3 {
+                return Err(CommandError::failed("usage: session load <name>".to_string()));
+            }
+            validate_session_name(Path::new(&parts[2]))
+                .map_err(|e| CommandError::failed(e.to_string()))?;
+            let name = PathBuf::from(&parts[2]);
+            let script_path = load_session(&name)
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            if SCENE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+                let canon = std::fs::canonicalize(&script_path).unwrap_or_else(|_| script_path.clone());
+                let allowed = SCENE_SESSIONS
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s == &canon);
+                if !allowed {
+                    return Err(CommandError::failed(
+                        "session is not part of active scene".to_string(),
+                    ));
+                }
+            }
+            run_script(&script_path, &spaph_config::ParamValues::new())
+                .map_err(|msg| CommandError::failed(format!("session load {}: {}", parts[2], msg)))?;
+            Ok(Vec::new())
+        }
+        other => Err(CommandError::failed(format!(
+            "unknown session action: {}",
+            other
+        ))),
+    }
+}
+
 /// `disconnect [all|audio|midi]`
 fn run_disconnect(parts: &[String]) -> CommandResult {
     if parts.len() == 1 {
