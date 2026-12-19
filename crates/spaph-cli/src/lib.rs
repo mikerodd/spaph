@@ -2504,19 +2504,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                     "fav" => report_command(run_plugin_fav(&parts)),
                     "list" => report_command(run_plugin_list(&parts)),
                     "connect" => report_command(run_plugin_connect(&parts)),
-                    "disconnect" => {
-                        // plugin disconnect <target>
-                        if parts.len() != 3 {
-                            cmd_err!("usage: plugin disconnect <target>");
-                        } else if let Some(dst) = resolve_plugin_arg(&parts[2]) {
-                            match disconnect_plugin(dst) {
-                                Ok(()) => println!("plugin {} input disconnected", dst),
-                                Err(e) => cmd_err!("error: {}", e),
-                            }
-                        } else {
-                            cmd_err!("invalid plugin id or alias");
-                        }
-                    }
+                    "disconnect" => report_command(run_plugin_disconnect(&parts)),
                     "unload" => {
                         if parts.len() < 3 {
                             cmd_err!("usage: plugin unload <plugin_id|all>");
@@ -2721,6 +2709,22 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin disconnect <target>`
+fn run_plugin_disconnect(parts: &[String]) -> CommandResult {
+    if parts.len() != 3 {
+        return Err(CommandError::failed(
+            "usage: plugin disconnect <target>".to_string(),
+        ));
+    }
+    let Some(dst) = resolve_plugin_arg(&parts[2]) else {
+        return Err(CommandError::failed(
+            "invalid plugin id or alias".to_string(),
+        ));
+    };
+    disconnect_plugin(dst).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    Ok(vec![format!("plugin {} input disconnected", dst)])
+}
+
 /// `plugin connect <source> <target>`
 fn run_plugin_connect(parts: &[String]) -> CommandResult {
     if parts.len() != 4 {
