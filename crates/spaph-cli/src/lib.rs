@@ -2509,35 +2509,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                     "show" => report_command(run_plugin_show(&parts)),
                     "hide" => report_command(run_plugin_hide(&parts)),
                     "arm" => report_command(run_plugin_arm(&parts)),
-                    "ready" => {
-                        // plugin ready <plugin_id> [show]
-                        if parts.len() < 3 {
-                            cmd_err!("usage: plugin ready <plugin_id> [show]");
-                        } else if let Some(pid) = resolve_plugin_arg(&parts[2]) {
-                            let keep_editor = parts.get(3).map(|s| s == "show").unwrap_or(false);
-                            let mut mgr = manager().lock().unwrap();
-                            match mgr.ready(pid) {
-                                Ok(()) => {
-                                    drop(mgr);
-                                    sync_links();
-                                    let _ = spaph_audio::disarm(pid);
-                                    disconnect_plugin_routes(pid);
-                                    if !keep_editor {
-                                        let _ = close_editor_window(pid);
-                                    } else {
-                                        let _ = open_editor_window(pid);
-                                    }
-                                    println!("plugin {} ready", pid);
-                                }
-                                Err(e) => {
-                                    drop(mgr);
-                                    cmd_err!("error: {}", e);
-                                }
-                            }
-                        } else {
-                            cmd_err!("invalid plugin id or alias");
-                        }
-                    }
+                    "ready" => report_command(run_plugin_ready(&parts)),
                     "toggle" => {
                         if parts.len() < 3 {
                             cmd_err!("usage: plugin toggle <plugin_id> [armed|ready]");
@@ -2645,6 +2617,34 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin ready <plugin_id> [show]`
+fn run_plugin_ready(parts: &[String]) -> CommandResult {
+    if parts.len() < 3 {
+        return Err(CommandError::failed(
+            "usage: plugin ready <plugin_id> [show]".to_string(),
+        ));
+    }
+    let Some(pid) = resolve_plugin_arg(&parts[2]) else {
+        return Err(CommandError::failed(
+            "invalid plugin id or alias".to_string(),
+        ));
+    };
+    let keep_editor = parts.get(3).map(|s| s == "show").unwrap_or(false);
+    let mut mgr = manager().lock().unwrap();
+    let res = mgr.ready(pid);
+    drop(mgr);
+    res.map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    sync_links();
+    let _ = spaph_audio::disarm(pid);
+    disconnect_plugin_routes(pid);
+    if !keep_editor {
+        let _ = close_editor_window(pid);
+    } else {
+        let _ = open_editor_window(pid);
+    }
+    Ok(vec![format!("plugin {} ready", pid)])
+}
+
 /// `plugin arm <plugin_id> [as <alias>]`
 fn run_plugin_arm(parts: &[String]) -> CommandResult {
     if parts.len() < 3 {
