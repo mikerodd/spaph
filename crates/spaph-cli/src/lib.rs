@@ -2553,118 +2553,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                             }
                         }
                     }
-                    "list" => {
-                        let sub = parts.get(2).map(|s| s.as_str());
-                        let pattern = parts.get(3).map(|s| s.as_str());
-                        if sub == Some("fav") {
-                            if let Err(e) = fav_list() {
-                                cmd_err!("error: {}", e);
-                            }
-                        } else if sub == Some("avail") {
-                            if let Err(e) = list_available(pattern) {
-                                cmd_err!("error: {}", e);
-                            }
-                        } else if sub == Some("pool") {
-                            let mgr = manager().lock().unwrap();
-                            let list = mgr.list_pool();
-                            drop(mgr);
-                            if list.is_empty() {
-                                println!("(no pooled plugins)");
-                            } else {
-                                for p in list {
-                                    println!("  #{} {}", p.id, p.name);
-                                }
-                            }
-                        } else if sub == Some("all") {
-                            let mgr = manager().lock().unwrap();
-                            let list = mgr.list();
-                            drop(mgr);
-                            if list.is_empty() {
-                                println!("(no plugins loaded)");
-                            } else {
-                                for p in list {
-                                    println!("  #{} {}{}", p.id, p.name, if p.armed { " (armed)" } else { " (pool)" });
-                                }
-                            }
-                        } else if sub.is_none() || sub == Some("armed") {
-                            let mgr = manager().lock().unwrap();
-                            let list: Vec<_> = mgr.list().into_iter().filter(|p| p.armed).collect();
-                            // snapshot midi connections and audio armed status
-                            let midi_info: Vec<(u32, Vec<spaph_types::MidiConnection>)> = list
-                                .iter()
-                                .map(|p| (p.id, midi_router().routes_for(p.id)))
-                                .collect();
-                            let audio_armed = spaph_audio::active_ids();
-                            drop(mgr);
-                            if list.is_empty() {
-                                println!("(no armed plugins)");
-                            } else {
-                                for p in list {
-                                    let midi = midi_info
-                                        .iter()
-                                        .find(|(id, _)| *id == p.id)
-                                        .map(|(_, c)| c.clone())
-                                        .unwrap_or_default();
-                                    let midi_str = if midi.is_empty() {
-                                        "none".to_string()
-                                    } else {
-                                        midi.iter()
-                                            .map(|c| {
-                                                let mut s = format!("{}", c.port);
-                                                if let Some(ch) = c.channel {
-                                                    s.push_str(&format!(" (ch{})", ch));
-                                                } else {
-                                                    s.push_str(" (all)");
-                                                }
-                                                if let Some((lo, hi)) = c.note_range {
-                                                    s.push_str(&format!(
-                                                        " notes {}-{}",
-                                                        note_name(lo),
-                                                        note_name(hi)
-                                                    ));
-                                                }
-                                                match c.event_filter {
-                                                    MidiEventFilter::NotesOnly => {
-                                                        s.push_str(" NOCC")
-                                                    }
-                                                    MidiEventFilter::CcOnly => s.push_str(" CC"),
-                                                    MidiEventFilter::All => {}
-                                                }
-                                                s
-                                            })
-                                            .collect::<Vec<_>>()
-                                            .join(", ")
-                                    };
-                                    let audio_str = if audio_armed.contains(&p.id) {
-                                        spaph_audio::device_name(spaph_audio::get_device_index())
-                                            .unwrap_or_else(|| "default".to_string())
-                                    } else {
-                                        "no".to_string()
-                                    };
-                                    let alias_str = p
-                                        .alias
-                                        .as_ref()
-                                        .map(|a| format!(" as {}", a))
-                                        .unwrap_or_default();
-                                    let input_str = p
-                                        .input_from
-                                        .map(|s| format!(" | input: #{}", s))
-                                        .unwrap_or_default();
-                                    println!(
-                                        "  #{}{} {} ({:?}) - {} params{} | midi: {} | audio: {}",
-                                        p.id,
-                                        alias_str,
-                                        p.name,
-                                        p.format,
-                                        p.num_params,
-                                        input_str,
-                                        midi_str,
-                                        audio_str
-                                    );
-                                }
-                            }
-                        }
-                    }
+                    "list" => report_command(run_plugin_list(&parts)),
                     "connect" => {
                         // plugin connect <source> <target>
                         if parts.len() != 4 {
@@ -3110,6 +2999,129 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin list [fav|avail|pool|all|armed]`
+fn run_plugin_list(parts: &[String]) -> CommandResult {
+    let sub = parts.get(2).map(|s| s.as_str());
+    let pattern = parts.get(3).map(|s| s.as_str());
+    if sub == Some("fav") {
+        fav_list().map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+        return Ok(Vec::new());
+    }
+    if sub == Some("avail") {
+        list_available(pattern).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+        return Ok(Vec::new());
+    }
+    if sub == Some("pool") {
+        let mgr = manager().lock().unwrap();
+        let list = mgr.list_pool();
+        drop(mgr);
+        if list.is_empty() {
+            return Ok(vec!["(no pooled plugins)".to_string()]);
+        }
+        return Ok(list
+            .iter()
+            .map(|p| format!("  #{} {}", p.id, p.name))
+            .collect());
+    }
+    if sub == Some("all") {
+        let mgr = manager().lock().unwrap();
+        let list = mgr.list();
+        drop(mgr);
+        if list.is_empty() {
+            return Ok(vec!["(no plugins loaded)".to_string()]);
+        }
+        return Ok(list
+            .iter()
+            .map(|p| {
+                format!(
+                    "  #{} {}{}",
+                    p.id,
+                    p.name,
+                    if p.armed { " (armed)" } else { " (pool)" }
+                )
+            })
+            .collect());
+    }
+    if sub.is_none() || sub == Some("armed") {
+        let mgr = manager().lock().unwrap();
+        let list: Vec<_> = mgr.list().into_iter().filter(|p| p.armed).collect();
+        // snapshot midi connections and audio armed status
+        let midi_info: Vec<(u32, Vec<spaph_types::MidiConnection>)> = list
+            .iter()
+            .map(|p| (p.id, midi_router().routes_for(p.id)))
+            .collect();
+        let audio_armed = spaph_audio::active_ids();
+        drop(mgr);
+        if list.is_empty() {
+            return Ok(vec!["(no armed plugins)".to_string()]);
+        }
+        let mut out = Vec::new();
+        for p in list {
+            let midi = midi_info
+                .iter()
+                .find(|(id, _)| *id == p.id)
+                .map(|(_, c)| c.clone())
+                .unwrap_or_default();
+            let midi_str = if midi.is_empty() {
+                "none".to_string()
+            } else {
+                midi.iter()
+                    .map(|c| {
+                        let mut s = format!("{}", c.port);
+                        if let Some(ch) = c.channel {
+                            s.push_str(&format!(" (ch{})", ch));
+                        } else {
+                            s.push_str(" (all)");
+                        }
+                        if let Some((lo, hi)) = c.note_range {
+                            s.push_str(&format!(
+                                " notes {}-{}",
+                                note_name(lo),
+                                note_name(hi)
+                            ));
+                        }
+                        match c.event_filter {
+                            MidiEventFilter::NotesOnly => s.push_str(" NOCC"),
+                            MidiEventFilter::CcOnly => s.push_str(" CC"),
+                            MidiEventFilter::All => {}
+                        }
+                        s
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let audio_str = if audio_armed.contains(&p.id) {
+                spaph_audio::device_name(spaph_audio::get_device_index())
+                    .unwrap_or_else(|| "default".to_string())
+            } else {
+                "no".to_string()
+            };
+            let alias_str = p
+                .alias
+                .as_ref()
+                .map(|a| format!(" as {}", a))
+                .unwrap_or_default();
+            let input_str = p
+                .input_from
+                .map(|s| format!(" | input: #{}", s))
+                .unwrap_or_default();
+            out.push(format!(
+                "  #{}{} {} ({:?}) - {} params{} | midi: {} | audio: {}",
+                p.id,
+                alias_str,
+                p.name,
+                p.format,
+                p.num_params,
+                input_str,
+                midi_str,
+                audio_str
+            ));
+        }
+        return Ok(out);
+    }
+    Ok(Vec::new())
+}
+
 /// `scene <start|end|list> ...`
 fn run_scene(parts: &[String]) -> CommandResult {
     if parts.len() < 2 {
