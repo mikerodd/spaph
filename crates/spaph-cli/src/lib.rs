@@ -2510,38 +2510,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                     "hide" => report_command(run_plugin_hide(&parts)),
                     "arm" => report_command(run_plugin_arm(&parts)),
                     "ready" => report_command(run_plugin_ready(&parts)),
-                    "toggle" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: plugin toggle <plugin_id> [armed|ready]");
-                        } else if let Some(pid) = resolve_plugin_arg(&parts[2]) {
-                            let target = parts.get(3).map(|s| s.as_str()).unwrap_or("ready");
-                            let mut mgr = manager().lock().unwrap();
-                            let _is_armed = mgr.list().iter().any(|p| p.id == pid && p.armed);
-                            let res = if target == "armed" {
-                                mgr.arm(pid, None)
-                            } else {
-                                mgr.ready(pid)
-                            };
-                            match res {
-                                Ok(()) => {
-                                    drop(mgr);
-                                    if target != "armed" {
-                                        sync_links();
-                                        let _ = spaph_audio::disarm(pid);
-                                        disconnect_plugin_routes(pid);
-                                        let _ = close_editor_window(pid);
-                                    }
-                                    println!("plugin {} {}", pid, target);
-                                }
-                                Err(e) => {
-                                    drop(mgr);
-                                    cmd_err!("error: {}", e);
-                                }
-                            }
-                        } else {
-                            cmd_err!("invalid plugin id or alias");
-                        }
-                    }
+                    "toggle" => report_command(run_plugin_toggle(&parts)),
                     "preset" => report_command(run_plugin_preset(&parts)),
                     "param" => report_command(run_plugin_param(&parts)),
                     "gain" => report_command(run_plugin_gain(&parts)),
@@ -2617,6 +2586,37 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin toggle <plugin_id> [armed|ready]`
+fn run_plugin_toggle(parts: &[String]) -> CommandResult {
+    if parts.len() < 3 {
+        return Err(CommandError::failed(
+            "usage: plugin toggle <plugin_id> [armed|ready]".to_string(),
+        ));
+    }
+    let Some(pid) = resolve_plugin_arg(&parts[2]) else {
+        return Err(CommandError::failed(
+            "invalid plugin id or alias".to_string(),
+        ));
+    };
+    let target = parts.get(3).map(|s| s.as_str()).unwrap_or("ready");
+    let mut mgr = manager().lock().unwrap();
+    let _is_armed = mgr.list().iter().any(|p| p.id == pid && p.armed);
+    let res = if target == "armed" {
+        mgr.arm(pid, None)
+    } else {
+        mgr.ready(pid)
+    };
+    drop(mgr);
+    res.map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    if target != "armed" {
+        sync_links();
+        let _ = spaph_audio::disarm(pid);
+        disconnect_plugin_routes(pid);
+        let _ = close_editor_window(pid);
+    }
+    Ok(vec![format!("plugin {} {}", pid, target)])
+}
+
 /// `plugin ready <plugin_id> [show]`
 fn run_plugin_ready(parts: &[String]) -> CommandResult {
     if parts.len() < 3 {
