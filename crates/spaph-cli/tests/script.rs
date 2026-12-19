@@ -1508,6 +1508,27 @@ fn midi_connect_to_unknown_virtual_bus_is_error() {
     assert!(err.contains("unknown virtual midi device 'midi9'"), "{err}");
 }
 
+#[test]
+fn backing_usage_error_wording_is_unchanged() {
+    let (code, _, err) = run_script_text("backingusage", "backing nonsense\n");
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("backing: audio error: usage: backing [load <name> | play | pause | stop | begin | unload | seek <s> | gain <dB>]"),
+        "{err}"
+    );
+}
+
+#[test]
+fn backing_seek_and_gain_reject_non_numbers() {
+    let (code, _, err) = run_script_text("backingnumbers", "backing seek nope\n");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("backing: audio error: seek: not a number: nope"), "{err}");
+
+    let (code, _, err) = run_script_text("backinggain", "backing gain nope\n");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("backing: audio error: gain: not a number: nope"), "{err}");
+}
+
 fn run_script_text(name: &str, text: &str) -> (Option<i32>, String, String) {
     let dir = scratch(name);
     std::fs::write(dir.join("s.spaph"), text).unwrap();
