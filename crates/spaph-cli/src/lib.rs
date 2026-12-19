@@ -2446,34 +2446,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                 }
             }
         }
-        "plugin" => {
-            if parts.len() < 2 {
-                cmd_err!(
-                    "usage: plugin <load|list|unload|show|hide|connect|disconnect|preset|param|volume> ..."
-                );
-            } else {
-                match parts[1].as_str() {
-                    "load" => report_command(run_plugin_load(&parts)),
-                    "classes" => report_command(run_plugin_classes(&parts)),
-                    "scan" => report_command(run_plugin_scan()),
-                    "available" => report_command(run_plugin_available(&parts)),
-                    "fav" => report_command(run_plugin_fav(&parts)),
-                    "list" => report_command(run_plugin_list(&parts)),
-                    "connect" => report_command(run_plugin_connect(&parts)),
-                    "disconnect" => report_command(run_plugin_disconnect(&parts)),
-                    "unload" => report_command(run_plugin_unload(&parts)),
-                    "show" => report_command(run_plugin_show(&parts)),
-                    "hide" => report_command(run_plugin_hide(&parts)),
-                    "arm" => report_command(run_plugin_arm(&parts)),
-                    "ready" => report_command(run_plugin_ready(&parts)),
-                    "toggle" => report_command(run_plugin_toggle(&parts)),
-                    "preset" => report_command(run_plugin_preset(&parts)),
-                    "param" => report_command(run_plugin_param(&parts)),
-                    "gain" => report_command(run_plugin_gain(&parts)),
-                    other => cmd_err!("unknown plugin action: {}", other),
-                }
-            }
-        }
+        "plugin" => report_command(run_plugin(&parts)),
         "midi" => report_command(run_midi(&parts)),
         "audio" => report_command(run_audio(&parts)),
         "disconnect" => report_command(run_disconnect(&parts)),
@@ -2542,6 +2515,39 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin <load|list|unload|show|hide|connect|disconnect|preset|param|volume|...> ...`
+fn run_plugin(parts: &[String]) -> CommandResult {
+    if parts.len() < 2 {
+        return Err(CommandError::failed(
+            "usage: plugin <load|list|unload|show|hide|connect|disconnect|preset|param|volume> ..."
+                .to_string(),
+        ));
+    }
+    match parts[1].as_str() {
+        "load" => run_plugin_load(parts),
+        "classes" => run_plugin_classes(parts),
+        "scan" => run_plugin_scan(),
+        "available" => run_plugin_available(parts),
+        "fav" => run_plugin_fav(parts),
+        "list" => run_plugin_list(parts),
+        "connect" => run_plugin_connect(parts),
+        "disconnect" => run_plugin_disconnect(parts),
+        "unload" => run_plugin_unload(parts),
+        "show" => run_plugin_show(parts),
+        "hide" => run_plugin_hide(parts),
+        "arm" => run_plugin_arm(parts),
+        "ready" => run_plugin_ready(parts),
+        "toggle" => run_plugin_toggle(parts),
+        "preset" => run_plugin_preset(parts),
+        "param" => run_plugin_param(parts),
+        "gain" => run_plugin_gain(parts),
+        other => Err(CommandError::failed(format!(
+            "unknown plugin action: {}",
+            other
+        ))),
+    }
+}
+
 /// `plugin load <path>[,<class>] [as <name>] [auto]`
 fn run_plugin_load(parts: &[String]) -> CommandResult {
     if parts.len() < 3 {
