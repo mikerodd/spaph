@@ -134,7 +134,7 @@ PipeWire). Extra arguments are forwarded to spaph; use the environment
 variables for settings the launcher already supplies.
 
 Command-line options override the configuration file:
-`--config`, `--sample-rate`, `--buffer-size`, `--audio-device`, `--audio-backend`, `--log-level`, `--osc-port`, `--web`, `--web-port`.
+`--config`, `--script`, `--sample-rate`, `--buffer-size`, `--audio-device`, `--audio-backend`, `--log-level`, `--osc-port`, `--web`, `--web-port`.
 
 The web client files are served from `<exe>/web` by default. Set `SPAPH_WEB_DIR`
 to override that path, or set `web_dir` in `spaph.json` (relative to the config file).
@@ -180,7 +180,11 @@ Unknown keys are an error. Precedence: command line > file > default.
 ## Startup script
 
 The script is a text file with one prompt command per line. Blank lines and lines
-starting with `#` are ignored. A relative `script` path is relative to the config file.
+starting with `#` are ignored. Set it in the config with `"script"`, or pass
+`--script <FILE>` on the command line to override the config (for example to share
+one `spaph.json` between venues while choosing a per-venue script). A relative
+script path is resolved against the working directory, then the config file's
+folder.
 
 ```
 # startup.spaph

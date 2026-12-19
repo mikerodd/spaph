@@ -1375,6 +1375,36 @@ fn run_script_with_config(
 }
 
 #[test]
+fn script_flag_overrides_config_script() {
+    let dir = scratch("scriptflag");
+    // The config points at a script that would fail if it ran; --script must win.
+    std::fs::write(dir.join("cfg.spaph"), "frobnicate\n").unwrap();
+    std::fs::write(dir.join("gig.spaph"), "midi device\n").unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "cfg.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
+            "--script",
+            "gig.spaph",
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&out.stdout);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("frobnicate"), "{err}");
+    assert!(text.contains("virtual midi devices:"), "{text}");
+}
+
+#[test]
 fn midi_device_lists_default_bus_unbound() {
     // No count configured anywhere: the default is one bus, `midi1`, unbound.
     let (code, text, err) = run_script_text("vmididefault", "midi device\n");

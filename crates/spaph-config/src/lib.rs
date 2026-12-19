@@ -69,7 +69,8 @@ pub struct Config {
     pub osc: OscSettings,
     pub midi: MidiSettings,
     pub log_level: Option<String>,
-    /// Path to a script of CLI commands run at startup (relative to the config file).
+    /// Path to a script of CLI commands run at startup. Relative paths are
+    /// resolved against the working directory, then the config file's folder.
     pub script: Option<PathBuf>,
     /// Folder holding backing tracks for `backing load` (relative to the config file).
     pub backing_dir: Option<PathBuf>,
@@ -105,6 +106,7 @@ pub struct Overrides {
     pub osc_port: Option<u16>,
     pub midi_virtual_count: Option<usize>,
     pub working_dir: Option<PathBuf>,
+    pub script: Option<PathBuf>,
 }
 
 const LOG_LEVELS: [&str; 6] = ["none", "error", "warn", "info", "debug", "trace"];
@@ -191,6 +193,9 @@ pub fn apply_overrides(cfg: &mut Config, o: &Overrides) -> Result<(), ConfigErro
     }
     if let Some(v) = &o.working_dir {
         cfg.working_dir = Some(v.clone());
+    }
+    if let Some(v) = &o.script {
+        cfg.script = Some(v.clone());
     }
     Ok(())
 }
@@ -508,6 +513,17 @@ mod tests {
             err.to_string().contains("/definitely/not/here/spaph.json"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn script_cli_overrides_file() {
+        let mut cfg = parse_config(r#"{ "script": "config.spaph" }"#, &origin()).unwrap();
+        let o = Overrides {
+            script: Some(PathBuf::from("gig.spaph")),
+            ..Default::default()
+        };
+        apply_overrides(&mut cfg, &o).unwrap();
+        assert_eq!(cfg.script, Some(PathBuf::from("gig.spaph")));
     }
 
     #[test]

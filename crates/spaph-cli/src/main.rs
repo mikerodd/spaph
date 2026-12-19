@@ -182,6 +182,10 @@ struct Cli {
     #[arg(long)]
     config: Option<PathBuf>,
 
+    /// Script file to run at startup (overrides `script` in the config file)
+    #[arg(long, value_name = "FILE")]
+    script: Option<PathBuf>,
+
     /// Sample rate override (Hz)
     #[arg(long)]
     sample_rate: Option<u32>,
@@ -4396,6 +4400,7 @@ fn main() {
         osc_port: cli.osc_port,
         midi_virtual_count: cli.midi_virtual_count,
         working_dir: cli.working_dir.clone(),
+        script: cli.script.clone(),
     };
     if let Err(e) = spaph_config::apply_overrides(&mut cfg, &overrides) {
         eprintln!("error: {}", e);
@@ -4714,6 +4719,16 @@ mod tests {
         assert!(
             err.contains("[0] USB Audio A") && err.contains("[1] USB Audio B"),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn script_option_parses() {
+        use clap::Parser;
+        let cli = super::Cli::try_parse_from(["spaph", "--script", "/tmp/gig.spaph"]).unwrap();
+        assert_eq!(
+            cli.script.as_deref(),
+            Some(std::path::Path::new("/tmp/gig.spaph"))
         );
     }
 

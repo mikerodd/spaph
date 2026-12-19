@@ -5,7 +5,9 @@ per line. They are the normal way to store and recall setups.
 
 ## Running scripts
 
-- **Startup script**: set `"script": "startup.spaph"` in the config file.
+- **Startup script**: set `"script": "startup.spaph"` in the config file, or pass
+  `--script <FILE>` on the command line (overrides the config). A relative path is
+  resolved against the working directory, then the config file's folder.
 - **`exec <script> [name=value...]`**: run a script from the prompt, OSC, or another
   script. Paths are resolved relative to the executable file folder.
 - **`session load <name>`**: load a saved session, which is itself a generated script
