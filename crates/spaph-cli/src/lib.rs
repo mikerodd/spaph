@@ -2506,21 +2506,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                     "connect" => report_command(run_plugin_connect(&parts)),
                     "disconnect" => report_command(run_plugin_disconnect(&parts)),
                     "unload" => report_command(run_plugin_unload(&parts)),
-                    "show" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: plugin show <plugin_id>");
-                        } else if let Some(pid) = resolve_plugin_arg(&parts[2]) {
-                            match open_editor_window(pid) {
-                                Ok(()) => println!(
-                                    "editor opened for plugin {} (plugin hide {} closes it)",
-                                    pid, pid
-                                ),
-                                Err(e) => cmd_err!("error: {}", e),
-                            }
-                        } else {
-                            cmd_err!("invalid plugin id or alias");
-                        }
-                    }
+                    "show" => report_command(run_plugin_show(&parts)),
                     "hide" => {
                         if parts.len() < 3 {
                             cmd_err!("usage: plugin hide <plugin_id>");
@@ -2696,6 +2682,25 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin show <plugin_id>`
+fn run_plugin_show(parts: &[String]) -> CommandResult {
+    if parts.len() < 3 {
+        return Err(CommandError::failed(
+            "usage: plugin show <plugin_id>".to_string(),
+        ));
+    }
+    let Some(pid) = resolve_plugin_arg(&parts[2]) else {
+        return Err(CommandError::failed(
+            "invalid plugin id or alias".to_string(),
+        ));
+    };
+    open_editor_window(pid).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    Ok(vec![format!(
+        "editor opened for plugin {} (plugin hide {} closes it)",
+        pid, pid
+    )])
+}
+
 /// `plugin unload <plugin_id|all>`
 fn run_plugin_unload(parts: &[String]) -> CommandResult {
     if parts.len() < 3 {
