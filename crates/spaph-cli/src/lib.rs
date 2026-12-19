@@ -2505,20 +2505,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                     "list" => report_command(run_plugin_list(&parts)),
                     "connect" => report_command(run_plugin_connect(&parts)),
                     "disconnect" => report_command(run_plugin_disconnect(&parts)),
-                    "unload" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: plugin unload <plugin_id|all>");
-                        } else if parts[2] == "all" {
-                            unload_all_plugins();
-                        } else if let Some(id) = resolve_plugin_arg(&parts[2]) {
-                            match unload_plugin(id) {
-                                Ok(()) => println!("unloaded {}", id),
-                                Err(e) => cmd_err!("error: {}", e),
-                            }
-                        } else {
-                            cmd_err!("invalid plugin id or alias");
-                        }
-                    }
+                    "unload" => report_command(run_plugin_unload(&parts)),
                     "show" => {
                         if parts.len() < 3 {
                             cmd_err!("usage: plugin show <plugin_id>");
@@ -2709,6 +2696,26 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin unload <plugin_id|all>`
+fn run_plugin_unload(parts: &[String]) -> CommandResult {
+    if parts.len() < 3 {
+        return Err(CommandError::failed(
+            "usage: plugin unload <plugin_id|all>".to_string(),
+        ));
+    }
+    if parts[2] == "all" {
+        unload_all_plugins();
+        return Ok(Vec::new());
+    }
+    let Some(id) = resolve_plugin_arg(&parts[2]) else {
+        return Err(CommandError::failed(
+            "invalid plugin id or alias".to_string(),
+        ));
+    };
+    unload_plugin(id).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    Ok(vec![format!("unloaded {}", id)])
+}
+
 /// `plugin disconnect <target>`
 fn run_plugin_disconnect(parts: &[String]) -> CommandResult {
     if parts.len() != 3 {
