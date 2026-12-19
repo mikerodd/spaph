@@ -2832,7 +2832,6 @@ dependencies = [
 name = "spaph-midi-router"
 version = "0.13.0"
 dependencies = [
- "spaph-audio",
  "spaph-midi",
  "spaph-types",
 ]
