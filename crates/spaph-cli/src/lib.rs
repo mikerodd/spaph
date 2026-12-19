@@ -2241,14 +2241,7 @@ pub(crate) fn unload_plugin(id: u32) -> std::result::Result<(), String> {
         mgr.unload(id).map_err(|e| e.to_string())?;
     }
     spaph_audio::detach(id);
-    sync_links();
     Ok(())
-}
-
-/// Push the current plugin links to the audio graph.
-fn sync_links() {
-    let links = manager().lock().unwrap().links();
-    spaph_audio::set_links(&links);
 }
 
 /// Add plugin `id` to the audio graph without mixing it to the output (it only feeds others).
@@ -2275,7 +2268,6 @@ fn connect_plugins(src: u32, dst: u32) -> std::result::Result<(), String> {
         .map_err(|e| e.to_string())?;
     attach_to_graph(src);
     attach_to_graph(dst);
-    sync_links();
     Ok(())
 }
 
@@ -2286,7 +2278,6 @@ fn disconnect_plugin(dst: u32) -> std::result::Result<(), String> {
         .unwrap()
         .disconnect(dst)
         .map_err(|e| e.to_string())?;
-    sync_links();
     Ok(())
 }
 
@@ -2319,7 +2310,6 @@ fn unload_all_plugins() -> CommandResult {
             let _ = spaph_audio::disarm(id);
             let _ = close_editor_window(id);
         }
-        sync_links();
         out.line(format!("moved {} plugin(s) to pool", moved));
         return out.finish();
     }
@@ -2807,7 +2797,6 @@ fn run_plugin_toggle(parts: &[String]) -> CommandResult {
     drop(mgr);
     res.map_err(|e| CommandError::failed(format!("error: {}", e)))?;
     if target != "armed" {
-        sync_links();
         let _ = spaph_audio::disarm(pid);
         disconnect_plugin_routes(pid);
         let _ = close_editor_window(pid);
@@ -2832,7 +2821,6 @@ fn run_plugin_ready(parts: &[String]) -> CommandResult {
     let res = mgr.ready(pid);
     drop(mgr);
     res.map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-    sync_links();
     let _ = spaph_audio::disarm(pid);
     disconnect_plugin_routes(pid);
     if !keep_editor {
@@ -3915,7 +3903,12 @@ fn run_shell(osc_port: u16) {
 static MANAGER: std::sync::OnceLock<std::sync::Mutex<PluginManager>> = std::sync::OnceLock::new();
 
 pub(crate) fn manager() -> &'static std::sync::Mutex<PluginManager> {
-    MANAGER.get_or_init(|| std::sync::Mutex::new(PluginManager::new()))
+    MANAGER.get_or_init(|| {
+        let mut mgr = PluginManager::new();
+        // The manager owns the authoritative links; keep the audio graph snapshot in step.
+        mgr.set_link_listener(spaph_audio::set_links);
+        std::sync::Mutex::new(mgr)
+    })
 }
 
 /// Load the configuration: `--config` if given (must exist), else `config/spaph.json`

@@ -78,6 +78,9 @@ pub struct PluginManager {
     next_id: AtomicU32,
     /// Pool stacks keyed by plugin identity. IDs are for instances currently in the pool.
     pool: HashMap<PluginIdentity, Vec<u32>>,
+    /// Notified with the current links after any mutation, so derived views (the audio
+    /// graph snapshot) cannot drift from the manager's authoritative link state.
+    link_listener: Option<std::sync::Arc<dyn Fn(&[(u32, u32)]) + Send + Sync>>,
 }
 
 impl PluginManager {
@@ -86,6 +89,20 @@ impl PluginManager {
             plugins: Vec::new(),
             next_id: AtomicU32::new(1),
             pool: HashMap::new(),
+            link_listener: None,
+        }
+    }
+
+    pub fn set_link_listener(
+        &mut self,
+        listener: impl Fn(&[(u32, u32)]) + Send + Sync + 'static,
+    ) {
+        self.link_listener = Some(std::sync::Arc::new(listener));
+    }
+
+    fn notify_link_listener(&self) {
+        if let Some(listener) = &self.link_listener {
+            listener(&self.links());
         }
     }
 
@@ -167,6 +184,7 @@ impl PluginManager {
                 p.input_from = None;
             }
         }
+        self.notify_link_listener();
         Ok(())
     }
 
@@ -268,8 +286,10 @@ impl PluginManager {
                 };
                 self.pool.entry(identity).or_default().push(id_copy);
             }
+            self.notify_link_listener();
             return Ok(());
         }
+        self.notify_link_listener();
         Ok(())
     }
 
@@ -336,6 +356,7 @@ impl PluginManager {
             cur = self.plugins[self.position_of(id).unwrap()].input_from;
         }
         self.plugins[dst].input_from = Some(source);
+        self.notify_link_listener();
         Ok(())
     }
 
@@ -350,6 +371,7 @@ impl PluginManager {
                 target
             )));
         }
+        self.notify_link_listener();
         Ok(())
     }
 
@@ -474,7 +496,9 @@ impl PluginManager {
     /// Dropping a plugin runs its full VST3/VST2 teardown.
     pub fn take_all(&mut self) -> Vec<LoadedPlugin> {
         self.pool.clear();
-        std::mem::take(&mut self.plugins)
+        let plugins = std::mem::take(&mut self.plugins);
+        self.notify_link_listener();
+        plugins
     }
 
     /// Reset the id counter to 1 when no plugins remain. Used after `plugin unload all`
@@ -901,6 +925,34 @@ mod tests {
         mgr.ready(a).unwrap();
         assert_eq!(mgr.input_source(b), None);
         assert!(mgr.links().is_empty());
+    }
+
+    #[test]
+    fn link_listener_sees_every_link_change() {
+        let mut mgr = PluginManager::new();
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<Vec<(u32, u32)>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_clone = seen.clone();
+        mgr.set_link_listener(move |links| seen_clone.lock().unwrap().push(links.to_vec()));
+        let a = insert_mock(&mut mgr);
+        let b = insert_mock(&mut mgr);
+        mgr.connect(a, b).unwrap();
+        mgr.disconnect(b).unwrap();
+        mgr.connect(a, b).unwrap();
+        mgr.ready(a).unwrap();
+        mgr.connect(a, b).unwrap();
+        mgr.unload(a).unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                vec![(b, a)],
+                vec![],
+                vec![(b, a)],
+                vec![],
+                vec![(b, a)],
+                vec![],
+            ]
+        );
     }
 
     #[test]
