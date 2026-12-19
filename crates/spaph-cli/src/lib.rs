@@ -3095,40 +3095,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                 }
             }
         }
-        "scene" => {
-            if parts.len() < 2 {
-                cmd_err!("usage: scene <start|end|list> ...");
-            } else {
-                match parts[1].as_str() {
-                    "start" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: scene start <manifest>");
-                        } else {
-                            let manifest = resolve_against_working_dir(Path::new(&parts[2]));
-                            match scene_start(&manifest) {
-                                Ok(()) => println!("scene started"),
-                                Err(e) => cmd_err!("error: {}", e),
-                            }
-                        }
-                    }
-                    "end" => {
-                        scene_end();
-                        println!("scene ended");
-                    }
-                    "list" => {
-                        let sessions = SCENE_SESSIONS.lock().unwrap();
-                        if sessions.is_empty() {
-                            println!("(no active scene)");
-                        } else {
-                            for s in sessions.iter() {
-                                println!("  {}", s.display());
-                            }
-                        }
-                    }
-                    other => cmd_err!("unknown scene action: {}", other),
-                }
-            }
-        }
+        "scene" => report_command(run_scene(&parts)),
         "session" => report_command(run_session(&parts)),
         "backing" => report_command(backing_command(&parts)),
         "quit" | "exit" => {
@@ -3143,6 +3110,46 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `scene <start|end|list> ...`
+fn run_scene(parts: &[String]) -> CommandResult {
+    if parts.len() < 2 {
+        return Err(CommandError::failed(
+            "usage: scene <start|end|list> ...".to_string(),
+        ));
+    }
+    match parts[1].as_str() {
+        "start" => {
+            if parts.len() < 3 {
+                return Err(CommandError::failed(
+                    "usage: scene start <manifest>".to_string(),
+                ));
+            }
+            let manifest = resolve_against_working_dir(Path::new(&parts[2]));
+            scene_start(&manifest).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            Ok(vec!["scene started".to_string()])
+        }
+        "end" => {
+            scene_end();
+            Ok(vec!["scene ended".to_string()])
+        }
+        "list" => {
+            let sessions = SCENE_SESSIONS.lock().unwrap();
+            if sessions.is_empty() {
+                Ok(vec!["(no active scene)".to_string()])
+            } else {
+                Ok(sessions
+                    .iter()
+                    .map(|s| format!("  {}", s.display()))
+                    .collect())
+            }
+        }
+        other => Err(CommandError::failed(format!(
+            "unknown scene action: {}",
+            other
+        ))),
+    }
+}
+
 /// `session <save|overwrite|load> ...`
 fn run_session(parts: &[String]) -> CommandResult {
     if parts.len() < 2 {
