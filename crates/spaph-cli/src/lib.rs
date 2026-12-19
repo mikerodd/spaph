@@ -2439,7 +2439,10 @@ pub(crate) fn run_line(line: &str) -> bool {
         "quit" | "exit" => {
             return false;
         }
-        other => cmd_err!("unknown command: {}", other),
+        other => report_command(Err(CommandError::failed(format!(
+            "unknown command: {}",
+            other
+        )))),
     }
     true
 }
