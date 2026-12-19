@@ -2504,12 +2504,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                             cmd_err!("error: {}", e);
                         }
                     }
-                    "available" => {
-                        let pattern = parts.get(2).map(|s| s.as_str());
-                        if let Err(e) = list_available(pattern) {
-                            cmd_err!("error: {}", e);
-                        }
-                    }
+                    "available" => report_command(run_plugin_available(&parts)),
                     "fav" => {
                         if parts.len() < 3 {
                             cmd_err!("usage: plugin fav <add|remove|list> ...");
@@ -2984,6 +2979,13 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin available [pattern]`
+fn run_plugin_available(parts: &[String]) -> CommandResult {
+    let pattern = parts.get(2).map(|s| s.as_str());
+    list_available(pattern).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    Ok(Vec::new())
+}
+
 /// `plugin classes <path>`
 fn run_plugin_classes(parts: &[String]) -> CommandResult {
     if parts.len() < 3 {
