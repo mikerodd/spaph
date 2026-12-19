@@ -95,6 +95,7 @@ impl AppState {
         self.config_dir.get().and_then(|d| d.clone())
     }
 
+    #[cfg(feature = "web")]
     pub(crate) fn config_file(&self) -> Option<PathBuf> {
         self.config_file.get().and_then(|p| p.clone())
     }

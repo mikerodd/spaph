@@ -5,6 +5,7 @@ mod catalog;
 mod command;
 mod console;
 mod dispatch;
+mod grammar;
 mod help;
 mod plugin;
 mod midi;

@@ -242,6 +242,35 @@ pub(crate) fn unload_all_plugins() -> CommandResult {
 }
 
 /// `plugin <load|list|unload|show|hide|connect|disconnect|preset|param|volume|...> ...`
+/// `plugin` subcommands and their handlers.
+pub(crate) const ACTIONS: &[(&str, crate::dispatch::CommandHandler)] = &[
+    ("load", run_plugin_load),
+    ("classes", run_plugin_classes),
+    ("scan", run_plugin_scan),
+    ("available", run_plugin_available),
+    ("fav", run_plugin_fav),
+    ("list", run_plugin_list),
+    ("connect", run_plugin_connect),
+    ("disconnect", run_plugin_disconnect),
+    ("unload", run_plugin_unload),
+    ("show", run_plugin_show),
+    ("hide", run_plugin_hide),
+    ("arm", run_plugin_arm),
+    ("ready", run_plugin_ready),
+    ("toggle", run_plugin_toggle),
+    ("preset", run_plugin_preset),
+    ("param", run_plugin_param),
+    ("gain", run_plugin_gain),
+];
+
+/// The handler for a `plugin` subcommand, if it is one.
+pub(crate) fn action_handler(name: &str) -> Option<crate::dispatch::CommandHandler> {
+    ACTIONS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, handler)| *handler)
+}
+
 pub(crate) fn run_plugin(parts: &[String]) -> CommandResult {
     if parts.len() < 2 {
         return Err(CommandError::failed(
@@ -249,27 +278,11 @@ pub(crate) fn run_plugin(parts: &[String]) -> CommandResult {
                 .to_string(),
         ));
     }
-    match parts[1].as_str() {
-        "load" => run_plugin_load(parts),
-        "classes" => run_plugin_classes(parts),
-        "scan" => run_plugin_scan(),
-        "available" => run_plugin_available(parts),
-        "fav" => run_plugin_fav(parts),
-        "list" => run_plugin_list(parts),
-        "connect" => run_plugin_connect(parts),
-        "disconnect" => run_plugin_disconnect(parts),
-        "unload" => run_plugin_unload(parts),
-        "show" => run_plugin_show(parts),
-        "hide" => run_plugin_hide(parts),
-        "arm" => run_plugin_arm(parts),
-        "ready" => run_plugin_ready(parts),
-        "toggle" => run_plugin_toggle(parts),
-        "preset" => run_plugin_preset(parts),
-        "param" => run_plugin_param(parts),
-        "gain" => run_plugin_gain(parts),
-        other => Err(CommandError::failed(format!(
+    match action_handler(&parts[1]) {
+        Some(handler) => handler(parts),
+        None => Err(CommandError::failed(format!(
             "unknown plugin action: {}",
-            other
+            parts[1]
         ))),
     }
 }
@@ -790,7 +803,7 @@ pub(crate) fn run_plugin_fav(parts: &[String]) -> CommandResult {
 }
 
 /// `plugin scan`
-pub(crate) fn run_plugin_scan() -> CommandResult {
+pub(crate) fn run_plugin_scan(_parts: &[String]) -> CommandResult {
     let out = scan_plugins().map_err(|e| CommandError::failed(format!("error: {}", e)))?;
     out.finish()
 }

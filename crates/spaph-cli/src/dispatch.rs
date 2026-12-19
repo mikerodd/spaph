@@ -30,29 +30,45 @@ pub(crate) fn split_args(line: &str) -> Vec<String> {
     out
 }
 
+/// A top-level console command handler.
+pub(crate) type CommandHandler = fn(&[String]) -> CommandResult;
+
+/// Top-level commands. `quit`/`exit` are handled by `run_line` because they end the loop.
+pub(crate) const COMMANDS: &[(&str, CommandHandler)] = &[
+    ("help", run_help),
+    ("plugin", run_plugin),
+    ("midi", run_midi),
+    ("audio", run_audio),
+    ("disconnect", run_disconnect),
+    ("backend", run_backend),
+    ("exec", run_exec),
+    ("scene", run_scene),
+    ("session", run_session),
+    ("backing", backing_command),
+];
+
+/// The handler for a top-level command, if it is one.
+pub(crate) fn command_handler(name: &str) -> Option<CommandHandler> {
+    COMMANDS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, handler)| *handler)
+}
+
 pub(crate) fn run_line(line: &str) -> bool {
     let parts = split_args(line);
     if parts.is_empty() {
         return true;
     }
     match parts[0].as_str() {
-        "help" => report_command(run_help(&parts)),
-        "plugin" => report_command(run_plugin(&parts)),
-        "midi" => report_command(run_midi(&parts)),
-        "audio" => report_command(run_audio(&parts)),
-        "disconnect" => report_command(run_disconnect(&parts)),
-        "backend" => report_command(run_backend(&parts)),
-        "exec" => report_command(run_exec(&parts)),
-        "scene" => report_command(run_scene(&parts)),
-        "session" => report_command(run_session(&parts)),
-        "backing" => report_command(backing_command(&parts)),
-        "quit" | "exit" => {
-            return false;
-        }
-        other => report_command(Err(CommandError::failed(format!(
-            "unknown command: {}",
-            other
-        )))),
+        "quit" | "exit" => return false,
+        other => match command_handler(other) {
+            Some(handler) => report_command(handler(&parts)),
+            None => report_command(Err(CommandError::failed(format!(
+                "unknown command: {}",
+                other
+            )))),
+        },
     }
     true
 }
@@ -118,18 +134,17 @@ pub(crate) fn run_help(parts: &[String]) -> CommandResult {
     let topic = parts.get(1).map(String::as_str);
     match topic {
         None => Ok(help::print_help().to_output()),
-        Some("all") => Ok(help::print_help_all().to_output()),
-        Some("plugin" | "plugins") => Ok(help::print_help_plugin().to_output()),
-        Some("midi") => Ok(help::print_help_midi().to_output()),
-        Some("audio") => Ok(help::print_help_audio().to_output()),
-        Some("backing") => Ok(help::print_help_backing().to_output()),
-        Some("session") => Ok(help::print_help_session().to_output()),
-        Some("disconnect") => Ok(help::print_help_disconnect().to_output()),
-        Some("exec") => Ok(help::print_help_exec().to_output()),
-        Some(other) => Err(CommandError::failed(format!(
-            "unknown help topic: {} (try: plugin, midi, audio, backing, session, disconnect, exec, all)",
-            other
-        ))),
+        Some(name) => {
+            let name = if name == "plugins" { "plugin" } else { name };
+            match help::render_topic(name) {
+                Some(lines) => Ok(lines.to_output()),
+                None => Err(CommandError::failed(format!(
+                    "unknown help topic: {} (try: {})",
+                    name,
+                    crate::grammar::topic_names()
+                ))),
+            }
+        }
     }
 }
 
