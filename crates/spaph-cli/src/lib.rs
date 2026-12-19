@@ -2660,87 +2660,7 @@ pub(crate) fn run_line(line: &str) -> bool {
                         }
                     }
                     "preset" => report_command(run_plugin_preset(&parts)),
-                    "param" => {
-                        if parts.len() < 3 {
-                            cmd_err!("usage: plugin param <list|get|set> ...");
-                        } else {
-                            match parts[2].as_str() {
-                                "list" => {
-                                    if parts.len() < 4 {
-                                        cmd_err!("usage: plugin param list <plugin_id>");
-                                    } else if let Some(pid) = resolve_plugin_arg(&parts[3]) {
-                                        let mgr = manager().lock().unwrap();
-                                        let inst = mgr.get_instance(pid);
-                                        drop(mgr);
-                                        if let Some(inst) = inst {
-                                            let inst = inst.lock().unwrap();
-                                            let info = inst.info();
-                                            for p in &info.params {
-                                                let val = inst.get_param(p.index);
-                                                let name = inst.param_name(p.index);
-                                                println!(
-                                                    "  [{}] {} = {:.4} (range {}..{})",
-                                                    p.index, name, val, p.min, p.max
-                                                );
-                                            }
-                                        } else {
-                                            cmd_err!("plugin {} not found", pid);
-                                        }
-                                    } else {
-                                        cmd_err!("invalid plugin id or alias");
-                                    }
-                                }
-                                "get" => {
-                                    if parts.len() < 5 {
-                                        cmd_err!("usage: plugin param get <plugin_id> <index>");
-                                    } else if let (Some(pid), Ok(idx)) =
-                                        (resolve_plugin_arg(&parts[3]), parts[4].parse::<u32>())
-                                    {
-                                        let mgr = manager().lock().unwrap();
-                                        let inst = mgr.get_instance(pid);
-                                        drop(mgr);
-                                        if let Some(inst) = inst {
-                                            let inst = inst.lock().unwrap();
-                                            let val = inst.get_param(idx);
-                                            println!("{}", val);
-                                        } else {
-                                            cmd_err!("plugin {} not found", pid);
-                                        }
-                                    } else {
-                                        cmd_err!("invalid ids");
-                                    }
-                                }
-                                "set" => {
-                                    if parts.len() < 6 {
-                                        cmd_err!(
-                                            "usage: plugin param set <plugin_id> <index> <value>"
-                                        );
-                                    } else if let (Some(pid), Ok(idx), Ok(val)) = (
-                                        resolve_plugin_arg(&parts[3]),
-                                        parts[4].parse::<u32>(),
-                                        parts[5].parse::<f32>(),
-                                    ) {
-                                        let mgr = manager().lock().unwrap();
-                                        let inst = mgr.get_instance(pid);
-                                        drop(mgr);
-                                        if let Some(inst) = inst {
-                                            let mut inst = inst.lock().unwrap();
-                                            inst.set_param(idx, val as f64);
-                                            println!(
-                                                "set param {} = {} for plugin {}",
-                                                idx, val, pid
-                                            );
-                                        } else {
-                                            cmd_err!("plugin {} not found", pid);
-                                        }
-                                    } else {
-                                        cmd_err!("invalid args");
-                                    }
-                                }
-                                other => cmd_err!("unknown param action: {}", other),
-                            }
-                        }
-                    }
+                    "param" => report_command(run_plugin_param(&parts)),
                     "gain" => {
                         if parts.len() < 4 {
                             cmd_err!("usage: plugin gain <plugin_id> <level>");
@@ -2828,6 +2748,107 @@ pub(crate) fn run_line(line: &str) -> bool {
 ///
 /// `backing load <name>`, `play`, `pause`, `stop`, `begin`, `unload`, `seek <seconds>`,
 /// `gain <dB>` (absolute), and `backing` alone for status.
+/// `plugin param <list|get|set> ...`
+fn run_plugin_param(parts: &[String]) -> CommandResult {
+    if parts.len() < 3 {
+        return Err(CommandError::failed(
+            "usage: plugin param <list|get|set> ...".to_string(),
+        ));
+    }
+    match parts[2].as_str() {
+        "list" => {
+            if parts.len() < 4 {
+                return Err(CommandError::failed(
+                    "usage: plugin param list <plugin_id>".to_string(),
+                ));
+            }
+            let Some(pid) = resolve_plugin_arg(&parts[3]) else {
+                return Err(CommandError::failed(
+                    "invalid plugin id or alias".to_string(),
+                ));
+            };
+            let mgr = manager().lock().unwrap();
+            let inst = mgr.get_instance(pid);
+            drop(mgr);
+            let Some(inst) = inst else {
+                return Err(CommandError::failed(format!(
+                    "plugin {} not found",
+                    pid
+                )));
+            };
+            let inst = inst.lock().unwrap();
+            let info = inst.info();
+            let mut out = Vec::new();
+            for p in &info.params {
+                let val = inst.get_param(p.index);
+                let name = inst.param_name(p.index);
+                out.push(format!(
+                    "  [{}] {} = {:.4} (range {}..{})",
+                    p.index, name, val, p.min, p.max
+                ));
+            }
+            Ok(out)
+        }
+        "get" => {
+            if parts.len() < 5 {
+                return Err(CommandError::failed(
+                    "usage: plugin param get <plugin_id> <index>".to_string(),
+                ));
+            }
+            let (Some(pid), Ok(idx)) =
+                (resolve_plugin_arg(&parts[3]), parts[4].parse::<u32>())
+            else {
+                return Err(CommandError::failed("invalid ids".to_string()));
+            };
+            let mgr = manager().lock().unwrap();
+            let inst = mgr.get_instance(pid);
+            drop(mgr);
+            let Some(inst) = inst else {
+                return Err(CommandError::failed(format!(
+                    "plugin {} not found",
+                    pid
+                )));
+            };
+            let inst = inst.lock().unwrap();
+            let val = inst.get_param(idx);
+            Ok(vec![format!("{}", val)])
+        }
+        "set" => {
+            if parts.len() < 6 {
+                return Err(CommandError::failed(
+                    "usage: plugin param set <plugin_id> <index> <value>".to_string(),
+                ));
+            }
+            let (Some(pid), Ok(idx), Ok(val)) = (
+                resolve_plugin_arg(&parts[3]),
+                parts[4].parse::<u32>(),
+                parts[5].parse::<f32>(),
+            ) else {
+                return Err(CommandError::failed("invalid args".to_string()));
+            };
+            let mgr = manager().lock().unwrap();
+            let inst = mgr.get_instance(pid);
+            drop(mgr);
+            let Some(inst) = inst else {
+                return Err(CommandError::failed(format!(
+                    "plugin {} not found",
+                    pid
+                )));
+            };
+            let mut inst = inst.lock().unwrap();
+            inst.set_param(idx, val as f64);
+            Ok(vec![format!(
+                "set param {} = {} for plugin {}",
+                idx, val, pid
+            )])
+        }
+        other => Err(CommandError::failed(format!(
+            "unknown param action: {}",
+            other
+        ))),
+    }
+}
+
 /// `plugin preset <list|select|scan|load|save> ...`
 fn run_plugin_preset(parts: &[String]) -> CommandResult {
     if parts.len() < 3 {
