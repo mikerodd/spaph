@@ -1,0 +1,37 @@
+@charset "UTF-8";
+/*
+ * This file is part of AUX.
+ *
+ * AUX is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ *
+ * AUX is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General
+ * Public License along with this program; if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA  02110-1301  USA
+ */
+
+/*
+ * This is the default AUX theme without any variables set but including
+ * the definitions where the variables are used. Use it if you're
+ * generally happy with the AUX layout but you don't want to overwrite
+ * every single variable manually. This file includes all fonts needed
+ * for basic interfaces, not including variants like bold or italic.
+ */
+
+@import './essentials.css';
+@import './basic_definitions.css';
+@import './style_definitions.css';
+
+@import './fonts/Oswald-Regular.css';
+@import './fonts/PragatiNarrow-Regular.css';
+
+@import './fonts/AUXIcons.css';
+@import './fonts/AUXShapes.css';

@@ -496,4 +496,25 @@ async fn serves_web_client_static_files() {
         .await
         .unwrap();
     assert!(css.contains(".panel"));
+
+    let demo = client
+        .get("http://127.0.0.1:18192/aux-demo.html")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(demo.contains("aux-valueknob"));
+    assert!(demo.contains("aux-levelmeter"));
+
+    let aux = client
+        .get("http://127.0.0.1:18192/vendor/aux/src/index.sideeffects.js")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(aux.contains("components.registration"));
 }

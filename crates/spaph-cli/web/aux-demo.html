@@ -1,0 +1,206 @@
+<!-- AUX widgets 1.4.9 (GPL-3.0), vendored under vendor/aux. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>spaph AUX portrait demo</title>
+  <link rel="stylesheet" href="/vendor/aux/styles/default.css">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #10141a;
+      --panel: #191f28;
+      --panel-2: #202834;
+      --text: #e8edf4;
+      --muted: #93a1b3;
+      --accent: #f0a33a;
+      --ok: #5fd18c;
+      --line: #2d3746;
+    }
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at 50% 0%, #1c2633 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      padding: calc(10px + env(safe-area-inset-top)) 10px
+               calc(10px + env(safe-area-inset-bottom));
+    }
+    .shell { max-width: 560px; margin: 0 auto; }
+    header {
+      display: flex; align-items: baseline; justify-content: space-between;
+      gap: 10px; margin: 4px 2px 12px;
+    }
+    h1 { font-size: 1.15rem; margin: 0; letter-spacing: .02em; }
+    .muted { color: var(--muted); font-size: .82rem; }
+    .tabs {
+      display: flex; gap: 6px; overflow-x: auto; padding-bottom: 8px;
+      -webkit-overflow-scrolling: touch;
+    }
+    .tab {
+      flex: 1 0 auto; min-height: 44px; padding: 0 14px; border-radius: 10px;
+      border: 1px solid var(--line); background: var(--panel); color: var(--muted);
+      font: inherit; font-weight: 600;
+    }
+    .tab.active { color: #161a20; background: var(--accent); border-color: var(--accent); }
+    .panel {
+      background: linear-gradient(180deg, var(--panel-2), var(--panel));
+      border: 1px solid var(--line); border-radius: 14px; padding: 12px;
+      margin-top: 10px;
+    }
+    .meters {
+      display: flex; justify-content: center; gap: 18px; height: 220px;
+      padding: 6px 0 2px;
+    }
+    .meter-wrap { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 54px; }
+    aux-levelmeter { width: 44px; height: 170px; }
+    .knobs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 8px; }
+    aux-valueknob { width: 100%; height: 142px; }
+    .readouts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
+    aux-label { display: block; }
+    .status { margin-top: 8px; min-height: 24px; }
+    .info { display: grid; gap: 8px; }
+    .info aux-label { padding: 8px 10px; background: #141a22; border-radius: 8px; border: 1px solid var(--line); }
+    .pill { color: #161a20; background: var(--ok); padding: 2px 8px; border-radius: 999px; font-size: .75rem; font-weight: 700; }
+    @media (min-width: 420px) {
+      .knobs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .readouts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body x-data="{ tab: 'mix' }">
+  <div class="shell">
+    <header>
+      <div>
+        <h1>AUX Portrait Demo</h1>
+        <div class="muted">spaph · touch-friendly widgets</div>
+      </div>
+      <span class="pill" x-text="tab"></span>
+    </header>
+
+    <nav class="tabs" aria-label="Demo sections">
+      <button class="tab" :class="{ active: tab === 'mix' }"
+              @click="tab = 'mix'; rescaleAux()">Mix</button>
+      <button class="tab" :class="{ active: tab === 'synth' }"
+              @click="tab = 'synth'; rescaleAux()">Synth</button>
+      <button class="tab" :class="{ active: tab === 'info' }"
+              @click="tab = 'info'; rescaleAux()">Info</button>
+    </nav>
+
+    <section class="panel" x-show="tab === 'mix'">
+      <div class="meters">
+        <div class="meter-wrap">
+          <span class="muted">L</span>
+          <aux-levelmeter id="meter-l"></aux-levelmeter>
+          <aux-label id="meter-l-text" class="muted"></aux-label>
+        </div>
+        <div class="meter-wrap">
+          <span class="muted">R</span>
+          <aux-levelmeter id="meter-r"></aux-levelmeter>
+          <aux-label id="meter-r-text" class="muted"></aux-label>
+        </div>
+      </div>
+      <div class="knobs">
+        <aux-valueknob id="gain" data-label="Gain" data-min="-60" data-max="12" data-value="-6" data-unit="dB"></aux-valueknob>
+        <aux-valueknob id="pan" data-label="Pan" data-min="-1" data-max="1" data-value="0" data-unit=""></aux-valueknob>
+        <aux-valueknob id="drive" data-label="Drive" data-min="0" data-max="100" data-value="24" data-unit="%"></aux-valueknob>
+        <aux-valueknob id="mix" data-label="Mix" data-min="0" data-max="100" data-value="42" data-unit="%"></aux-valueknob>
+        <aux-valueknob id="tone" data-label="Tone" data-min="-12" data-max="12" data-value="3" data-unit="dB"></aux-valueknob>
+        <aux-valueknob id="space" data-label="Space" data-min="0" data-max="100" data-value="18" data-unit="%"></aux-valueknob>
+      </div>
+      <div class="status">
+        <aux-label id="last-change" class="muted">Move a knob or watch the meters.</aux-label>
+      </div>
+    </section>
+
+    <section class="panel" x-show="tab === 'synth'">
+      <div class="knobs">
+        <aux-valueknob id="attack" data-label="Attack" data-min="0" data-max="5" data-value="0.2" data-unit="s"></aux-valueknob>
+        <aux-valueknob id="decay" data-label="Decay" data-min="0" data-max="5" data-value="1.4" data-unit="s"></aux-valueknob>
+        <aux-valueknob id="cutoff" data-label="Cutoff" data-min="0" data-max="100" data-value="62" data-unit="%"></aux-valueknob>
+      </div>
+      <div class="readouts">
+        <aux-value id="synth-value"></aux-value>
+      </div>
+      <div class="status">
+        <aux-label id="synth-text" class="muted">Shape the envelope.</aux-label>
+      </div>
+    </section>
+
+    <section class="panel" x-show="tab === 'info'">
+      <div class="info">
+        <aux-label id="info-host">Server: this spaph instance</aux-label>
+        <aux-label id="info-api">API: /api/v1</aux-label>
+        <aux-label id="info-note">AUX components: knobs, meters, labels, values.</aux-label>
+        <aux-value id="info-clock"></aux-value>
+      </div>
+    </section>
+  </div>
+
+  <script src="/vendor/alpine.min.js" defer></script>
+  <script type="module">
+    import '/vendor/aux/src/index.sideeffects.js';
+
+    const widget = id => document.getElementById(id)?.auxWidget;
+    const label = (id, text) => widget(id)?.set('label', text);
+
+    window.rescaleAux = () => setTimeout(() => {
+      document.querySelectorAll('aux-valueknob, aux-levelmeter, aux-label, aux-value')
+        .forEach(el => el.auxWidget?.invalidateAll?.());
+    }, 30);
+
+    function setupKnob(id) {
+      const el = document.getElementById(id);
+      const w = el?.auxWidget;
+      if (!w) return;
+      const min = Number(el.dataset.min);
+      const max = Number(el.dataset.max);
+      const unit = el.dataset.unit || '';
+      w.set('min', min);
+      w.set('max', max);
+      w.set('value', Number(el.dataset.value));
+      w.set('label', el.dataset.label || id);
+      w.value?.set('format', v => `${Number(v).toFixed(unit === '' ? 2 : 1)} ${unit}`.trim());
+      w.on('useraction', (key, value) => {
+        if (key !== 'value') return;
+        const text = `${el.dataset.label}: ${Number(value).toFixed(2)} ${unit}`.trim();
+        label('last-change', text);
+      });
+    }
+
+    function setupMeter(id) {
+      const w = widget(id);
+      if (!w) return;
+      w.set('min', -60);
+      w.set('max', 0);
+      w.set('value', -24);
+      w.set('background', '#2b3440');
+      w.set('foreground', '#f0a33a');
+    }
+
+    ['gain','pan','drive','mix','tone','space','attack','decay','cutoff']
+      .forEach(setupKnob);
+    ['meter-l','meter-r'].forEach(setupMeter);
+
+    const synthValue = widget('synth-value');
+    synthValue?.set('value', 0.62);
+    synthValue?.set('format', v => `${Math.round(Number(v) * 100)} %`);
+
+    let phase = 0;
+    setInterval(() => {
+      phase += 0.08;
+      const l = -26 + 11 * Math.sin(phase) + Math.random() * 4;
+      const r = -28 + 9 * Math.sin(phase + 1.7) + Math.random() * 4;
+      widget('meter-l')?.set('value', l);
+      widget('meter-r')?.set('value', r);
+      label('meter-l-text', `${l.toFixed(1)} dB`);
+      label('meter-r-text', `${r.toFixed(1)} dB`);
+      widget('info-clock')?.set('value', Date.now() / 1000);
+    }, 120);
+
+    widget('info-clock')?.set('format', v => new Date(Number(v) * 1000).toLocaleTimeString());
+  </script>
+</body>
+</html>
