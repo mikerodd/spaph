@@ -497,6 +497,18 @@ unsafe extern "system" fn report_crash(
 /// `None` for local builds.
 const BUILD_NUMBER: Option<&str> = option_env!("SPAPH_BUILD_NUMBER");
 
+/// The startup banner: the release version, and the CI build number when there is one.
+fn banner(build: Option<&str>) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match build {
+        Some(n) => format!(
+            "Simple Portable Audio Plugin Host - v{} - Build {}",
+            version, n
+        ),
+        None => format!("Simple Portable Audio Plugin Host - v{} - Debug build", version),
+    }
+}
+
 pub(crate) fn run_main() {
     #[cfg(windows)]
     unsafe {
@@ -504,10 +516,7 @@ pub(crate) fn run_main() {
     }
     state::runtime().set_console_thread(std::thread::current().id());
     // Startup banner (also shown for --help).
-    match BUILD_NUMBER {
-        Some(n) => eprintln!("Simple Portable Audio Plugin Host - Build {}", n),
-        None => eprintln!("Simple Portable Audio Plugin Host - Debug build"),
-    }
+    eprintln!("{}", banner(BUILD_NUMBER));
     let cli = Cli::parse();
     // Working directory: --working-dir / config takes precedence over the executable's
     // directory, so relative paths in scripts, sessions and scenes can be anchored to a
@@ -605,6 +614,26 @@ pub(crate) fn run_main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banner_shows_version_and_build() {
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            banner(Some("103")),
+            format!(
+                "Simple Portable Audio Plugin Host - v{} - Build 103",
+                version
+            )
+        );
+        assert_eq!(
+            banner(None),
+            format!(
+                "Simple Portable Audio Plugin Host - v{} - Debug build",
+                version
+            )
+        );
+    }
+
     #[test]
     fn script_option_parses() {
         use clap::Parser;
