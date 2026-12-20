@@ -92,6 +92,8 @@ pub fn scene_start(
     *crate::scene().sessions() = sessions;
     *crate::scene().manifest_dir() = Some(std::fs::canonicalize(manifest_dir).unwrap_or_else(|_| manifest_dir.to_path_buf()));
     crate::scene().set_active(true);
+    crate::performance().set_session(None);
+    crate::performance().set_scene(Some(crate::scenes::scene_from_path(&manifest)));
     Ok(())
 }
 
@@ -145,5 +147,6 @@ pub fn scene_end(mut close_editor: impl FnMut(u32)) {
     crate::scene().set_active(false);
     crate::scene().clear();
     *crate::scene().manifest_dir() = None;
+    crate::performance().clear_scene();
 }
 

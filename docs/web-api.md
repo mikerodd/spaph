@@ -74,6 +74,19 @@ and editor windows. That keeps a plugin loaded from the web behaving like one lo
 Scripts come from `script_dirs`; scenes come from `scene_dirs` and match
 `*.scene.json`. IDs are opaque; filesystem paths are not returned.
 
+### Status and performance
+
+| Method | Path | Request | `data` |
+|---|---|---|---|
+| GET | `/api/v1/status` | - | active rig/scene/session, audio output, MIDI bindings |
+| GET | `/api/v1/sessions` | - | session catalog with `scenes`, `loadable`, `reason` |
+| POST | `/api/v1/sessions/{id}/load` | - | updated status |
+| POST | `/api/v1/rigs/{id}/apply` | - | updated status |
+
+A session outside the active scene is listed with `loadable:false` and loading it returns `409`.
+A rig script runs normally; if it fails, the rig snapshot (MIDI bindings, audio output,
+master gain, transpose) is restored before the error is returned.
+
 ### Devices / defaults
 
 | Method | Path | Request | `data` |

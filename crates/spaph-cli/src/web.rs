@@ -50,6 +50,9 @@ fn bad_request<E: ToString>(e: E) -> (StatusCode, Json<Value>) {
 fn not_found<E: ToString>(e: E) -> (StatusCode, Json<Value>) {
     err(StatusCode::NOT_FOUND, "NOT_FOUND", e)
 }
+fn conflict<E: ToString>(e: E) -> (StatusCode, Json<Value>) {
+    err(StatusCode::CONFLICT, "CONFLICT", e)
+}
 
 /// Run a fallible operation on the console thread from a Tokio worker.
 async fn on_console<T, F>(f: F) -> std::result::Result<T, String>
@@ -463,6 +466,83 @@ async fn list_scenes() -> impl IntoResponse {
     ok(json!(scenes.iter().map(scene_json).collect::<Vec<_>>()))
 }
 
+fn session_entry_json(session: &spaph_app::SessionEntry) -> Value {
+    json!({
+        "id": session.id,
+        "name": session.name,
+        "exists": session.exists,
+        "scenes": session.scenes,
+        "loadable": session.loadable,
+        "reason": session.reason,
+    })
+}
+
+fn status_json() -> Value {
+    let perf = spaph_app::performance();
+    json!({
+        "rig": perf.rig().as_ref().map(script_json),
+        "scene": perf.scene().as_ref().map(scene_json),
+        "session": perf.session().as_ref().map(session_entry_json),
+        "audio_output": spaph_app::audio_output_name(),
+        "midi_bindings": spaph_app::midi_bindings().iter().map(|b| json!({
+            "bus": b.bus,
+            "device": b.device,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+async fn get_status() -> impl IntoResponse {
+    ok(status_json())
+}
+
+async fn list_sessions() -> impl IntoResponse {
+    ok(json!(spaph_app::session_catalog()
+        .iter()
+        .map(session_entry_json)
+        .collect::<Vec<_>>()))
+}
+
+async fn load_session(Path(id): Path<String>) -> impl IntoResponse {
+    let Some(entry) = spaph_app::session_by_id(&id) else {
+        return not_found(format!("unknown session id: {}", id));
+    };
+    if !entry.loadable {
+        return conflict(
+            entry
+                .reason
+                .clone()
+                .unwrap_or_else(|| "session is not loadable".to_string()),
+        );
+    }
+    match on_console(move || {
+        crate::session::load_session_entry(&entry)?;
+        Ok(status_json())
+    })
+    .await
+    {
+        Ok(status) => ok(status),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn apply_rig(Path(id): Path<String>) -> impl IntoResponse {
+    let Some(rig) = spaph_app::script_catalog()
+        .into_iter()
+        .find(|s| s.id == id && s.kind.as_str() == "rig")
+    else {
+        return not_found(format!("unknown rig id: {}", id));
+    };
+    match on_console(move || {
+        crate::rig::apply_rig(&rig)?;
+        Ok(status_json())
+    })
+    .await
+    {
+        Ok(status) => ok(status),
+        Err(e) => bad_request(e),
+    }
+}
+
 async fn ws_events(ws: WebSocketUpgrade, State(state): State<WebState>) -> impl IntoResponse {
     ws.on_upgrade(|socket| handle_ws(socket, state))
 }
@@ -660,6 +740,10 @@ pub async fn serve(port: u16) -> std::io::Result<()> {
         .route("/kinds", get(list_kinds))
         .route("/scripts", get(list_scripts))
         .route("/scenes", get(list_scenes))
+        .route("/sessions", get(list_sessions))
+        .route("/sessions/{id}/load", post(load_session))
+        .route("/rigs/{id}/apply", post(apply_rig))
+        .route("/status", get(get_status))
         .route("/events", get(ws_events))
         .layer(axum::middleware::from_fn(require_auth));
     let api = Router::new()

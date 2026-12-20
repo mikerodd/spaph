@@ -93,3 +93,58 @@ mod tests {
         assert!(report.lines.is_empty());
     }
 }
+
+/// One virtual bus and the real device it is bound to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MidiBindingView {
+    pub bus: String,
+    pub device: Option<String>,
+}
+
+/// Current virtual-bus bindings, in bus order.
+pub fn midi_bindings() -> Vec<MidiBindingView> {
+    let router = midi_router();
+    (1..=router.bus_count())
+        .map(|i| {
+            let bus = format!("midi{}", i);
+            let device = router.binding(&bus);
+            MidiBindingView { bus, device }
+        })
+        .collect()
+}
+
+/// Saved bus bindings, used when a rig script must be rolled back.
+#[derive(Clone, Debug, Default)]
+pub struct MidiSnapshot(Vec<(String, Option<String>)>);
+
+/// Capture the current bus bindings.
+pub fn snapshot_bindings() -> MidiSnapshot {
+    MidiSnapshot(
+        midi_bindings()
+            .into_iter()
+            .map(|b| (b.bus, b.device))
+            .collect(),
+    )
+}
+
+/// Restore bus bindings. Returns one message per binding that could not be restored.
+pub fn restore_bindings(snapshot: &MidiSnapshot) -> Vec<String> {
+    let router = midi_router();
+    let mut errors = Vec::new();
+    for (bus, wanted) in &snapshot.0 {
+        if router.binding(bus) == *wanted {
+            continue;
+        }
+        match wanted {
+            Some(device) => {
+                if let Err(e) = router.bind(bus, device) {
+                    errors.push(format!("midi {}: {}", bus, e));
+                }
+            }
+            None => {
+                router.unbind(bus);
+            }
+        }
+    }
+    errors
+}

@@ -84,7 +84,7 @@ fn session_info(manifest_dir: &Path, raw: &str) -> SessionInfo {
     }
 }
 
-fn scene_from_path(path: &Path) -> SceneInfo {
+pub fn scene_from_path(path: &Path) -> SceneInfo {
     let id = opaque_id(&path.to_string_lossy());
     let fallback = scene_stem(path);
     let text = match std::fs::read_to_string(path) {

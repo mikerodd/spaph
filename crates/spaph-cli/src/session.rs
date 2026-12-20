@@ -7,6 +7,22 @@ pub(crate) use spaph_app::{
     validate_session_name,
 };
 
+/// Load a catalog entry, refusing entries that are not loadable now, and
+/// record it as the active session.
+pub(crate) fn load_session_entry(entry: &spaph_app::SessionEntry) -> std::result::Result<(), String> {
+    if !entry.loadable {
+        return Err(entry
+            .reason
+            .clone()
+            .unwrap_or_else(|| "session is not loadable".to_string()));
+    }
+    let script = spaph_app::load_session(&entry.path).map_err(|e| e.to_string())?;
+    run_script(&script, &spaph_config::ParamValues::new())
+        .map_err(|msg| format!("session load {}: {}", entry.name, msg))?;
+    spaph_app::mark_session_loaded(&script);
+    Ok(())
+}
+
 /// Format a completed save: the saved line on stdout, warnings on stderr.
 fn session_saved(report: SessionSaveReport) -> CommandResult {
     let lines = vec![format!(
@@ -75,6 +91,7 @@ pub(crate) fn run_session(parts: &[String]) -> CommandResult {
             }
             run_script(&script_path, &spaph_config::ParamValues::new())
                 .map_err(|msg| CommandError::failed(format!("session load {}: {}", parts[2], msg)))?;
+            spaph_app::mark_session_loaded(&script_path);
             Ok(Vec::new().to_output())
         }
         other => Err(CommandError::failed(format!(

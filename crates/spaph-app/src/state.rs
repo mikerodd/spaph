@@ -4,6 +4,9 @@
 //! threads, script flags) stays in `spaph-cli`.
 
 use crate::plugins::PluginManager;
+use crate::scenes::SceneInfo;
+use crate::sessions::SessionEntry;
+use crate::scripts::ScriptInfo;
 use spaph_config::Config;
 use spaph_midi_router::{MidiRouter, SystemMidiSource};
 use std::path::PathBuf;
@@ -15,6 +18,7 @@ pub struct App {
     scene: SceneState,
     midi: MidiState,
     plugins: PluginState,
+    performance: PerformanceState,
 }
 
 static APP: OnceLock<App> = OnceLock::new();
@@ -26,6 +30,7 @@ pub fn app() -> &'static App {
         scene: SceneState::new(),
         midi: MidiState::new(),
         plugins: PluginState::new(),
+        performance: PerformanceState::new(),
     })
 }
 
@@ -65,10 +70,18 @@ impl App {
     pub fn manager(&self) -> &Mutex<PluginManager> {
         self.plugins.manager()
     }
+
+    pub fn performance(&self) -> &PerformanceState {
+        &self.performance
+    }
 }
 
 pub fn config() -> &'static RwLock<Config> {
     app().config()
+}
+
+pub fn performance() -> &'static PerformanceState {
+    app().performance()
 }
 
 pub fn config_path() -> Option<PathBuf> {
@@ -127,6 +140,54 @@ pub fn state_dir() -> PathBuf {
 /// The scanned plugin index used by load-by-name and the web catalog.
 pub fn plugin_index_path() -> PathBuf {
     state_dir().join("plugin-index.json")
+}
+
+/// What is currently loaded for the performance: the applied rig, the active
+/// scene and the active session.
+pub struct PerformanceState {
+    rig: Mutex<Option<ScriptInfo>>,
+    scene: Mutex<Option<SceneInfo>>,
+    session: Mutex<Option<SessionEntry>>,
+}
+
+impl PerformanceState {
+    fn new() -> Self {
+        Self {
+            rig: Mutex::new(None),
+            scene: Mutex::new(None),
+            session: Mutex::new(None),
+        }
+    }
+
+    pub fn rig(&self) -> Option<ScriptInfo> {
+        self.rig.lock().unwrap().clone()
+    }
+
+    pub fn set_rig(&self, rig: Option<ScriptInfo>) {
+        *self.rig.lock().unwrap() = rig;
+    }
+
+    pub fn scene(&self) -> Option<SceneInfo> {
+        self.scene.lock().unwrap().clone()
+    }
+
+    pub fn set_scene(&self, scene: Option<SceneInfo>) {
+        *self.scene.lock().unwrap() = scene;
+    }
+
+    pub fn session(&self) -> Option<SessionEntry> {
+        self.session.lock().unwrap().clone()
+    }
+
+    pub fn set_session(&self, session: Option<SessionEntry>) {
+        *self.session.lock().unwrap() = session;
+    }
+
+    /// Scene ended: forget the scene and its session, keep the rig.
+    pub fn clear_scene(&self) {
+        *self.scene.lock().unwrap() = None;
+        *self.session.lock().unwrap() = None;
+    }
 }
 
 /// Startup configuration, selected config paths, and the working-directory anchor.

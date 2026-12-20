@@ -8,6 +8,7 @@ mod dispatch;
 mod grammar;
 mod help;
 mod plugin;
+mod rig;
 mod midi;
 mod session;
 mod scene;

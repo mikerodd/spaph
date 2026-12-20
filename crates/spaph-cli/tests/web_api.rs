@@ -197,6 +197,7 @@ async fn scripts_and_scenes_catalog_contract() {
     assert_eq!(v["data"].as_array().unwrap().len(), 1);
     assert_eq!(v["data"][0]["name"], "Home");
     assert_eq!(v["data"][0]["kind"], "rig");
+    let rig_id = v["data"][0]["id"].as_str().unwrap().to_string();
 
     let v: Value = client
         .get("http://127.0.0.1:18194/api/v1/scenes")
@@ -210,6 +211,62 @@ async fn scripts_and_scenes_catalog_contract() {
     assert_eq!(v["data"][0]["name"], "Rehearsal");
     assert_eq!(v["data"][0]["sessions"][0]["name"], "Warmup");
     assert_eq!(v["data"][0]["sessions"][0]["exists"], true);
+
+    let v: Value = client
+        .get("http://127.0.0.1:18194/api/v1/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let warmup = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "Warmup")
+        .unwrap();
+    assert_eq!(warmup["scenes"], json!(["Rehearsal"]));
+    assert_eq!(warmup["loadable"], true);
+    let session_id = warmup["id"].as_str().unwrap().to_string();
+
+    let v: Value = client
+        .post(format!(
+            "http://127.0.0.1:18194/api/v1/sessions/{}/load",
+            session_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["session"]["name"], "Warmup");
+
+    let v: Value = client
+        .post(format!("http://127.0.0.1:18194/api/v1/rigs/{}/apply", rig_id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["rig"]["name"], "Home");
+
+    let v: Value = client
+        .get("http://127.0.0.1:18194/api/v1/status")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"]["rig"]["name"], "Home");
+    assert_eq!(v["data"]["session"]["name"], "Warmup");
+    assert!(v["data"]["scene"].is_null());
+    assert!(v["data"]["midi_bindings"].as_array().unwrap().len() >= 1);
 }
 
 #[tokio::test]

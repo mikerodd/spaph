@@ -65,6 +65,14 @@ pub fn connect_plugin_to_audio(id: u32) -> spaph_types::Result<String> {
     })
 }
 
+/// Name of the current audio output, as shown to the user.
+pub fn audio_output_name() -> String {
+    match spaph_audio::get_device_index() {
+        Some(i) => spaph_audio::device_name(Some(i)).unwrap_or_else(|| format!("device {}", i)),
+        None => "default".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
