@@ -5,30 +5,7 @@ use crate::*;
 /// Maximum `load` nesting depth; deeper loads are refused with an error.
 pub(crate) const MAX_LOAD_DEPTH: u32 = 8;
 
-pub(crate) fn split_args(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    // Quotes may be " or '; a quote is closed only by the same character that opened it,
-    // so the other kind can appear inside (e.g. "it's here").
-    let mut quote: Option<char> = None;
-    for c in line.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => cur.push(c),
-            None if c == '"' || c == '\'' => quote = Some(c),
-            None if c.is_whitespace() => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-            }
-            None => cur.push(c),
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
+pub(crate) use spaph_config::split_args;
 
 /// A top-level console command handler.
 pub(crate) type CommandHandler = fn(&[String]) -> CommandResult;
@@ -48,12 +25,13 @@ pub(crate) const COMMANDS: &[(&str, CommandHandler)] = &[
 ];
 
 /// The handler for a top-level command, if it is one.
-pub(crate) fn command_handler(name: &str) -> Option<CommandHandler> {
+pub fn command_handler(name: &str) -> Option<CommandHandler> {
     COMMANDS
         .iter()
         .find(|(n, _)| *n == name)
         .map(|(_, handler)| *handler)
 }
+
 
 pub(crate) fn run_line(line: &str) -> bool {
     let parts = split_args(line);
@@ -179,45 +157,4 @@ pub(crate) fn run_disconnect(parts: &[String]) -> CommandResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn split_simple() {
-        assert_eq!(split_args("help"), vec!["help".to_string()]);
-    }
-    #[test]
-    fn split_quoted_path_with_spaces() {
-        assert_eq!(
-            split_args("plugin load \"/usr/lib/vst3/Surge XT.vst3\""),
-            vec![
-                "plugin".to_string(),
-                "load".to_string(),
-                "/usr/lib/vst3/Surge XT.vst3".to_string()
-            ]
-        );
-    }
-    #[test]
-    fn split_single_quoted_path_with_spaces() {
-        assert_eq!(
-            split_args("plugin load '/usr/lib/vst3/Surge XT.vst3'"),
-            vec![
-                "plugin".to_string(),
-                "load".to_string(),
-                "/usr/lib/vst3/Surge XT.vst3".to_string()
-            ]
-        );
-    }
-    #[test]
-    fn split_apostrophe_inside_double_quotes() {
-        assert_eq!(
-            split_args("plugin load \"it's here\""),
-            vec![
-                "plugin".to_string(),
-                "load".to_string(),
-                "it's here".to_string()
-            ]
-        );
-    }
-    #[test]
-    fn split_empty() {
-        assert!(split_args("   ").is_empty());
-    }
 }
