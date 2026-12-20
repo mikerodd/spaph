@@ -15,9 +15,22 @@ per line. They are the normal way to store and recall setups.
 
 Scripts can be nested up to `MAX_LOAD_DEPTH` (8) levels.
 
-## Comments and parameters
+## Comments and metadata
 
-Lines starting with `#` are comments. A special comment declares a parameter:
+Lines starting with `#` are comments. Metadata uses a `# spaph:` prefix:
+
+```
+# spaph: kind=rig          # rig, session, startup, or another kind
+# spaph: name=Home         # display name in the catalog and UI
+# spaph: description=Studio keyboards
+```
+
+`kind` groups scripts for discovery and the UI. Unknown kinds are kept as
+`Other`, and a script without metadata is a generic script.
+
+## Parameters
+
+A `# spaph: param` header declares a parameter:
 
 ```
 # spaph: param name          # required parameter
