@@ -242,14 +242,14 @@ with `--zip`) and reloaded anywhere spaph can find the plugins.
 ### Script parameters
 
 A script can take parameters, so one script can load the same plugin several times with a
-different alias, MIDI channel or audio device. The script declares its parameters with `# param`
+different alias, MIDI channel or audio device. The script declares its parameters with `# spaph: param`
 lines and uses them as `$name`. The caller passes values with `load`, as `name=value` pairs
 (no positional arguments and no `--` flags):
 
 ```
 # scripts/multiple/strum.spaph
-# param alias
-# param midi=
+# spaph: param alias
+# spaph: param midi=
 plugin load "c:\program files\vstplugins\strum GS-2.dll" as $alias
 midi connect midi1 $alias $midi
 audio connect $alias
@@ -260,8 +260,8 @@ exec scripts/multiple/strum.spaph alias=strum1
 exec scripts/multiple/strum.spaph alias=strum2 midi=2
 ```
 
-- `# param name` is required. `# param name=` is optional and empty when not given.
-  `# param name=value` is optional with `value` as its default.
+- `# spaph: param name` is required. `# spaph: param name=` is optional and empty when not given.
+  `# spaph: param name=value` is optional with `value` as its default.
 - Quote a value that contains spaces with `'` or `"`. The quotes are not part of the value.
 - An empty optional value disappears from its line. So `midi connect midi1 $alias $midi` connects all
   MIDI channels when `midi=` is not given, and channel 2 for `midi=2`. Channels are numbered 1 to 16.
@@ -269,9 +269,9 @@ exec scripts/multiple/strum.spaph alias=strum2 midi=2
   `--audio-device`, with `audio device <name|index>`, or via the web defaults). The device is
   not stored in the session, so sessions stay portable.
 - A missing required parameter, an unknown or repeated parameter, a `$name` the script does not
-  declare, or parameters for a script without `# param` lines is an error. The error is reported
+  declare, or parameters for a script without `# spaph: param` lines is an error. The error is reported
   before any command of the script runs.
-- A script without `# param` lines is run as before, and its `$` characters are not changed.
+- A script without `# spaph: param` lines is run as before, and its `$` characters are not changed.
 - Parameters are not passed on to nested `load` calls; pass them again if needed.
 - `$name` is substituted only in script files, never in OSC messages.
 

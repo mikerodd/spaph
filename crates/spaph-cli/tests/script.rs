@@ -642,7 +642,7 @@ fn run_load_with_params(name: &str, child: &str, call: &str) -> (Option<i32>, St
 #[test]
 fn load_passes_parameter_to_script() {
     let (code, text, err) =
-        run_load_with_params("parampass", "# param level\naudio master $level\n", "level=0.4");
+        run_load_with_params("parampass", "# spaph: param level\naudio master $level\n", "level=0.4");
     assert_eq!(code, Some(0), "{err}");
     assert!(text.contains("master volume set to 0.4"), "{text}");
 }
@@ -652,7 +652,7 @@ fn load_quoted_parameter_stays_one_argument() {
     // split_args removes the quotes; the value keeps its space, so the alias check sees it whole.
     let (code, _, err) = run_load_with_params(
         "paramquote",
-        "# param name\nplugin load /no/such.so as $name\n",
+        "# spaph: param name\nplugin load /no/such.so as $name\n",
         "name='a b'",
     );
     assert_eq!(code, Some(1));
@@ -663,7 +663,7 @@ fn load_quoted_parameter_stays_one_argument() {
 fn load_missing_required_parameter_stops_before_running() {
     let (code, text, err) = run_load_with_params(
         "parammiss",
-        "audio master 0.9\n# param level\naudio master $level\n",
+        "audio master 0.9\n# spaph: param level\naudio master $level\n",
         "",
     );
     assert_eq!(code, Some(1));
@@ -678,7 +678,7 @@ fn load_missing_required_parameter_stops_before_running() {
 fn load_undeclared_parameter_is_rejected() {
     let (code, _, err) = run_load_with_params(
         "paramtypo",
-        "# param level\naudio master $level\n",
+        "# spaph: param level\naudio master $level\n",
         "level=0.4 lvl=1",
     );
     assert_eq!(code, Some(1));
@@ -689,7 +689,7 @@ fn load_undeclared_parameter_is_rejected() {
 fn load_undeclared_reference_in_script_is_rejected_at_load() {
     let (code, text, err) = run_load_with_params(
         "paramref",
-        "# param level\naudio master $level\naudio master $lvl\n",
+        "# spaph: param level\naudio master $level\naudio master $lvl\n",
         "level=0.4",
     );
     assert_eq!(code, Some(1));
@@ -714,7 +714,7 @@ fn load_parameters_to_script_without_headers_is_rejected() {
 fn load_duplicate_parameter_is_rejected() {
     let (code, _, err) = run_load_with_params(
         "paramdup",
-        "# param level\naudio master $level\n",
+        "# spaph: param level\naudio master $level\n",
         "level=0.1 level=0.2",
     );
     assert_eq!(code, Some(1));
@@ -724,7 +724,7 @@ fn load_duplicate_parameter_is_rejected() {
 #[test]
 fn load_optional_parameter_takes_its_default() {
     let (code, text, err) =
-        run_load_with_params("paramdef", "# param level=0.3\naudio master $level\n", "");
+        run_load_with_params("paramdef", "# spaph: param level=0.3\naudio master $level\n", "");
     assert_eq!(code, Some(0), "{err}");
     assert!(text.contains("master volume set to 0.3"), "{text}");
 }
@@ -739,7 +739,7 @@ fn two_instances_of_one_script_get_their_own_alias() {
     let dir = scratch("twoinst");
     std::fs::write(
         dir.join("synth.spaph"),
-        format!("# param alias\n# param midi=\nplugin load {plugin} as $alias\nplugin list\n"),
+        format!("# spaph: param alias\n# spaph: param midi=\nplugin load {plugin} as $alias\nplugin list\n"),
     )
     .unwrap();
     std::fs::write(

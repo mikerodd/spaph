@@ -9,7 +9,7 @@ prompt, in scripts (`*.spaph`), and over OSC (`/spaph/command`).
 - Arguments are split on whitespace; `"..."` and `'...'` quote arguments
   containing spaces. The opening and closing quote must be the same character.
 - Lines starting with `#` are comments in scripts.
-- Scripts may declare parameters with `# param name[=default]`; callers pass
+- Scripts may declare parameters with `# spaph: param name[=default]`; callers pass
   them as `name=value` after the script name in `exec`.
 - `quit` / `exit` end the current script (or the program at the top level).
 - There are no `--` flags. Options are expressed as keywords or positionals.
@@ -122,7 +122,7 @@ Notes:
 ## exec and session
 
 - `exec <script> [name=value...]` runs a script relative to the config file
-  folder. Parameters are declared in the script with `# param`.
+  folder. Parameters are declared in the script with `# spaph: param`.
 - `session save <name>` saves plugins, connections, and state. If `<name>`
   ends in `.zip`, a zip archive is created; otherwise a directory.
 - `session overwrite <name>` replaces an existing saved session.

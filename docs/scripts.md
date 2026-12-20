@@ -20,9 +20,9 @@ Scripts can be nested up to `MAX_LOAD_DEPTH` (8) levels.
 Lines starting with `#` are comments. A special comment declares a parameter:
 
 ```
-# param name          # required parameter
-# param name=         # optional parameter, empty when not given
-# param name=default  # optional parameter with a default value
+# spaph: param name          # required parameter
+# spaph: param name=         # optional parameter, empty when not given
+# spaph: param name=default  # optional parameter with a default value
 ```
 
 Parameters are passed by the caller as `name=value` tokens after the script name:
@@ -34,9 +34,9 @@ exec scripts/multiple/strum.spaph alias=strum2 midi=2 device="Scarlett"
 Inside the script, use `$name`. It is replaced before the script runs:
 
 ```
-# param alias
-# param device
-# param midi=
+# spaph: param alias
+# spaph: param device
+# spaph: param midi=
 plugin load "c:\program files\vstplugins\strum GS-2.dll" as $alias
 midi connect midi1 $alias $midi
 audio connect $alias $device
@@ -45,8 +45,8 @@ audio connect $alias $device
 Rules:
 
 - Every parameter is `key=value`. No positional arguments.
-- A parameter without a default (`# param alias`) is required.
-- A parameter with `=` (`# param midi=`) is optional. When it is not given, the
+- A parameter without a default (`# spaph: param alias`) is required.
+- A parameter with `=` (`# spaph: param midi=`) is optional. When it is not given, the
   `$midi` token disappears from the command, so the command behaves as if that
   argument had been omitted.
 - A parameter the script does not declare is an error.
@@ -95,9 +95,9 @@ plugin gain "1" 0.8
 Parameterised script (`scripts/multiple/strum.spaph`):
 
 ```
-# param alias
-# param device
-# param midi=
+# spaph: param alias
+# spaph: param device
+# spaph: param midi=
 plugin load "c:\program files\vstplugins\strum GS-2.dll" as $alias
 midi connect midi1 $alias $midi
 audio connect $alias $device
