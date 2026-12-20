@@ -164,3 +164,53 @@ pub fn load_plugin(
         editor: EditorAction::Open(id),
     })
 }
+
+/// `plugin arm <id> [as <alias>]`: put an instance back in service.
+pub fn arm_plugin(id: u32, alias: Option<&str>) -> Result<()> {
+    manager().lock().unwrap().arm(id, alias)
+}
+
+/// `plugin ready <id> [show]`: return an instance to the pool, dropping its audio
+/// mix and MIDI routes. `show_editor` keeps (or reopens) its editor.
+pub fn ready_plugin(id: u32, show_editor: bool) -> Result<EditorAction> {
+    manager().lock().unwrap().ready(id)?;
+    let _ = spaph_audio::disarm(id);
+    disconnect_plugin_routes(id);
+    Ok(if show_editor {
+        EditorAction::Open(id)
+    } else {
+        EditorAction::Close(id)
+    })
+}
+
+/// `plugin toggle <id> [armed|ready]`: the target defaults to `ready`, matching
+/// the command semantics (anything other than `armed` readies the plugin).
+pub fn toggle_plugin(id: u32, target: &str) -> Result<EditorAction> {
+    if target == "armed" {
+        manager().lock().unwrap().arm(id, None)?;
+        Ok(EditorAction::None)
+    } else {
+        ready_plugin(id, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_unknown_plugin_is_an_error() {
+        assert!(ready_plugin(9999, false).is_err());
+    }
+
+    #[test]
+    fn arm_unknown_plugin_is_an_error() {
+        assert!(arm_plugin(9999, None).is_err());
+    }
+
+    #[test]
+    fn toggle_unknown_plugin_is_an_error() {
+        assert!(toggle_plugin(9999, "ready").is_err());
+        assert!(toggle_plugin(9999, "armed").is_err());
+    }
+}

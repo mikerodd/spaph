@@ -10,7 +10,7 @@ pub use plugins::{
 };
 pub use editor::EditorAction;
 pub use plugin::{
-    LoadedPluginInfo, load_plugin,
+    LoadedPluginInfo, arm_plugin, load_plugin, ready_plugin, toggle_plugin,
     connect_plugins, disconnect_plugin, disconnect_plugin_routes, unload_plugin,
 };
 pub use state::{

@@ -8,6 +8,20 @@ pub(crate) fn resolve_plugin_arg(token: &str) -> Option<u32> {
     manager().lock().unwrap().resolve(token)
 }
 
+/// Apply an editor effect returned by the application layer. Must run on the
+/// console thread, which owns the editor windows.
+fn apply_editor_action(action: spaph_app::EditorAction) {
+    match action {
+        spaph_app::EditorAction::None => {}
+        spaph_app::EditorAction::Open(id) => {
+            let _ = open_editor_window(id);
+        }
+        spaph_app::EditorAction::Close(id) => {
+            let _ = close_editor_window(id);
+        }
+    }
+}
+
 pub(crate) fn load_plugin(
     path: &PathBuf,
     class_id: Option<&str>,
@@ -289,20 +303,9 @@ pub(crate) fn run_plugin_toggle(parts: &[String]) -> CommandResult {
         ));
     };
     let target = parts.get(3).map(|s| s.as_str()).unwrap_or("ready");
-    let mut mgr = manager().lock().unwrap();
-    let _is_armed = mgr.list().iter().any(|p| p.id == pid && p.armed);
-    let res = if target == "armed" {
-        mgr.arm(pid, None)
-    } else {
-        mgr.ready(pid)
-    };
-    drop(mgr);
-    res.map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-    if target != "armed" {
-        let _ = spaph_audio::disarm(pid);
-        disconnect_plugin_routes(pid);
-        let _ = close_editor_window(pid);
-    }
+    let action = spaph_app::toggle_plugin(pid, target)
+        .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    apply_editor_action(action);
     Ok(vec![format!("plugin {} {}", pid, target)].to_output())
 }
 
@@ -319,17 +322,9 @@ pub(crate) fn run_plugin_ready(parts: &[String]) -> CommandResult {
         ));
     };
     let keep_editor = parts.get(3).map(|s| s == "show").unwrap_or(false);
-    let mut mgr = manager().lock().unwrap();
-    let res = mgr.ready(pid);
-    drop(mgr);
-    res.map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-    let _ = spaph_audio::disarm(pid);
-    disconnect_plugin_routes(pid);
-    if !keep_editor {
-        let _ = close_editor_window(pid);
-    } else {
-        let _ = open_editor_window(pid);
-    }
+    let action = spaph_app::ready_plugin(pid, keep_editor)
+        .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    apply_editor_action(action);
     Ok(vec![format!("plugin {} ready", pid)].to_output())
 }
 
@@ -350,10 +345,8 @@ pub(crate) fn run_plugin_arm(parts: &[String]) -> CommandResult {
     } else {
         None
     };
-    let mut mgr = manager().lock().unwrap();
-    let res = mgr.arm(pid, alias);
-    drop(mgr);
-    res.map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    spaph_app::arm_plugin(pid, alias)
+        .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
     Ok(vec![format!("plugin {} armed", pid)].to_output())
 }
 
