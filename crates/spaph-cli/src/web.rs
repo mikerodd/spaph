@@ -4,14 +4,17 @@ use axum::{
         Path, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
-    http::{HeaderValue, Method, StatusCode},
-    response::IntoResponse,
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    middleware::Next,
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::OnceLock};
 use tokio::sync::broadcast;
+
+use crate::web_auth::{self, PairError};
 
 #[derive(Clone)]
 pub struct WebState {
@@ -406,30 +409,119 @@ async fn handle_ws(mut socket: WebSocket, state: WebState) {
     }
 }
 
+fn header_str<'a>(headers: &'a HeaderMap, name: header::HeaderName) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+/// The `Host` of an `Origin` header, or the whole value when it has no scheme.
+fn origin_host(origin: &str) -> &str {
+    origin.split_once("://").map(|(_, rest)| rest).unwrap_or(origin)
+}
+
+/// Whether the request's `Origin` (if any) is the same host as `Host`.
+fn origin_matches_host(headers: &HeaderMap) -> bool {
+    match (header_str(headers, header::HOST), header_str(headers, header::ORIGIN)) {
+        (_, None) => true,
+        (Some(host), Some(origin)) => origin_host(origin).eq_ignore_ascii_case(host),
+        (None, Some(_)) => false,
+    }
+}
+
+fn unauthorized(message: &str) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({"ok": false, "error": {"code": "UNAUTHORIZED", "message": message}})),
+    )
+        .into_response()
+}
+
+/// Reject requests whose browser origin is not the host they reached.
+async fn origin_guard(req: axum::extract::Request, next: Next) -> Response {
+    if !origin_matches_host(req.headers()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok": false, "error": {"code": "FORBIDDEN", "message": "origin not allowed"}})),
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
+/// Require the session cookie (browser) or bearer token (scripts).
+async fn require_auth(req: axum::extract::Request, next: Next) -> Response {
+    let auth = web_auth::auth();
+    let allowed = auth.valid_cookie(header_str(req.headers(), header::COOKIE))
+        || auth.valid_bearer(header_str(req.headers(), header::AUTHORIZATION));
+    if allowed {
+        next.run(req).await
+    } else {
+        unauthorized("pairing required")
+    }
+}
+
+#[derive(Deserialize)]
+struct PairReq {
+    code: String,
+}
+
+/// Exchange the console pairing code for the session cookie.
+async fn pair(Json(req): Json<PairReq>) -> Response {
+    match web_auth::auth().check_pair_code(&req.code) {
+        Ok(()) => {
+            let mut res = ok(json!({"paired": true})).into_response();
+            if let Ok(value) = HeaderValue::from_str(&web_auth::auth().cookie_header()) {
+                res.headers_mut().insert(header::SET_COOKIE, value);
+            }
+            res
+        }
+        Err(PairError::WrongCode) => unauthorized("invalid pairing code"),
+        Err(PairError::TooManyAttempts) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"ok": false, "error": {"code": "TOO_MANY_ATTEMPTS", "message": "too many pairing attempts; wait a minute"}})),
+        )
+            .into_response(),
+    }
+}
+
 fn cors_layer(app: Router) -> Router {
-    use axum::http::Request;
-    use axum::middleware::Next;
-    async fn cors(req: Request<axum::body::Body>, next: Next) -> impl IntoResponse {
+    use axum::middleware::from_fn;
+    async fn cors(req: axum::extract::Request, next: Next) -> Response {
+        let origin = header_str(req.headers(), header::ORIGIN).map(str::to_string);
+        let allowed = origin.is_some() && origin_matches_host(req.headers());
         if req.method() == Method::OPTIONS {
             let mut res = StatusCode::NO_CONTENT.into_response();
-            let h = res.headers_mut();
-            h.insert("Access-Control-Allow-Origin", HeaderValue::from_static("*"));
-            h.insert(
-                "Access-Control-Allow-Methods",
-                HeaderValue::from_static("GET,POST,PUT,DELETE,OPTIONS"),
-            );
-            h.insert(
-                "Access-Control-Allow-Headers",
-                HeaderValue::from_static("Content-Type"),
-            );
+            if allowed {
+                let h = res.headers_mut();
+                h.insert(
+                    header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                    HeaderValue::from_str(origin.as_deref().unwrap_or("")).unwrap(),
+                );
+                h.insert(
+                    header::ACCESS_CONTROL_ALLOW_METHODS,
+                    HeaderValue::from_static("GET,POST,PUT,DELETE,OPTIONS"),
+                );
+                h.insert(
+                    header::ACCESS_CONTROL_ALLOW_HEADERS,
+                    HeaderValue::from_static("Content-Type, Authorization"),
+                );
+                h.insert(
+                    header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+                    HeaderValue::from_static("true"),
+                );
+            }
             return res;
         }
         let mut res = next.run(req).await;
-        res.headers_mut()
-            .insert("Access-Control-Allow-Origin", HeaderValue::from_static("*"));
+        if allowed {
+            let h = res.headers_mut();
+            h.insert(header::VARY, HeaderValue::from_static("Origin"));
+            if let Ok(value) = HeaderValue::from_str(origin.as_deref().unwrap_or("")) {
+                h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+            }
+        }
         res
     }
-    app.layer(axum::middleware::from_fn(cors))
+    app.layer(from_fn(cors))
 }
 
 fn resolve_relative(base: Option<&std::path::Path>, path: &std::path::Path) -> std::path::PathBuf {
@@ -476,17 +568,24 @@ pub async fn serve(port: u16) -> std::io::Result<()> {
     if !web.is_dir() {
         eprintln!("warning: web client directory not found: {}", web.display());
     }
+    let protected = Router::new()
+        .route("/plugins/available", get(list_available))
+        .route("/plugins/loaded", get(list_loaded))
+        .route("/plugins/load", post(load_plugin))
+        .route("/plugins/{id}", delete(unload_plugin))
+        .route("/favorites", get(get_favorites).post(add_favorite))
+        .route("/favorites/{plugin_id}", delete(remove_favorite))
+        .route("/midi/inputs", get(midi_inputs))
+        .route("/audio/outputs", get(audio_outputs))
+        .route("/defaults", get(get_defaults).put(put_defaults))
+        .route("/events", get(ws_events))
+        .layer(axum::middleware::from_fn(require_auth));
+    let api = Router::new()
+        .route("/pair", post(pair))
+        .merge(protected)
+        .layer(axum::middleware::from_fn(origin_guard));
     let app = Router::new()
-        .route("/api/plugins/available", get(list_available))
-        .route("/api/plugins/loaded", get(list_loaded))
-        .route("/api/plugins/load", post(load_plugin))
-        .route("/api/plugins/{id}", delete(unload_plugin))
-        .route("/api/favorites", get(get_favorites).post(add_favorite))
-        .route("/api/favorites/{plugin_id}", delete(remove_favorite))
-        .route("/api/midi/inputs", get(midi_inputs))
-        .route("/api/audio/outputs", get(audio_outputs))
-        .route("/api/defaults", get(get_defaults).put(put_defaults))
-        .route("/api/events", get(ws_events))
+        .nest("/api", api)
         .with_state(state)
         .fallback_service(
             tower_http::services::ServeDir::new(web).append_index_html_on_directories(true),
@@ -499,6 +598,7 @@ pub async fn serve(port: u16) -> std::io::Result<()> {
 }
 
 pub fn spawn(port: u16) {
+    web_auth::announce(port);
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Runtime::new() {
             Ok(rt) => rt,

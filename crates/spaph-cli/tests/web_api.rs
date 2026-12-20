@@ -57,6 +57,19 @@ impl Drop for ChildGuard {
     }
 }
 
+fn authed_client(dir: &PathBuf) -> reqwest::Client {
+    let token = fs::read_to_string(dir.join("state").join("web-session-token")).unwrap();
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::AUTHORIZATION,
+        format!("Bearer {}", token.trim()).parse().unwrap(),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
+}
+
 fn web_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web")
 }
@@ -93,7 +106,14 @@ async fn defaults_and_available_contract() {
     write_config(&dir);
     write_index(&dir);
     let _child = spawn_web(&dir, 18190).await;
-    let client = reqwest::Client::new();
+    let anon = reqwest::Client::new();
+    let response = anon
+        .get("http://127.0.0.1:18190/api/defaults")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let client = authed_client(&dir);
 
     let v: Value = client
         .get("http://127.0.0.1:18190/api/defaults")
@@ -143,7 +163,7 @@ async fn favorites_by_plugin_id_contract() {
     write_config(&dir);
     write_index(&dir);
     let _child = spawn_web(&dir, 18191).await;
-    let client = reqwest::Client::new();
+    let client = authed_client(&dir);
 
     let v: Value = client
         .post("http://127.0.0.1:18191/api/favorites")

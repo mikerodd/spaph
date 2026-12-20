@@ -8,7 +8,9 @@ async function api(path, opts = {}) {
   try { body = text ? JSON.parse(text) : null; } catch { body = null; }
   if (!res.ok || !body || body.ok !== true) {
     const msg = body?.error?.message || body?.error || `HTTP ${res.status}`;
-    throw new Error(msg);
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
   }
   return body.data;
 }
@@ -25,14 +27,30 @@ function spaphApp() {
     loaded: [],
     q: '',
     favoritesOnly: false,
+    needsPairing: false,
+    pairCode: '',
 
     async init() { await this.refreshAll(); },
+
+    async pair() {
+      this.loading = true; this.error = '';
+      try {
+        await api('/api/pair', { method: 'POST', body: JSON.stringify({ code: this.pairCode }) });
+        this.needsPairing = false;
+        this.pairCode = '';
+        await this.refreshAll();
+      } catch (e) { this.error = e.message; }
+      finally { this.loading = false; }
+    },
 
     async refreshAll() {
       this.loading = true; this.error = '';
       try {
         await Promise.all([this.loadDefaults(), this.loadDevices(), this.loadAvailable(), this.loadLoaded()]);
-      } catch (e) { this.error = e.message; }
+      } catch (e) {
+        if (e.status === 401) { this.needsPairing = true; this.error = ''; }
+        else { this.error = e.message; }
+      }
       finally { this.loading = false; }
     },
 

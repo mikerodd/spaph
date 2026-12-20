@@ -14,6 +14,8 @@ mod scene;
 mod state;
 #[cfg(feature = "web")]
 mod web;
+#[cfg(feature = "web")]
+mod web_auth;
 
 use clap::{Parser, ValueEnum};
 use audio::*;

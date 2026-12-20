@@ -24,6 +24,24 @@ All JSON HTTP responses use a consistent envelope:
 - Error: HTTP `4xx/5xx` with `ok:false`, `error.code`, `error.message`
 - WebSocket `/api/events` messages: `{ "type": "...", "data": ... }`
 
+## Authentication
+
+The API and the `/api/events` WebSocket require a session:
+
+- On startup the server prints a URL and a 6-digit pairing code in the spaph console.
+- `POST /api/pair` with `{ "code": "123456" }` exchanges the code for an
+  `HttpOnly`, `SameSite=Strict` session cookie.
+- The pairing code stays valid for the whole process, so a tablet does not need to
+  re-pair during a session.
+- The cookie value is persisted in `state/web-session-token`; delete that file to
+  revoke every paired device. A tablet therefore stays paired across restarts.
+- Scripts may use `Authorization: Bearer <token>` with the same persisted value.
+- Static web files are served without authentication; every `/api/*` route except
+  `/api/pair` requires it.
+
+Requests with a browser `Origin` header must have an origin whose host matches the
+request `Host`.
+
 ## Plugin identity
 
 The web API does **not** expose filesystem paths. Plugins are identified by an opaque, deterministic, web-only `plugin_id`.
@@ -38,6 +56,12 @@ and editor windows. That keeps a plugin loaded from the web behaving like one lo
 `plugin load`, including a later `plugin show`.
 
 ## Endpoints
+
+### Pairing
+
+| Method | Path | Request | `data` |
+|---|---|---|---|
+| POST | `/api/pair` | `{ "code": "123456" }` | `{ "paired": true }` (sets the session cookie) |
 
 ### Devices / defaults
 
@@ -115,11 +139,15 @@ Current events: `plugin.loaded`, `plugin.unloaded`, `defaults.changed`.
 
 ## CORS
 
-Local-dev permissive CORS is enabled (`Access-Control-Allow-Origin: *`, methods `GET,POST,PUT,DELETE,OPTIONS`).
+CORS is same-origin only: an `Origin` is echoed only when its host matches the
+request `Host`; `Access-Control-Allow-Origin: *` is not used. The API is meant to be
+opened from the served web client on the same host and port.
 
 ## Out of scope / caveats
 
 - No scan endpoint; scanning is performed by CLI (`plugin scan`).
+- Plain HTTP on the LAN exposes the session cookie to network sniffers; use TLS or a
+  trusted network for remote access.
 - No real-time device/favorites/scan change events beyond current events.
 - `/api/command` is not part of this client MVP contract.
 - Command output capture is not implemented for generic command execution.
