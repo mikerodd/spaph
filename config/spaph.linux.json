@@ -15,6 +15,8 @@
   "script": null,
   "backing_dir": null,
   "web_dir": null,
+  "script_dirs": ["scripts", "scenes"],
+  "scene_dirs": ["scenes"],
   "plugin_dirs": [
     "/usr/lib/vst3",
     "/usr/local/lib/vst3",
