@@ -504,6 +504,13 @@ fn status_json() -> Value {
     })
 }
 
+async fn get_scene(Path(id): Path<String>) -> impl IntoResponse {
+    match spaph_app::scene_by_id(&id) {
+        Some(scene) => ok(scene_json(&scene)),
+        None => not_found(format!("unknown scene id: {}", id)),
+    }
+}
+
 async fn start_scene(Path(id): Path<String>) -> impl IntoResponse {
     let Some(scene) = spaph_app::scene_by_id(&id) else {
         return not_found(format!("unknown scene id: {}", id));
@@ -789,6 +796,7 @@ pub async fn serve(port: u16) -> std::io::Result<()> {
         .route("/scripts", get(list_scripts))
         .route("/scenes", get(list_scenes))
         .route("/scenes/end", post(end_scene))
+        .route("/scenes/{id}", get(get_scene))
         .route("/scenes/{id}/start", post(start_scene))
         .route("/sessions", get(list_sessions))
         .route("/sessions/{id}/load", post(load_session))

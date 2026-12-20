@@ -214,6 +214,16 @@ async fn scripts_and_scenes_catalog_contract() {
     let scene_id = v["data"][0]["id"].as_str().unwrap().to_string();
 
     let v: Value = client
+        .get(format!("http://127.0.0.1:18194/api/v1/scenes/{}", scene_id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"]["name"], "Rehearsal");
+
+    let v: Value = client
         .get("http://127.0.0.1:18194/api/v1/sessions")
         .send()
         .await
