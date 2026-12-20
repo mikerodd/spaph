@@ -26,7 +26,8 @@ pub use editor::EditorAction;
 pub use midi::{MidiConnectReport, connect_midi, disconnect_all_midi};
 pub use plugin::{
     DefaultConnections, LoadedPluginInfo, MidiRouteView, PluginView, all_ids, arm_plugin, armed_ids, connect_defaults,
-    armed_plugin_views, load_plugin, move_to_pool, plugin_view, ready_plugin,
+    all_plugin_views, armed_plugin_views, has_plugin, load_plugin, move_to_pool,
+    plugin_view, pool_plugin_views, ready_plugin, resolve_plugin,
     reset_next_id, toggle_plugin,
     connect_plugins, disconnect_plugin, unload_plugin,
 };

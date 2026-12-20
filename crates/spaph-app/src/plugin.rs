@@ -75,6 +75,9 @@ pub struct PluginView {
     pub name: String,
     pub alias: Option<String>,
     pub format: String,
+    pub armed: bool,
+    pub num_params: usize,
+    pub input_from: Option<u32>,
     pub audio_armed: bool,
     pub audio_output: Option<String>,
     pub midi_connections: Vec<MidiRouteView>,
@@ -110,10 +113,45 @@ fn view_of(summary: &crate::plugins::PluginSummary) -> PluginView {
         name: summary.name.clone(),
         alias: summary.alias.clone(),
         format: format!("{:?}", summary.format),
+        armed: summary.armed,
+        num_params: summary.num_params,
+        input_from: summary.input_from,
         audio_armed,
         audio_output,
         midi_connections,
     }
+}
+
+/// Resolve a plugin id or alias.
+pub fn resolve_plugin(token: &str) -> Option<u32> {
+    manager().lock().unwrap().resolve(token)
+}
+
+/// Whether a plugin with this id is loaded.
+pub fn has_plugin(id: u32) -> bool {
+    manager().lock().unwrap().list().iter().any(|p| p.id == id)
+}
+
+/// Views of the pooled plugins, in pool order.
+pub fn pool_plugin_views() -> Vec<PluginView> {
+    manager()
+        .lock()
+        .unwrap()
+        .list_pool()
+        .iter()
+        .map(view_of)
+        .collect()
+}
+
+/// Views of every loaded plugin, armed or pooled.
+pub fn all_plugin_views() -> Vec<PluginView> {
+    manager()
+        .lock()
+        .unwrap()
+        .list()
+        .iter()
+        .map(view_of)
+        .collect()
 }
 
 /// The view of one loaded plugin, armed or pooled.

@@ -5,7 +5,7 @@ use crate::*;
 /// Resolve a plugin argument (numeric id or alias) to an id. Takes the manager lock, so it must
 /// not be called while the lock is already held.
 pub(crate) fn resolve_plugin_arg(token: &str) -> Option<u32> {
-    manager().lock().unwrap().resolve(token)
+    spaph_app::resolve_plugin(token)
 }
 
 /// Apply an editor effect returned by the application layer. Must run on the
@@ -304,7 +304,7 @@ pub(crate) fn run_plugin_hide(parts: &[String]) -> CommandResult {
     if close_editor_window(pid) {
         return Ok(vec![format!("editor closed for plugin {}", pid)].to_output());
     }
-    if manager().lock().unwrap().get_instance(pid).is_some() {
+    if spaph_app::has_plugin(pid) {
         return Err(CommandError::failed(format!(
             "plugin {} has no open editor",
             pid
@@ -716,7 +716,9 @@ pub(crate) fn run_plugin_list(parts: &[String]) -> CommandResult {
     let sub = parts.get(2).map(|s| s.as_str());
     let pattern = parts.get(3).map(|s| s.as_str());
     if sub == Some("fav") {
-        return fav_list().map_err(|e| CommandError::failed(format!("error: {}", e))).to_output();
+        return fav_list()
+            .map_err(|e| CommandError::failed(format!("error: {}", e)))
+            .to_output();
     }
     if sub == Some("avail") {
         return list_available(pattern)
@@ -724,9 +726,7 @@ pub(crate) fn run_plugin_list(parts: &[String]) -> CommandResult {
             .to_output();
     }
     if sub == Some("pool") {
-        let mgr = manager().lock().unwrap();
-        let list = mgr.list_pool();
-        drop(mgr);
+        let list = spaph_app::pool_plugin_views();
         if list.is_empty() {
             return Ok(vec!["(no pooled plugins)".to_string()].to_output());
         }
@@ -737,9 +737,7 @@ pub(crate) fn run_plugin_list(parts: &[String]) -> CommandResult {
             .to_output());
     }
     if sub == Some("all") {
-        let mgr = manager().lock().unwrap();
-        let list = mgr.list();
-        drop(mgr);
+        let list = spaph_app::all_plugin_views();
         if list.is_empty() {
             return Ok(vec!["(no plugins loaded)".to_string()].to_output());
         }
@@ -757,59 +755,38 @@ pub(crate) fn run_plugin_list(parts: &[String]) -> CommandResult {
             .to_output());
     }
     if sub.is_none() || sub == Some("armed") {
-        let mgr = manager().lock().unwrap();
-        let list: Vec<_> = mgr.list().into_iter().filter(|p| p.armed).collect();
-        // snapshot midi connections and audio armed status
-        let midi_info: Vec<(u32, Vec<spaph_types::MidiConnection>)> = list
-            .iter()
-            .map(|p| (p.id, midi_router().routes_for(p.id)))
-            .collect();
-        let audio_armed = spaph_audio::active_ids();
-        drop(mgr);
+        let list = spaph_app::armed_plugin_views();
         if list.is_empty() {
             return Ok(vec!["(no armed plugins)".to_string()].to_output());
         }
         let mut out = Vec::new();
         for p in list {
-            let midi = midi_info
-                .iter()
-                .find(|(id, _)| *id == p.id)
-                .map(|(_, c)| c.clone())
-                .unwrap_or_default();
-            let midi_str = if midi.is_empty() {
+            let midi_str = if p.midi_connections.is_empty() {
                 "none".to_string()
             } else {
-                midi.iter()
+                p.midi_connections
+                    .iter()
                     .map(|c| {
-                        let mut s = format!("{}", c.port);
+                        let mut s = c.port.clone();
                         if let Some(ch) = c.channel {
                             s.push_str(&format!(" (ch{})", ch));
                         } else {
                             s.push_str(" (all)");
                         }
-                        if let Some((lo, hi)) = c.note_range {
-                            s.push_str(&format!(
-                                " notes {}-{}",
-                                note_name(lo),
-                                note_name(hi)
-                            ));
+                        if let Some(range) = &c.note_range {
+                            s.push_str(&format!(" notes {}", range));
                         }
-                        match c.event_filter {
-                            MidiEventFilter::NotesOnly => s.push_str(" NOCC"),
-                            MidiEventFilter::CcOnly => s.push_str(" CC"),
-                            MidiEventFilter::All => {}
+                        match c.event_filter.as_str() {
+                            "NotesOnly" => s.push_str(" NOCC"),
+                            "CcOnly" => s.push_str(" CC"),
+                            _ => {}
                         }
                         s
                     })
                     .collect::<Vec<_>>()
                     .join(", ")
             };
-            let audio_str = if audio_armed.contains(&p.id) {
-                spaph_audio::device_name(spaph_audio::get_device_index())
-                    .unwrap_or_else(|| "default".to_string())
-            } else {
-                "no".to_string()
-            };
+            let audio_str = p.audio_output.clone().unwrap_or_else(|| "no".to_string());
             let alias_str = p
                 .alias
                 .as_ref()
@@ -820,7 +797,7 @@ pub(crate) fn run_plugin_list(parts: &[String]) -> CommandResult {
                 .map(|s| format!(" | input: #{}", s))
                 .unwrap_or_default();
             out.push(format!(
-                "  #{}{} {} ({:?}) - {} params{} | midi: {} | audio: {}",
+                "  #{}{} {} ({}) - {} params{} | midi: {} | audio: {}",
                 p.id,
                 alias_str,
                 p.name,

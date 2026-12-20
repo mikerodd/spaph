@@ -3,7 +3,6 @@
 use crate::*;
 use spaph_midi::resolve_midi_device_token;
 use spaph_midi_router::{parse_midi_channel, parse_note_range};
-pub(crate) use spaph_midi_router::note_name;
 
 /// Virtual MIDI buses (`midi1`..`midiN`) and their routes. Scripts and sessions only
 /// ever name the virtual bus; the binding is rig-level state (like the current audio
