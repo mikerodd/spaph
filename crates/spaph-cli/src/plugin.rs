@@ -677,7 +677,14 @@ pub(crate) fn run_plugin_fav(parts: &[String]) -> CommandResult {
 
 /// `plugin scan`
 pub(crate) fn run_plugin_scan(_parts: &[String]) -> CommandResult {
-    let out = scan_plugins().map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    let report = scan_plugins().map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    let mut out = OutputBuffer::default();
+    if let Some(warning) = report.warning {
+        out.warning(warning);
+    }
+    for line in report.lines {
+        out.line(line);
+    }
     out.finish()
 }
 

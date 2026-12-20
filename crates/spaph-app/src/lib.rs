@@ -16,8 +16,10 @@ pub use plugins::{
 };
 pub use audio::{match_device, resolve_device_arg};
 pub use catalog::{
-    ensure_web_ids, fav_file_path, find_index_entry_by_web_id, load_favorites, read_plugin_index,
-    save_config_defaults, save_favorites, web_plugin_id,
+    ScanReport, ensure_web_ids, fav_add, fav_file_path, fav_list, fav_remove,
+    find_index_entry_by_web_id, list_available, load_favorites, read_plugin_index,
+    resolve_plugin_ref, save_config_defaults, save_favorites, scan_plugins, scan_presets,
+    web_plugin_id,
 };
 pub use defaults::{Defaults, defaults, set_defaults};
 pub use editor::EditorAction;

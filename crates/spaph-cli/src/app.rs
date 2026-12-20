@@ -95,7 +95,7 @@ impl LogLevel {
     }
 }
 
-pub(crate) use spaph_app::{exe_dir, state_dir};
+pub(crate) use spaph_app::exe_dir;
 
 /// The startup anchor for all relative-path resolution. Falls back to the live CWD
 /// (and ultimately `.`) only before the working directory is set during `main()`.
@@ -119,10 +119,6 @@ pub(crate) fn resolve_against_working_dir(path: &Path) -> PathBuf {
 
 pub(crate) fn default_config_dir() -> PathBuf {
     exe_dir().join(spaph_config::CONFIG_DIR_NAME)
-}
-
-pub(crate) fn config() -> &'static std::sync::RwLock<Config> {
-    state::app().config()
 }
 
 pub(crate) fn current_script_dir() -> Option<PathBuf> {
