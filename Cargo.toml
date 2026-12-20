@@ -27,13 +27,14 @@ vst3-host = "0.12"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync"] }
 spaph-types = { path = "crates/spaph-types" }
 spaph-plugin = { path = "crates/spaph-plugin" }
-spaph-core = { path = "crates/spaph-core" }
+spaph-app = { path = "crates/spaph-app" }
 spaph-config = { path = "crates/spaph-config" }
 spaph-vst2 = { path = "crates/spaph-vst2" }
 spaph-vst3 = { path = "crates/spaph-vst3" }
 spaph-audio = { path = "crates/spaph-audio" }
 spaph-osc = { path = "crates/spaph-osc" }
 spaph-midi = { path = "crates/spaph-midi" }
+spaph-midi-router = { path = "crates/spaph-midi-router" }
 spaph-backing = { path = "crates/spaph-backing" }
 symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "flac", "mp3"] }
 rubato = "0.15"

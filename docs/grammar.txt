@@ -1,20 +1,24 @@
 line        := top
-top         := "help" | "quit" | "exit"
+top         := "help" (REST)?
+             | "quit" | "exit"
              | "plugin" plugin_cmd
              | "midi" midi_cmd
              | "audio" audio_cmd
              | "disconnect" disconnect_cmd
              | "backend" "list"
              | "exec" PATH (IDENT "=" value)*
+             | "scene" scene_cmd
              | "session" session_cmd
              | "backing" backing_cmd
 
 plugin_cmd  := "load" PATH ("," CLASS)? ("as" NAME)? ("auto")?
              | "classes" PATH
              | "scan"
-             | "list"
-             | "list" "avail" (PATTERN)?
-             | "list" "fav" (PATTERN)?
+             | "available" (PATTERN)?
+             | "arm" REF ("as" NAME)?
+             | "ready" REF ("show")?
+             | "toggle" REF ("armed" | "ready")?
+             | "list" ("avail" (PATTERN)? | "fav" (PATTERN)? | "pool" | "all" | "armed")?
              | "fav" "add" VALUE
              | "fav" "remove" VALUE
              | "connect" REF REF
@@ -53,9 +57,11 @@ audio_cmd   := "list"
              | "device" REST
              | "master" NUMBER
 
-disconnect_cmd := "all"
-                | "audio"
-                | "midi"
+disconnect_cmd := ("all" | "audio" | "midi")?
+
+scene_cmd   := "start" PATH
+             | "end"
+             | "list"
 
 backing_cmd := /* status when no subcommand */
              | "load" REST

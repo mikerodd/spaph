@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod midi_stats;
+
 #[derive(Debug, Error)]
 pub enum SpaphError {
     #[error("io error: {0}")]
@@ -15,6 +17,9 @@ pub enum SpaphError {
     Audio(String),
     #[error("config error: {0}")]
     Config(String),
+    /// A raw "not found" message, shown without a category prefix.
+    #[error("{0}")]
+    NotFound(String),
 }
 
 pub type Result<T> = std::result::Result<T, SpaphError>;
@@ -36,6 +41,25 @@ pub struct PluginId {
 pub struct MidiEvent {
     pub timestamp: u64,
     pub data: Vec<u8>,
+}
+
+/// MIDI event filter applied to a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MidiEventFilter {
+    #[default]
+    All,
+    NotesOnly, // NOCC
+    CcOnly,    // CC
+}
+
+/// A MIDI route from a virtual bus to a plugin, optionally filtered.
+#[derive(Debug, Clone)]
+pub struct MidiConnection {
+    pub port: String,
+    pub channel: Option<u8>,
+    pub note_range: Option<(u8, u8)>,
+    pub event_filter: MidiEventFilter,
+    pub transpose: Option<i8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

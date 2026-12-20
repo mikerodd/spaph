@@ -1,5 +1,5 @@
 [package]
-name = "spaph-core"
+name = "spaph-app"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,5 +10,10 @@ spaph-types = { workspace = true }
 spaph-plugin = { workspace = true }
 spaph-vst2 = { workspace = true }
 spaph-vst3 = { workspace = true }
+spaph-audio = { workspace = true }
+spaph-midi-router = { workspace = true }
+spaph-config = { workspace = true }
+serde_json = { workspace = true }
+zip = "2"
 thiserror = { workspace = true }
 tracing = { workspace = true }

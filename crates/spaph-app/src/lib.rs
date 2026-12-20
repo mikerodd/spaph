@@ -1,0 +1,44 @@
+//! Application layer for spaph: plugin management and shared use cases.
+
+mod audio;
+mod catalog;
+mod defaults;
+mod editor;
+mod midi;
+mod plugin;
+mod plugins;
+mod scene;
+mod session;
+mod state;
+
+pub use plugins::{
+    PluginIdentity, PluginManager, PluginSummary, run_with_timeout, validate_alias,
+};
+pub use audio::{connect_plugin_to_audio, match_device, resolve_device_arg};
+pub use catalog::{
+    ScanReport, ensure_web_ids, fav_add, fav_file_path, fav_list, fav_remove,
+    find_index_entry_by_web_id, list_available, load_favorites, read_plugin_index,
+    resolve_plugin_ref, save_config_defaults, save_favorites, scan_plugins, scan_presets,
+    web_plugin_id,
+};
+pub use defaults::{Defaults, defaults, set_defaults};
+pub use editor::EditorAction;
+pub use midi::{MidiConnectReport, connect_midi, disconnect_all_midi};
+pub use plugin::{
+    DefaultConnections, LoadedPluginInfo, MidiRouteView, ParamView, PluginView, all_ids, arm_plugin, armed_ids, connect_defaults,
+    all_plugin_views, armed_plugin_views, get_parameter, has_plugin, list_parameters,
+    list_presets, load_plugin, load_preset, move_to_pool,
+    plugin_view, pool_plugin_views, ready_plugin, resolve_plugin, save_preset, select_preset,
+    set_parameter, set_plugin_gain,
+    reset_next_id, toggle_plugin,
+    connect_plugins, disconnect_plugin, unload_plugin,
+};
+pub use scene::{scene_end, scene_start};
+pub use session::{
+    SessionSaveReport, collect_plugins_from_session, load_session, save_session,
+    save_session_dir, validate_session_name, zip_directory,
+};
+pub use state::{
+    App, SceneState, app, config, config_dir, config_file, config_path, exe_dir, manager, midi_router,
+    plugin_index_path, scene, set_config, set_working_dir, state_dir, working_dir,
+};

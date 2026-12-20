@@ -57,6 +57,19 @@ impl Drop for ChildGuard {
     }
 }
 
+fn authed_client(dir: &PathBuf) -> reqwest::Client {
+    let token = fs::read_to_string(dir.join("state").join("web-session-token")).unwrap();
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::AUTHORIZATION,
+        format!("Bearer {}", token.trim()).parse().unwrap(),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
+}
+
 fn web_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web")
 }
@@ -86,6 +99,95 @@ async fn spawn_web(dir: &PathBuf, port: u16) -> ChildGuard {
     panic!("web server did not start on port {}", port);
 }
 
+/// Start the web server with stderr captured, and return the pairing code it prints.
+async fn spawn_web_pairing(dir: &PathBuf, port: u16) -> (ChildGuard, String) {
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_spaph"));
+    cmd.current_dir(dir)
+        .arg("--config")
+        .arg(dir.join("config").join("settings.json"))
+        .arg("--web")
+        .arg("--web-port")
+        .arg(port.to_string())
+        .arg("--osc-port")
+        .arg((port + 1000).to_string())
+        .env("SPAPH_WEB_DIR", web_dir())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (code_tx, code_rx) = std::sync::mpsc::channel();
+    // Keep draining stderr for the child's lifetime: closing the pipe would make
+    // its later console writes fail.
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let reader = std::io::BufReader::new(stderr);
+        for line in reader.lines().map_while(std::result::Result::ok) {
+            if let Some(pos) = line.find("pairing code: ") {
+                let _ = code_tx.send(line[pos + "pairing code: ".len()..].trim().to_string());
+            }
+        }
+    });
+    let code = tokio::task::spawn_blocking(move || code_rx.recv().expect("pairing code not printed"))
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return (ChildGuard(child), code);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("web server did not start on port {}", port);
+}
+
+#[tokio::test]
+async fn pairing_sets_a_working_session_cookie() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("pairing");
+    write_config(&dir);
+    write_index(&dir);
+    let (_child, code) = spawn_web_pairing(&dir, 18193).await;
+    let client = reqwest::Client::new();
+
+    let bad = client
+        .post("http://127.0.0.1:18193/api/pair")
+        .json(&json!({"code": "000000"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let response = client
+        .post("http://127.0.0.1:18193/api/pair")
+        .json(&json!({"code": code}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let cookie = response
+        .headers()
+        .get(reqwest::header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(cookie.starts_with("spaph_session="));
+
+    let v: Value = client
+        .get("http://127.0.0.1:18193/api/defaults")
+        .header(reqwest::header::COOKIE, cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+}
+
 #[tokio::test]
 async fn defaults_and_available_contract() {
     let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -93,7 +195,14 @@ async fn defaults_and_available_contract() {
     write_config(&dir);
     write_index(&dir);
     let _child = spawn_web(&dir, 18190).await;
-    let client = reqwest::Client::new();
+    let anon = reqwest::Client::new();
+    let response = anon
+        .get("http://127.0.0.1:18190/api/defaults")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let client = authed_client(&dir);
 
     let v: Value = client
         .get("http://127.0.0.1:18190/api/defaults")
@@ -143,7 +252,7 @@ async fn favorites_by_plugin_id_contract() {
     write_config(&dir);
     write_index(&dir);
     let _child = spawn_web(&dir, 18191).await;
-    let client = reqwest::Client::new();
+    let client = authed_client(&dir);
 
     let v: Value = client
         .post("http://127.0.0.1:18191/api/favorites")

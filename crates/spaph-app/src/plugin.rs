@@ -1,0 +1,502 @@
+//! Plugin graph and teardown use cases.
+//!
+//! These functions coordinate the plugin manager with the audio graph and MIDI
+//! router. Editor windows stay in `spaph-cli`.
+
+use crate::midi::connect_midi;
+use crate::{EditorAction, config, manager, midi_router, plugin_index_path};
+use crate::plugins::PluginIdentity;
+use spaph_midi_router::{RouteFilter, note_name};
+use spaph_types::{MidiEventFilter, PluginFormat, Result, SpaphError};
+use std::path::{Path, PathBuf};
+
+/// Add plugin `id` to the audio graph without mixing it to the output (it only feeds
+/// others).
+fn attach_to_graph(id: u32) {
+    let handles = {
+        let mgr = manager().lock().unwrap();
+        (
+            mgr.get_instance(id),
+            mgr.get_gain_handle(id),
+            mgr.get_midi_queue(id),
+        )
+    };
+    if let (Some(inst), Some(gain), Some(queue)) = handles {
+        let _ = spaph_audio::attach(id, inst, gain, queue, false);
+    }
+}
+
+/// `plugin connect <src> <dst>`: validate in the manager, then add both ends to the graph.
+pub fn connect_plugins(src: u32, dst: u32) -> Result<()> {
+    manager().lock().unwrap().connect(src, dst)?;
+    attach_to_graph(src);
+    attach_to_graph(dst);
+    Ok(())
+}
+
+/// `plugin disconnect <dst>`: remove the input link of `dst`.
+pub fn disconnect_plugin(dst: u32) -> Result<()> {
+    manager().lock().unwrap().disconnect(dst)
+}
+
+/// Stop a plugin's MIDI routes (unload, or return to the pool). A plugin with no MIDI
+/// input has nothing to stop, which is not an error here.
+pub fn disconnect_plugin_routes(plugin_id: u32) {
+    let _ = midi_router().disconnect(&RouteFilter {
+        plugin_id: Some(plugin_id),
+        ..Default::default()
+    });
+}
+
+/// Remove a plugin from every owner: MIDI routes, plugin manager, audio graph.
+///
+/// The editor window must be closed by the caller before this runs.
+pub fn unload_plugin(id: u32) -> Result<()> {
+    disconnect_plugin_routes(id);
+    manager().lock().unwrap().unload(id)?;
+    spaph_audio::detach(id);
+    Ok(())
+}
+
+/// One MIDI route as shown in the plugin view.
+#[derive(Clone, Debug)]
+pub struct MidiRouteView {
+    pub port: String,
+    pub channel: Option<u8>,
+    pub note_range: Option<String>,
+    pub event_filter: String,
+}
+
+/// A loaded plugin plus its live audio/MIDI state, for the console and web API.
+#[derive(Clone, Debug)]
+pub struct PluginView {
+    pub id: u32,
+    pub plugin_id: String,
+    pub name: String,
+    pub alias: Option<String>,
+    pub format: String,
+    pub armed: bool,
+    pub num_params: usize,
+    pub input_from: Option<u32>,
+    pub audio_armed: bool,
+    pub audio_output: Option<String>,
+    pub midi_connections: Vec<MidiRouteView>,
+}
+
+fn view_of(summary: &crate::plugins::PluginSummary) -> PluginView {
+    let midi_connections = crate::midi_router()
+        .routes_for(summary.id)
+        .into_iter()
+        .map(|c| MidiRouteView {
+            port: c.port,
+            channel: c.channel,
+            note_range: c
+                .note_range
+                .map(|(lo, hi)| format!("{}-{}", note_name(lo), note_name(hi))),
+            event_filter: format!("{:?}", c.event_filter),
+        })
+        .collect();
+    let audio_armed = spaph_audio::active_ids().contains(&summary.id);
+    let audio_output = audio_armed.then(|| {
+        spaph_audio::device_name(spaph_audio::get_device_index())
+            .unwrap_or_else(|| "default".to_string())
+    });
+    let path = summary.path.to_string_lossy();
+    let plugin_id = crate::read_plugin_index()
+        .into_iter()
+        .find(|e| e.get("path").and_then(|v| v.as_str()) == Some(path.as_ref()))
+        .and_then(|e| e.get("web_id").and_then(|v| v.as_str()).map(str::to_string))
+        .unwrap_or_else(|| crate::web_plugin_id(&path, None::<&str>));
+    PluginView {
+        id: summary.id,
+        plugin_id,
+        name: summary.name.clone(),
+        alias: summary.alias.clone(),
+        format: format!("{:?}", summary.format),
+        armed: summary.armed,
+        num_params: summary.num_params,
+        input_from: summary.input_from,
+        audio_armed,
+        audio_output,
+        midi_connections,
+    }
+}
+
+/// Resolve a plugin id or alias.
+pub fn resolve_plugin(token: &str) -> Option<u32> {
+    manager().lock().unwrap().resolve(token)
+}
+
+/// Whether a plugin with this id is loaded.
+pub fn has_plugin(id: u32) -> bool {
+    manager().lock().unwrap().list().iter().any(|p| p.id == id)
+}
+
+/// Views of the pooled plugins, in pool order.
+pub fn pool_plugin_views() -> Vec<PluginView> {
+    manager()
+        .lock()
+        .unwrap()
+        .list_pool()
+        .iter()
+        .map(view_of)
+        .collect()
+}
+
+/// Views of every loaded plugin, armed or pooled.
+pub fn all_plugin_views() -> Vec<PluginView> {
+    manager()
+        .lock()
+        .unwrap()
+        .list()
+        .iter()
+        .map(view_of)
+        .collect()
+}
+
+/// The view of one loaded plugin, armed or pooled.
+pub fn plugin_view(id: u32) -> Option<PluginView> {
+    let summary = manager()
+        .lock()
+        .unwrap()
+        .list()
+        .into_iter()
+        .find(|p| p.id == id)?;
+    Some(view_of(&summary))
+}
+
+/// Views of the plugins currently armed, in manager order.
+pub fn armed_plugin_views() -> Vec<PluginView> {
+    manager()
+        .lock()
+        .unwrap()
+        .list_armed()
+        .iter()
+        .map(view_of)
+        .collect()
+}
+
+/// Default MIDI/audio connections made after loading a plugin (`auto`).
+#[derive(Default)]
+pub struct DefaultConnections {
+    pub lines: Vec<String>,
+    /// Diagnostics in order: `(message, sets_failure)`.
+    pub diagnostics: Vec<(String, bool)>,
+}
+
+/// Apply `defaults.midi_input` and `defaults.audio_output` to a freshly loaded plugin.
+pub fn connect_defaults(id: u32) -> DefaultConnections {
+    let mut out = DefaultConnections::default();
+    let Ok(cfg) = config().read() else {
+        return out;
+    };
+    if let Some(port) = &cfg.defaults.midi_input {
+        let report = connect_midi(
+            port.clone(),
+            id,
+            None,
+            None,
+            MidiEventFilter::All,
+            None,
+        );
+        out.lines.extend(report.lines);
+        if let Some(warning) = report.warning {
+            out.diagnostics.push((warning, false));
+        }
+        if let Some(error) = report.error {
+            out.diagnostics.push((error, true));
+        }
+        out.lines.push(format!("  midi: connected to {}", port));
+    }
+    if let Some(dev) = &cfg.defaults.audio_output {
+        let devs = spaph_audio::list_devices().unwrap_or_default();
+        let idx = devs.iter().position(|d| d == dev);
+        let mgr = manager().lock().unwrap();
+        let inst = mgr.get_instance(id);
+        let q = mgr.get_midi_queue(id);
+        let gain = mgr.get_gain_handle(id);
+        drop(mgr);
+        if let (Some(inst), Some(q), Some(gain)) = (inst, q, gain) {
+            let _ = spaph_audio::set_output_device(idx);
+            if spaph_audio::arm(id, inst, gain, q).is_ok() {
+                let name = spaph_audio::device_name(idx).unwrap_or_else(|| dev.clone());
+                out.lines.push(format!("  audio: connected to {}", name));
+            } else {
+                out.diagnostics.push((
+                    format!("warning: failed to arm audio for default device {}", dev),
+                    false,
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// A plugin made available to the caller, either freshly loaded or taken from the
+/// scene pool.
+pub struct LoadedPluginInfo {
+    pub id: u32,
+    pub name: String,
+    pub vendor: String,
+    pub format: PluginFormat,
+    pub num_inputs: u32,
+    pub num_outputs: u32,
+    pub num_params: usize,
+    /// True when the instance came from the scene pool (no editor is opened).
+    pub from_pool: bool,
+    pub editor: EditorAction,
+}
+
+/// Load a plugin, or take it from the scene pool. Resolves a bare name through the
+/// scanned plugin index.
+pub fn load_plugin(
+    path: &Path,
+    class_id: Option<&str>,
+    alias: Option<&str>,
+) -> Result<LoadedPluginInfo> {
+    if crate::scene().is_active() {
+        let path = path.to_path_buf();
+        let identity = PluginIdentity {
+            path: path.clone(),
+            class_id: class_id.map(|s| s.to_string()),
+        };
+        let mut mgr = manager().lock().unwrap();
+        let id = mgr.pop_pool(&identity).ok_or_else(|| {
+            SpaphError::Plugin(format!("no pooled plugin for {}", path.display()))
+        })?;
+        mgr.arm(id, alias)?;
+        let instance = mgr.get_instance(id);
+        drop(mgr);
+        if let Some(inst) = instance {
+            let _ = inst.lock().unwrap().activate();
+        }
+        return Ok(LoadedPluginInfo {
+            id,
+            name: String::new(),
+            vendor: String::new(),
+            format: PluginFormat::Vst2,
+            num_inputs: 0,
+            num_outputs: 0,
+            num_params: 0,
+            from_pool: true,
+            editor: EditorAction::None,
+        });
+    }
+
+    // Allow loading by name from the scanned index.
+    let (path, class_id): (PathBuf, Option<String>) =
+        if !path.exists() && path.components().count() == 1 {
+            let text = std::fs::read_to_string(plugin_index_path()).unwrap_or_default();
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            let mut found: Option<(PathBuf, Option<String>)> = None;
+            if let Some(entries) = v.get("entries").and_then(|e| e.as_array()) {
+                for e in entries {
+                    let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                    if name.eq_ignore_ascii_case(&path.to_string_lossy()) {
+                        let p = PathBuf::from(e.get("path").and_then(|x| x.as_str()).unwrap_or(""));
+                        let cid = e
+                            .get("class_id")
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string());
+                        found = Some((p, cid));
+                        break;
+                    }
+                }
+            }
+            match found {
+                Some((p, c)) => (p, c.or(class_id.map(|s| s.to_string()))),
+                None => (path.to_path_buf(), class_id.map(|s| s.to_string())),
+            }
+        } else {
+            (path.to_path_buf(), class_id.map(|s| s.to_string()))
+        };
+
+    tracing::info!("load: calling plugin loader for {}", path.display());
+    let id = manager()
+        .lock()
+        .unwrap()
+        .load_as_with_class(&path, alias, class_id.as_deref(), true)?;
+    tracing::info!("load: plugin registered as #{}", id);
+    let summary = manager()
+        .lock()
+        .unwrap()
+        .list()
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| SpaphError::Plugin(format!("plugin {} was not registered", id)))?;
+    if let Some(inst) = manager().lock().unwrap().get_instance(id) {
+        let _ = inst.lock().unwrap().activate();
+    }
+    Ok(LoadedPluginInfo {
+        id,
+        name: summary.name,
+        vendor: summary.vendor,
+        format: summary.format,
+        num_inputs: summary.num_inputs,
+        num_outputs: summary.num_outputs,
+        num_params: summary.num_params,
+        from_pool: false,
+        editor: EditorAction::Open(id),
+    })
+}
+
+/// `plugin arm <id> [as <alias>]`: put an instance back in service.
+pub fn arm_plugin(id: u32, alias: Option<&str>) -> Result<()> {
+    manager().lock().unwrap().arm(id, alias)
+}
+
+/// `plugin ready <id> [show]`: return an instance to the pool, dropping its audio
+/// mix and MIDI routes. `show_editor` keeps (or reopens) its editor.
+pub fn ready_plugin(id: u32, show_editor: bool) -> Result<EditorAction> {
+    manager().lock().unwrap().ready(id)?;
+    let _ = spaph_audio::disarm(id);
+    disconnect_plugin_routes(id);
+    Ok(if show_editor {
+        EditorAction::Open(id)
+    } else {
+        EditorAction::Close(id)
+    })
+}
+
+/// `plugin toggle <id> [armed|ready]`: the target defaults to `ready`, matching
+/// the command semantics (anything other than `armed` readies the plugin).
+pub fn toggle_plugin(id: u32, target: &str) -> Result<EditorAction> {
+    if target == "armed" {
+        manager().lock().unwrap().arm(id, None)?;
+        Ok(EditorAction::None)
+    } else {
+        ready_plugin(id, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_unknown_plugin_is_an_error() {
+        assert!(ready_plugin(9999, false).is_err());
+    }
+
+    #[test]
+    fn arm_unknown_plugin_is_an_error() {
+        assert!(arm_plugin(9999, None).is_err());
+    }
+
+    #[test]
+    fn toggle_unknown_plugin_is_an_error() {
+        assert!(toggle_plugin(9999, "ready").is_err());
+        assert!(toggle_plugin(9999, "armed").is_err());
+    }
+}
+
+/// Ids of plugins currently armed (in service, not pooled).
+pub fn armed_ids() -> Vec<u32> {
+    manager()
+        .lock()
+        .unwrap()
+        .list()
+        .iter()
+        .filter(|p| p.armed)
+        .map(|p| p.id)
+        .collect()
+}
+
+/// Ids of every loaded plugin, armed or pooled.
+pub fn all_ids() -> Vec<u32> {
+    manager().lock().unwrap().list().iter().map(|p| p.id).collect()
+}
+
+/// Reset the id counter when no plugins remain (after `plugin unload all`).
+pub fn reset_next_id() {
+    manager().lock().unwrap().reset_next_id();
+}
+
+/// Return plugin `id` to the scene pool: drop its MIDI routes and audio mix, then
+/// mark it ready. The caller closes its editor. Returns whether the manager accepted it.
+pub fn move_to_pool(id: u32) -> bool {
+    disconnect_plugin_routes(id);
+    let moved = manager().lock().unwrap().ready(id).is_ok();
+    let _ = spaph_audio::disarm(id);
+    moved
+}
+
+/// One plugin parameter with its current value, for `plugin param list`.
+pub struct ParamView {
+    pub index: u32,
+    pub name: String,
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+fn instance(
+    id: u32,
+) -> Result<std::sync::Arc<std::sync::Mutex<Box<dyn spaph_plugin::PluginInstance>>>> {
+    manager()
+        .lock()
+        .unwrap()
+        .get_instance(id)
+        .ok_or_else(|| SpaphError::NotFound(format!("plugin {} not found", id)))
+}
+
+/// `plugin gain <id> <level>`: set the host-side output gain.
+pub fn set_plugin_gain(id: u32, level: f32) -> Result<()> {
+    manager().lock().unwrap().set_gain(id, level)
+}
+
+/// `plugin param list <id>`.
+pub fn list_parameters(id: u32) -> Result<Vec<ParamView>> {
+    let inst = instance(id)?;
+    let inst = inst.lock().unwrap();
+    let params = inst.info().params.clone();
+    Ok(params
+        .iter()
+        .map(|p| ParamView {
+            index: p.index,
+            name: inst.param_name(p.index),
+            value: inst.get_param(p.index),
+            min: p.min,
+            max: p.max,
+        })
+        .collect())
+}
+
+/// `plugin param get <id> <index>`.
+pub fn get_parameter(id: u32, index: u32) -> Result<f64> {
+    let inst = instance(id)?;
+    Ok(inst.lock().unwrap().get_param(index))
+}
+
+/// `plugin param set <id> <index> <value>`.
+pub fn set_parameter(id: u32, index: u32, value: f64) -> Result<()> {
+    let inst = instance(id)?;
+    inst.lock().unwrap().set_param(index, value);
+    Ok(())
+}
+
+/// `plugin preset list <id>`.
+pub fn list_presets(id: u32) -> Result<Vec<String>> {
+    manager().lock().unwrap().list_presets(id)
+}
+
+/// `plugin preset select <id> <index>` (0-based); returns the selected name.
+pub fn select_preset(id: u32, index: usize) -> Result<String> {
+    let mut mgr = manager().lock().unwrap();
+    mgr.select_preset(id, index)?;
+    Ok(mgr
+        .list_presets(id)
+        .ok()
+        .and_then(|ps| ps.get(index).cloned())
+        .unwrap_or_default())
+}
+
+/// `plugin preset load <id> <file>`.
+pub fn load_preset(id: u32, path: &Path) -> Result<()> {
+    instance(id)?.lock().unwrap().load_preset_file(path)
+}
+
+/// `plugin preset save <id> <file>`.
+pub fn save_preset(id: u32, path: &Path) -> Result<()> {
+    instance(id)?.lock().unwrap().save_preset_file(path)
+}
