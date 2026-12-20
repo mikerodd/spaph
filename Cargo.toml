@@ -27,7 +27,7 @@ vst3-host = "0.12"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync"] }
 spaph-types = { path = "crates/spaph-types" }
 spaph-plugin = { path = "crates/spaph-plugin" }
-spaph-core = { path = "crates/spaph-core" }
+spaph-app = { path = "crates/spaph-app" }
 spaph-config = { path = "crates/spaph-config" }
 spaph-vst2 = { path = "crates/spaph-vst2" }
 spaph-vst3 = { path = "crates/spaph-vst3" }

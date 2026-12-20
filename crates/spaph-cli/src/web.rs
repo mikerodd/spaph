@@ -61,7 +61,7 @@ where
     }
 }
 
-fn loaded_plugin_json(p: &spaph_core::PluginSummary, audio_armed_ids: &[u32]) -> Value {
+fn loaded_plugin_json(p: &spaph_app::PluginSummary, audio_armed_ids: &[u32]) -> Value {
     let midi = crate::services::midi_router()
         .routes_for(p.id)
         .into_iter()

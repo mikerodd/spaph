@@ -175,7 +175,7 @@ pub(crate) fn shutdown(code: i32) -> ! {
     // Editor windows must be closed on the console thread that created them, so do it here
     // rather than inside the timed helper thread below.
     close_all_editor_windows();
-    let finished = spaph_core::run_with_timeout(
+    let finished = spaph_app::run_with_timeout(
         || {
             cleanup_connections();
             // Full stop: also drops plugins that were kept only for their links.

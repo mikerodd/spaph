@@ -2744,6 +2744,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "spaph-app"
+version = "0.13.0"
+dependencies = [
+ "spaph-plugin",
+ "spaph-types",
+ "spaph-vst2",
+ "spaph-vst3",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "spaph-audio"
 version = "0.13.0"
 dependencies = [
@@ -2778,10 +2790,10 @@ dependencies = [
  "rustyline",
  "serde",
  "serde_json",
+ "spaph-app",
  "spaph-audio",
  "spaph-backing",
  "spaph-config",
- "spaph-core",
  "spaph-midi",
  "spaph-midi-router",
  "spaph-osc",
@@ -2804,18 +2816,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "spaph-core"
-version = "0.13.0"
-dependencies = [
- "spaph-plugin",
- "spaph-types",
- "spaph-vst2",
- "spaph-vst3",
- "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]

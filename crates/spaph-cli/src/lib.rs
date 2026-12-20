@@ -31,7 +31,7 @@ pub(crate) use scene::*;
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
 use spaph_config::{Config, Overrides, ScriptLine};
-use spaph_core::PluginIdentity;
+use spaph_app::PluginIdentity;
 use spaph_midi::{self, MidiEvent};
 use spaph_midi_router::{
     ConnectError, Connected, MidiRouter, RouteFilter, RouteSpec, midi_matches,

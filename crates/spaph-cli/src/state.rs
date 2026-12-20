@@ -4,7 +4,7 @@
 //! accesses state through methods instead of loose module-level statics.
 
 use spaph_config::Config;
-use spaph_core::PluginManager;
+use spaph_app::PluginManager;
 use spaph_midi_router::{MidiRouter, SystemMidiSource};
 use std::collections::HashMap;
 use std::path::PathBuf;
