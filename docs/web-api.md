@@ -82,6 +82,8 @@ Scripts come from `script_dirs`; scenes come from `scene_dirs` and match
 | GET | `/api/v1/sessions` | - | session catalog with `scenes`, `loadable`, `reason` |
 | POST | `/api/v1/sessions/{id}/load` | - | updated status |
 | POST | `/api/v1/rigs/{id}/apply` | - | updated status |
+| POST | `/api/v1/scenes/{id}/start` | - | updated status |
+| POST | `/api/v1/scenes/end` | - | updated status |
 
 A session outside the active scene is listed with `loadable:false` and loading it returns `409`.
 A rig script runs normally; if it fails, the rig snapshot (MIDI bindings, audio output,
@@ -159,7 +161,8 @@ Favorites are keyed by `plugin_id` (fallback to path+class_id for old entries). 
 |---|---|---|
 | GET | `/api/v1/events` | WebSocket upgrade, broadcasts event messages |
 
-Current events: `plugin.loaded`, `plugin.unloaded`, `defaults.changed`.
+Current events: `plugin.loaded`, `plugin.unloaded`, `defaults.changed`,
+`status.changed` (full status snapshot after any state mutation).
 
 ## CORS
 

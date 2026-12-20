@@ -211,6 +211,7 @@ async fn scripts_and_scenes_catalog_contract() {
     assert_eq!(v["data"][0]["name"], "Rehearsal");
     assert_eq!(v["data"][0]["sessions"][0]["name"], "Warmup");
     assert_eq!(v["data"][0]["sessions"][0]["exists"], true);
+    let scene_id = v["data"][0]["id"].as_str().unwrap().to_string();
 
     let v: Value = client
         .get("http://127.0.0.1:18194/api/v1/sessions")
@@ -267,6 +268,32 @@ async fn scripts_and_scenes_catalog_contract() {
     assert_eq!(v["data"]["session"]["name"], "Warmup");
     assert!(v["data"]["scene"].is_null());
     assert!(v["data"]["midi_bindings"].as_array().unwrap().len() >= 1);
+
+    let v: Value = client
+        .post(format!(
+            "http://127.0.0.1:18194/api/v1/scenes/{}/start",
+            scene_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["scene"]["name"], "Rehearsal");
+    assert!(v["data"]["session"].is_null());
+
+    let v: Value = client
+        .post("http://127.0.0.1:18194/api/v1/scenes/end")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert!(v["data"]["scene"].is_null());
 }
 
 #[tokio::test]

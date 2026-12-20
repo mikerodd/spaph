@@ -34,6 +34,12 @@ fn ok(data: Value) -> (StatusCode, Json<Value>) {
     (StatusCode::OK, Json(json!({"ok": true, "data": data})))
 }
 
+/// Report a successful state change and notify WebSocket clients.
+fn ok_status(status: Value) -> (StatusCode, Json<Value>) {
+    emit_event("status.changed", status.clone());
+    ok(status)
+}
+
 fn err(status: StatusCode, code: &str, msg: impl ToString) -> (StatusCode, Json<Value>) {
     (
         status,
@@ -202,6 +208,7 @@ async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
     match result {
         Ok(obj) => {
             emit_event("plugin.loaded", obj.clone());
+            emit_event("status.changed", status_json());
             ok(json!({"plugin": obj}))
         }
         Err(e) => bad_request(e),
@@ -220,6 +227,7 @@ async fn unload_plugin(Path(id): Path<u32>) -> impl IntoResponse {
     {
         Ok(()) => {
             emit_event("plugin.unloaded", json!({"id": id}));
+            emit_event("status.changed", status_json());
             ok(json!({"id": id, "unloaded": true}))
         }
         Err(e) => not_found(e),
@@ -384,6 +392,7 @@ async fn put_defaults(Json(req): Json<DefaultsReq>) -> impl IntoResponse {
         Err(e) => return internal(e),
     };
     emit_event("defaults.changed", data.clone());
+    emit_event("status.changed", status_json());
     ok(data)
 }
 
@@ -491,6 +500,41 @@ fn status_json() -> Value {
     })
 }
 
+async fn start_scene(Path(id): Path<String>) -> impl IntoResponse {
+    let Some(scene) = spaph_app::scene_by_id(&id) else {
+        return not_found(format!("unknown scene id: {}", id));
+    };
+    if let Some(error) = scene.error.clone() {
+        return bad_request(error);
+    }
+    match on_console(move || {
+        spaph_app::scene_start(&scene.path, |plugin_id| {
+            let _ = crate::console::close_editor_window(plugin_id);
+        })
+        .map_err(|e| e.to_string())?;
+        Ok(status_json())
+    })
+    .await
+    {
+        Ok(status) => ok_status(status),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn end_scene() -> impl IntoResponse {
+    match on_console(|| {
+        spaph_app::scene_end(|plugin_id| {
+            let _ = crate::console::close_editor_window(plugin_id);
+        });
+        Ok(status_json())
+    })
+    .await
+    {
+        Ok(status) => ok_status(status),
+        Err(e) => bad_request(e),
+    }
+}
+
 async fn get_status() -> impl IntoResponse {
     ok(status_json())
 }
@@ -520,7 +564,7 @@ async fn load_session(Path(id): Path<String>) -> impl IntoResponse {
     })
     .await
     {
-        Ok(status) => ok(status),
+        Ok(status) => ok_status(status),
         Err(e) => bad_request(e),
     }
 }
@@ -538,7 +582,7 @@ async fn apply_rig(Path(id): Path<String>) -> impl IntoResponse {
     })
     .await
     {
-        Ok(status) => ok(status),
+        Ok(status) => ok_status(status),
         Err(e) => bad_request(e),
     }
 }
@@ -740,6 +784,8 @@ pub async fn serve(port: u16) -> std::io::Result<()> {
         .route("/kinds", get(list_kinds))
         .route("/scripts", get(list_scripts))
         .route("/scenes", get(list_scenes))
+        .route("/scenes/end", post(end_scene))
+        .route("/scenes/{id}/start", post(start_scene))
         .route("/sessions", get(list_sessions))
         .route("/sessions/{id}/load", post(load_session))
         .route("/rigs/{id}/apply", post(apply_rig))
