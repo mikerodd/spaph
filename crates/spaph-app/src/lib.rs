@@ -7,6 +7,7 @@ mod editor;
 mod midi;
 mod plugin;
 mod plugins;
+mod scene;
 mod session;
 mod state;
 
@@ -27,6 +28,7 @@ pub use plugin::{
     reset_next_id, toggle_plugin,
     connect_plugins, disconnect_plugin, unload_plugin,
 };
+pub use scene::{scene_end, scene_start};
 pub use session::{
     SessionSaveReport, collect_plugins_from_session, load_session, save_session,
     save_session_dir, validate_session_name, zip_directory,

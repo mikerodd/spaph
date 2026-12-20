@@ -3,7 +3,7 @@
 use crate::*;
 
 pub(crate) use spaph_app::{
-    SessionSaveReport, collect_plugins_from_session, load_session, save_session,
+    SessionSaveReport, load_session, save_session,
     validate_session_name,
 };
 
