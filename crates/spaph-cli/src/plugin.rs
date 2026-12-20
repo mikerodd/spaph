@@ -711,8 +711,12 @@ pub(crate) fn run_plugin_list(parts: &[String]) -> CommandResult {
                         } else {
                             s.push_str(" (all)");
                         }
-                        if let Some(range) = &c.note_range {
-                            s.push_str(&format!(" notes {}", range));
+                        if let Some((lo, hi)) = c.note_range {
+                            s.push_str(&format!(
+                                " notes {}-{}",
+                                spaph_midi_router::note_name(lo),
+                                spaph_midi_router::note_name(hi)
+                            ));
                         }
                         match c.event_filter.as_str() {
                             "NotesOnly" => s.push_str(" NOCC"),

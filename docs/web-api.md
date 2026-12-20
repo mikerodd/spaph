@@ -134,9 +134,18 @@ Loaded plugin item:
   "name": "ZamComp",
   "alias": null,
   "format": "VST3",
+  "gain": 1.0,
   "audio_armed": true,
   "audio_output": "Audio device name",
-  "midi_connections": [{ "port": "MIDI port", "channel": null }]
+  "midi_connections": [{
+    "bus": "midi1",
+    "device": "Arturia MK II",
+    "channel": null,
+    "note_min": null,
+    "note_max": null,
+    "transpose": null,
+    "event_filter": "All"
+  }]
 }
 ```
 

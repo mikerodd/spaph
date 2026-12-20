@@ -6,7 +6,7 @@
 use crate::midi::connect_midi;
 use crate::{EditorAction, config, manager, midi_router, plugin_index_path};
 use crate::plugins::PluginIdentity;
-use spaph_midi_router::{RouteFilter, note_name};
+use spaph_midi_router::RouteFilter;
 use spaph_types::{MidiEventFilter, PluginFormat, Result, SpaphError};
 use std::path::{Path, PathBuf};
 
@@ -62,8 +62,11 @@ pub fn unload_plugin(id: u32) -> Result<()> {
 #[derive(Clone, Debug)]
 pub struct MidiRouteView {
     pub port: String,
+    /// Real device bound to this virtual bus, if any.
+    pub device: Option<String>,
     pub channel: Option<u8>,
-    pub note_range: Option<String>,
+    pub note_range: Option<(u8, u8)>,
+    pub transpose: Option<i8>,
     pub event_filter: String,
 }
 
@@ -77,6 +80,7 @@ pub struct PluginView {
     pub format: String,
     pub armed: bool,
     pub num_params: usize,
+    pub gain: f32,
     pub input_from: Option<u32>,
     pub audio_armed: bool,
     pub audio_output: Option<String>,
@@ -88,14 +92,15 @@ fn view_of(summary: &crate::plugins::PluginSummary) -> PluginView {
         .routes_for(summary.id)
         .into_iter()
         .map(|c| MidiRouteView {
+            device: crate::midi_router().binding(&c.port),
             port: c.port,
             channel: c.channel,
-            note_range: c
-                .note_range
-                .map(|(lo, hi)| format!("{}-{}", note_name(lo), note_name(hi))),
+            note_range: c.note_range,
+            transpose: c.transpose,
             event_filter: format!("{:?}", c.event_filter),
         })
         .collect();
+    let gain = summary.gain;
     let audio_armed = spaph_audio::active_ids().contains(&summary.id);
     let audio_output = audio_armed.then(|| {
         spaph_audio::device_name(spaph_audio::get_device_index())
@@ -115,6 +120,7 @@ fn view_of(summary: &crate::plugins::PluginSummary) -> PluginView {
         format: format!("{:?}", summary.format),
         armed: summary.armed,
         num_params: summary.num_params,
+        gain,
         input_from: summary.input_from,
         audio_armed,
         audio_output,

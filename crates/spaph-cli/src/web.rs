@@ -79,9 +79,12 @@ fn plugin_json(p: &spaph_app::PluginView) -> Value {
         .iter()
         .map(|c| {
             json!({
-                "port": c.port,
+                "bus": c.port,
+                "device": c.device,
                 "channel": c.channel,
-                "note_range": c.note_range,
+                "note_min": c.note_range.map(|r| r.0),
+                "note_max": c.note_range.map(|r| r.1),
+                "transpose": c.transpose,
                 "event_filter": c.event_filter,
             })
         })
@@ -92,6 +95,7 @@ fn plugin_json(p: &spaph_app::PluginView) -> Value {
         "name": p.name,
         "alias": p.alias,
         "format": p.format,
+        "gain": p.gain,
         "audio_armed": p.audio_armed,
         "audio_output": p.audio_output,
         "midi_connections": midi,

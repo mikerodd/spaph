@@ -24,6 +24,7 @@ pub struct PluginSummary {
     pub num_inputs: u32,
     pub num_outputs: u32,
     pub num_params: usize,
+    pub gain: f32,
     pub path: PathBuf,
     pub armed: bool,
 }
@@ -415,6 +416,7 @@ impl PluginManager {
                 num_inputs: p.info.num_inputs,
                 num_outputs: p.info.num_outputs,
                 num_params: p.info.params.len(),
+                gain: *p.gain.lock().unwrap(),
                 path: p.path.clone(),
                 armed: p.armed,
             })
