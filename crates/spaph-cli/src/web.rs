@@ -384,6 +384,85 @@ async fn put_defaults(Json(req): Json<DefaultsReq>) -> impl IntoResponse {
     ok(data)
 }
 
+#[derive(Deserialize, Default)]
+struct ScriptsQuery {
+    kind: Option<String>,
+}
+
+fn script_json(script: &spaph_app::ScriptInfo) -> Value {
+    json!({
+        "id": script.id,
+        "name": script.name,
+        "description": script.description,
+        "kind": script.kind.as_str(),
+        "params": script.params.iter().map(|p| json!({
+            "name": p.name,
+            "default": p.default,
+        })).collect::<Vec<_>>(),
+        "error": script.error,
+    })
+}
+
+fn scene_json(scene: &spaph_app::SceneInfo) -> Value {
+    json!({
+        "id": scene.id,
+        "name": scene.name,
+        "description": scene.description,
+        "sessions": scene.sessions.iter().map(|s| json!({
+            "id": s.id,
+            "name": s.name,
+            "exists": s.exists,
+        })).collect::<Vec<_>>(),
+        "error": scene.error,
+    })
+}
+
+async fn list_kinds() -> impl IntoResponse {
+    let scripts = spaph_app::script_catalog();
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for script in &scripts {
+        *counts.entry(script.kind.as_str().to_string()).or_default() += 1;
+    }
+    let rank = |kind: &str| match kind {
+        "rig" => 0,
+        "session" => 1,
+        "startup" => 2,
+        "generic" => 3,
+        "invalid" => 5,
+        _ => 4,
+    };
+    let mut kinds: Vec<(String, usize)> = counts.into_iter().collect();
+    kinds.sort_by_key(|(kind, _)| (rank(kind), kind.clone()));
+    let out: Vec<Value> = kinds
+        .into_iter()
+        .map(|(id, count)| {
+            json!({
+                "id": id,
+                "label": spaph_app::kind_label(&id),
+                "count": count,
+            })
+        })
+        .collect();
+    ok(json!(out))
+}
+
+async fn list_scripts(Query(query): Query<ScriptsQuery>) -> impl IntoResponse {
+    let scripts = spaph_app::script_catalog();
+    let filtered: Vec<&spaph_app::ScriptInfo> = match query.kind.as_deref() {
+        Some(kind) => scripts
+            .iter()
+            .filter(|s| s.kind.as_str().eq_ignore_ascii_case(kind))
+            .collect(),
+        None => scripts.iter().collect(),
+    };
+    ok(json!(filtered.iter().map(|s| script_json(s)).collect::<Vec<_>>()))
+}
+
+async fn list_scenes() -> impl IntoResponse {
+    let scenes = spaph_app::scene_catalog();
+    ok(json!(scenes.iter().map(scene_json).collect::<Vec<_>>()))
+}
+
 async fn ws_events(ws: WebSocketUpgrade, State(state): State<WebState>) -> impl IntoResponse {
     ws.on_upgrade(|socket| handle_ws(socket, state))
 }
@@ -578,6 +657,9 @@ pub async fn serve(port: u16) -> std::io::Result<()> {
         .route("/midi/inputs", get(midi_inputs))
         .route("/audio/outputs", get(audio_outputs))
         .route("/defaults", get(get_defaults).put(put_defaults))
+        .route("/kinds", get(list_kinds))
+        .route("/scripts", get(list_scripts))
+        .route("/scenes", get(list_scenes))
         .route("/events", get(ws_events))
         .layer(axum::middleware::from_fn(require_auth));
     let api = Router::new()

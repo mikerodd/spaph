@@ -88,6 +88,18 @@ fn script_from_path(path: &Path) -> ScriptInfo {
     }
 }
 
+/// Human-readable label for a script kind.
+pub fn kind_label(kind: &str) -> &'static str {
+    match kind.to_ascii_lowercase().as_str() {
+        "rig" => "Rigs",
+        "session" => "Sessions",
+        "startup" => "Startup",
+        "invalid" => "Invalid",
+        "generic" => "Scripts",
+        _ => "Other",
+    }
+}
+
 /// Scan `dirs` recursively for `*.spaph`, deduplicated by canonical path.
 pub fn scan_scripts(dirs: &[PathBuf]) -> Vec<ScriptInfo> {
     let mut files = Vec::new();

@@ -37,7 +37,9 @@ pub use plugin::{
 };
 pub use scene::{scene_end, scene_start};
 pub use scenes::{SceneInfo, SessionInfo, scan_scenes, scene_by_id, scene_catalog};
-pub use scripts::{ScriptInfo, display_name, scan_scripts, script_catalog, scripts_of_kind};
+pub use scripts::{
+    ScriptInfo, display_name, kind_label, scan_scripts, script_catalog, scripts_of_kind,
+};
 pub use session::{
     SessionSaveReport, collect_plugins_from_session, load_session, save_session,
     save_session_dir, validate_session_name, zip_directory,

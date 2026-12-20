@@ -21,6 +21,8 @@ fn setup_temp(name: &str) -> PathBuf {
 fn write_config(dir: &PathBuf) {
     let cfg = json!({
         "plugin_dirs": [],
+        "script_dirs": [dir.join("scripts").display().to_string()],
+        "scene_dirs": [dir.join("scenes").display().to_string()],
         "defaults": {"midi_input": null, "audio_output": null}
     });
     let config_dir = dir.join("config");
@@ -138,6 +140,76 @@ async fn spawn_web_pairing(dir: &PathBuf, port: u16) -> (ChildGuard, String) {
         std::thread::sleep(Duration::from_millis(50));
     }
     panic!("web server did not start on port {}", port);
+}
+
+#[tokio::test]
+async fn scripts_and_scenes_catalog_contract() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("catalog");
+    write_config(&dir);
+    write_index(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("scripts").join("home.spaph"),
+        "# spaph: kind=rig\n# spaph: name=Home\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("scenes").join("sessions")).unwrap();
+    std::fs::write(
+        dir.join("scenes").join("sessions").join("warmup.spaph"),
+        "# spaph: kind=session\n# spaph: name=Warmup\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scenes").join("rehearsal.scene.json"),
+        r#"{"name":"Rehearsal","sessions":["sessions/warmup.spaph"]}"#,
+    )
+    .unwrap();
+    let _child = spawn_web(&dir, 18194).await;
+    let client = authed_client(&dir);
+
+    let v: Value = client
+        .get("http://127.0.0.1:18194/api/v1/kinds")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    let rig = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == "rig")
+        .unwrap();
+    assert_eq!(rig["label"], "Rigs");
+    assert_eq!(rig["count"], 1);
+
+    let v: Value = client
+        .get("http://127.0.0.1:18194/api/v1/scripts?kind=rig")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"].as_array().unwrap().len(), 1);
+    assert_eq!(v["data"][0]["name"], "Home");
+    assert_eq!(v["data"][0]["kind"], "rig");
+
+    let v: Value = client
+        .get("http://127.0.0.1:18194/api/v1/scenes")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"].as_array().unwrap().len(), 1);
+    assert_eq!(v["data"][0]["name"], "Rehearsal");
+    assert_eq!(v["data"][0]["sessions"][0]["name"], "Warmup");
+    assert_eq!(v["data"][0]["sessions"][0]["exists"], true);
 }
 
 #[tokio::test]
