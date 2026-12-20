@@ -91,7 +91,7 @@
 
     <div class="theme-picker">
       <label for="theme">AUX theme</label>
-      <select id="theme" onchange="setTheme(this.value)">
+      <select id="theme">
         <option value="default">default</option>
         <option value="pure">pure</option>
         <option value="blank">blank</option>
@@ -168,8 +168,15 @@
       document.getElementById('aux-theme').href = `/vendor/aux/styles/${name}.css`;
       const select = document.getElementById('theme');
       if (select && select.value !== name) select.value = name;
-      window.rescaleAux?.();
     };
+
+    document.getElementById('theme').addEventListener('change', (e) => {
+      window.setTheme(e.target.value);
+    });
+    // Re-measure the widgets once the new theme has actually loaded.
+    document.getElementById('aux-theme').addEventListener('load', () => {
+      window.rescaleAux?.();
+    });
 
     window.rescaleAux = () => setTimeout(() => {
       document.querySelectorAll('aux-valueknob, aux-levelmeter, aux-label, aux-value')
