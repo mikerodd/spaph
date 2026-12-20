@@ -121,17 +121,6 @@ pub(crate) fn default_config_dir() -> PathBuf {
     exe_dir().join(spaph_config::CONFIG_DIR_NAME)
 }
 
-pub(crate) fn config_dir() -> Option<PathBuf> {
-    state::app().config_dir()
-}
-
-#[cfg(feature = "web")]
-pub(crate) fn config_path() -> Option<PathBuf> {
-    state::app()
-        .config_file()
-        .or_else(|| config_dir().map(|d| d.join(spaph_config::DEFAULT_CONFIG_NAME)))
-}
-
 pub(crate) fn config() -> &'static std::sync::RwLock<Config> {
     state::app().config()
 }
@@ -407,7 +396,7 @@ pub(crate) fn run_script(path: &Path, params: &spaph_config::ParamValues) -> std
     let mut result = Ok(());
     for ScriptLine { line, command } in lines {
         state::execution().set_cmd_error(false);
-        let keep_going = crate::services::run_line(&command);
+        let keep_going = run_line(&command);
         if state::execution().cmd_error() {
             result = Err(format!(
                 "script {}, line {}: '{}' failed; stopping",

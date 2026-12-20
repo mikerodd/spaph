@@ -270,7 +270,7 @@ pub(crate) fn run_osc_line(line: &str) {
         return;
     }
     state::execution().set_in_osc(true);
-    let _ = crate::services::run_line(line);
+    let _ = run_line(line);
     state::execution().set_in_osc(false);
 }
 
@@ -374,7 +374,7 @@ pub(crate) fn run_shell(osc_port: u16) {
         match msg_rx.recv_timeout(EDITOR_FRAME) {
             Ok(msg) if msg.from_osc => run_osc_line(&msg.text),
             Ok(msg) => {
-                if !crate::services::run_line(&msg.text) {
+                if !run_line(&msg.text) {
                     break;
                 }
                 let _ = ack_tx.send(());

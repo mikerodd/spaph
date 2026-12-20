@@ -54,69 +54,42 @@ where
     T: Send + 'static,
     F: FnOnce() -> std::result::Result<T, String> + Send + 'static,
 {
-    match tokio::task::spawn_blocking(move || crate::services::run_on_console_thread(f)).await {
+    match tokio::task::spawn_blocking(move || crate::console::run_on_console_thread(f)).await {
         Ok(Ok(Ok(value))) => Ok(value),
         Ok(Ok(Err(e))) | Ok(Err(e)) => Err(e),
         Err(e) => Err(format!("console task failed: {}", e)),
     }
 }
 
-fn loaded_plugin_json(p: &spaph_app::PluginSummary, audio_armed_ids: &[u32]) -> Value {
-    let midi = crate::services::midi_router()
-        .routes_for(p.id)
-        .into_iter()
+fn plugin_json(p: &spaph_app::PluginView) -> Value {
+    let midi = p
+        .midi_connections
+        .iter()
         .map(|c| {
-            let range = c
-                .note_range
-                .map(|(lo, hi)| format!("{}-{}", crate::services::note_name(lo), crate::services::note_name(hi)));
             json!({
                 "port": c.port,
                 "channel": c.channel,
-                "note_range": range,
-                "event_filter": format!("{:?}", c.event_filter),
+                "note_range": c.note_range,
+                "event_filter": c.event_filter,
             })
         })
         .collect::<Vec<_>>();
-    let audio_armed = audio_armed_ids.contains(&p.id);
-    let audio_output = if audio_armed {
-        Some(
-            spaph_audio::device_name(spaph_audio::get_device_index())
-                .unwrap_or_else(|| "default".to_string()),
-        )
-    } else {
-        None
-    };
-    let path_str = p.path.to_string_lossy();
-    let plugin_id = crate::services::web_plugin_id(&path_str, None::<&str>); // best-effort; VST3 class unknown in summary
-    // Try to match by path+class_id from index
-    let plugin_id = crate::services::read_plugin_index()
-        .into_iter()
-        .find(|e| e.get("path").and_then(|v| v.as_str()) == Some(path_str.as_ref()))
-        .and_then(|e| {
-            e.get("web_id")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-        })
-        .unwrap_or(plugin_id);
     json!({
         "id": p.id,
-        "plugin_id": plugin_id,
+        "plugin_id": p.plugin_id,
         "name": p.name,
         "alias": p.alias,
-        "format": format!("{:?}", p.format),
-        "audio_armed": audio_armed,
-        "audio_output": audio_output,
+        "format": p.format,
+        "audio_armed": p.audio_armed,
+        "audio_output": p.audio_output,
         "midi_connections": midi,
     })
 }
 
 async fn list_loaded() -> impl IntoResponse {
-    let mgr = crate::services::manager().lock().unwrap();
-    let list = mgr.list_armed();
-    let audio_armed = spaph_audio::active_ids();
-    let out: Vec<Value> = list
+    let out: Vec<Value> = spaph_app::armed_plugin_views()
         .iter()
-        .map(|p| loaded_plugin_json(p, &audio_armed))
+        .map(plugin_json)
         .collect();
     ok(json!(out))
 }
@@ -138,8 +111,8 @@ fn is_fav(favs: &[Value], web_id: &str, path: &str, class_id: Option<&str>) -> b
 }
 
 async fn list_available(Query(q): Query<AvailableQuery>) -> impl IntoResponse {
-    let entries = crate::services::read_plugin_index();
-    let favs = crate::services::load_favorites();
+    let entries = spaph_app::read_plugin_index();
+    let favs = spaph_app::load_favorites();
     let ql = q.q.unwrap_or_default().to_lowercase();
     let fav_only = q
         .favorite
@@ -183,7 +156,7 @@ struct LoadReq {
 }
 
 async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
-    let Some(entry) = crate::services::find_index_entry_by_web_id(&req.plugin_id) else {
+    let Some(entry) = spaph_app::find_index_entry_by_web_id(&req.plugin_id) else {
         return not_found(format!("unknown plugin_id: {}", req.plugin_id));
     };
     let path = entry
@@ -200,29 +173,23 @@ async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
     // Load on the console thread, exactly like `plugin load`, so the instance and its later
     // editor window share the thread they expect.
     let result = on_console(move || {
-        let loaded = crate::services::load_plugin(
-            &std::path::PathBuf::from(&path),
+        let info = spaph_app::load_plugin(
+            std::path::Path::new(&path),
             class_id.as_deref(),
             alias.as_deref(),
-            true, // web always auto-connects defaults
         )
         .map_err(|e| e.to_string())?;
-        let id = loaded.id;
-        let mgr = crate::services::manager().lock().unwrap();
-        let audio_armed = spaph_audio::active_ids();
-        let p = mgr
-            .list()
-            .into_iter()
-            .find(|p| p.id == id)
+        // Web loads auto-connect defaults, like `plugin load ... auto`.
+        let _ = spaph_app::connect_defaults(info.id);
+        crate::plugin::apply_editor_action(info.editor);
+        crate::console::pump_editors();
+        let view = spaph_app::plugin_view(info.id)
             .ok_or_else(|| "loaded plugin was not registered".to_string())?;
-        let mut obj = loaded_plugin_json(&p, &audio_armed);
+        let mut obj = plugin_json(&view);
         // ensure exact plugin_id from request
         if let Value::Object(ref mut m) = obj {
             m.insert("plugin_id".into(), Value::String(requested_id));
         }
-        // `load_plugin` already opens the editor on the console thread, so do not open it again
-        // here. Re-opening would only produce "editor already open" warnings.
-        drop(mgr);
         Ok(obj)
     })
     .await;
@@ -239,7 +206,12 @@ async fn unload_plugin(Path(id): Path<u32>) -> impl IntoResponse {
     // Use the same teardown path as `plugin unload`: stop its MIDI connection,
     // detach it from the audio graph, drop its links, and then remove it. This also
     // closes its editor on the console thread that owns the window.
-    match on_console(move || crate::services::unload_plugin(id)).await {
+    match on_console(move || {
+        crate::console::close_editor_window(id);
+        spaph_app::unload_plugin(id).map_err(|e| e.to_string())
+    })
+    .await
+    {
         Ok(()) => {
             emit_event("plugin.unloaded", json!({"id": id}));
             ok(json!({"id": id, "unloaded": true}))
@@ -249,8 +221,8 @@ async fn unload_plugin(Path(id): Path<u32>) -> impl IntoResponse {
 }
 
 async fn get_favorites() -> impl IntoResponse {
-    let favs = crate::services::load_favorites();
-    let index = crate::services::read_plugin_index();
+    let favs = spaph_app::load_favorites();
+    let index = spaph_app::read_plugin_index();
     let out: Vec<Value> = favs
         .iter()
         .map(|f| {
@@ -273,7 +245,7 @@ async fn get_favorites() -> impl IntoResponse {
                                 .map(|s| s.to_string())
                         })
                 })
-                .unwrap_or_else(|| crate::services::web_plugin_id(path, class_id));
+                .unwrap_or_else(|| spaph_app::web_plugin_id(path, class_id));
             let name = f
                 .get("name")
                 .and_then(|v| v.as_str())
@@ -301,7 +273,7 @@ struct FavReq {
 }
 
 async fn add_favorite(Json(req): Json<FavReq>) -> impl IntoResponse {
-    let Some(entry) = crate::services::find_index_entry_by_web_id(&req.plugin_id) else {
+    let Some(entry) = spaph_app::find_index_entry_by_web_id(&req.plugin_id) else {
         return not_found(format!("unknown plugin_id: {}", req.plugin_id));
     };
     let path = entry
@@ -318,7 +290,7 @@ async fn add_favorite(Json(req): Json<FavReq>) -> impl IntoResponse {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let mut favs = crate::services::load_favorites();
+    let mut favs = spaph_app::load_favorites();
     let exists = favs.iter().any(|f| {
         f.get("plugin_id").and_then(|v| v.as_str()) == Some(&req.plugin_id)
             || (f.get("path").and_then(|v| v.as_str()) == Some(&path)
@@ -328,7 +300,7 @@ async fn add_favorite(Json(req): Json<FavReq>) -> impl IntoResponse {
         favs.push(
             json!({"plugin_id": req.plugin_id, "path": path, "class_id": class_id, "name": name}),
         );
-        if let Err(e) = crate::services::save_favorites(&favs) {
+        if let Err(e) = spaph_app::save_favorites(&favs) {
             return internal(e);
         }
     }
@@ -336,7 +308,7 @@ async fn add_favorite(Json(req): Json<FavReq>) -> impl IntoResponse {
 }
 
 async fn remove_favorite(Path(plugin_id): Path<String>) -> impl IntoResponse {
-    let mut favs = crate::services::load_favorites();
+    let mut favs = spaph_app::load_favorites();
     let before = favs.len();
     favs.retain(|f| {
         let fid = f.get("plugin_id").and_then(|v| v.as_str());
@@ -346,10 +318,10 @@ async fn remove_favorite(Path(plugin_id): Path<String>) -> impl IntoResponse {
         // fallback old entry: compare by resolved id
         let path = f.get("path").and_then(|v| v.as_str()).unwrap_or("");
         let class_id = f.get("class_id").and_then(|v| v.as_str());
-        crate::services::web_plugin_id(path, class_id) != plugin_id
+        spaph_app::web_plugin_id(path, class_id) != plugin_id
     });
     if favs.len() != before {
-        if let Err(e) = crate::services::save_favorites(&favs) {
+        if let Err(e) = spaph_app::save_favorites(&favs) {
             return internal(e);
         }
     }
@@ -371,8 +343,8 @@ async fn audio_outputs() -> impl IntoResponse {
 }
 
 async fn get_defaults() -> impl IntoResponse {
-    let cfg = crate::services::config().read().unwrap();
-    ok(json!({"midi_input": cfg.defaults.midi_input, "audio_output": cfg.defaults.audio_output}))
+    let d = spaph_app::defaults();
+    ok(json!({"midi_input": d.midi_input, "audio_output": d.audio_output}))
 }
 
 #[derive(Deserialize)]
@@ -386,16 +358,11 @@ async fn put_defaults(Json(req): Json<DefaultsReq>) -> impl IntoResponse {
     // Apply an audio-output change at runtime: resolve the device name to an index and switch
     // the stream (set_output_device restarts it). The live index is owned by spaph_audio, so
     // future `audio connect <id>` calls use the new default.
-    let old_audio = crate::services::config()
-        .read()
-        .unwrap()
-        .defaults
-        .audio_output
-        .clone();
+    let old_audio = spaph_app::defaults().audio_output;
     if req.audio_output != old_audio {
         let idx = match &req.audio_output {
             None => None,
-            Some(name) => match crate::services::resolve_device_arg(name) {
+            Some(name) => match crate::audio::resolve_device_arg(name) {
                 Ok(i) => Some(i),
                 Err(e) => return bad_request(e),
             },
@@ -405,17 +372,11 @@ async fn put_defaults(Json(req): Json<DefaultsReq>) -> impl IntoResponse {
         }
     }
     // Only midi_input and audio_output may be changed via API.
-    {
-        let mut cfg = crate::services::config().write().unwrap();
-        cfg.defaults.midi_input = req.midi_input;
-        cfg.defaults.audio_output = req.audio_output;
-    }
-    if let Err(e) = crate::services::save_config_defaults() {
-        return internal(e);
-    }
-    let cfg = crate::services::config().read().unwrap();
-    let data =
-        json!({"midi_input": cfg.defaults.midi_input, "audio_output": cfg.defaults.audio_output});
+    let data = match spaph_app::set_defaults(req.midi_input, req.audio_output) {
+        Ok(d) => json!({"midi_input": d.midi_input, "audio_output": d.audio_output}),
+        Err(spaph_types::SpaphError::Config(e)) => return internal(e),
+        Err(e) => return internal(e),
+    };
     emit_event("defaults.changed", data.clone());
     ok(data)
 }
@@ -486,14 +447,14 @@ fn web_dir() -> std::path::PathBuf {
         return std::path::PathBuf::from(dir);
     }
 
-    let config_dir = crate::services::config_dir();
-    if let Ok(cfg) = crate::services::config().read() {
+    let config_dir = spaph_app::config_dir();
+    if let Ok(cfg) = spaph_app::config().read() {
         if let Some(dir) = &cfg.web_dir {
             return resolve_relative(config_dir.as_deref(), dir);
         }
     }
 
-    let exe_web = crate::services::exe_dir().join("web");
+    let exe_web = spaph_app::exe_dir().join("web");
     if exe_web.is_dir() {
         return exe_web;
     }

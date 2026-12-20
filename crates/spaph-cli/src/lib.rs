@@ -11,7 +11,6 @@ mod plugin;
 mod midi;
 mod session;
 mod scene;
-mod services;
 mod state;
 #[cfg(feature = "web")]
 mod web;

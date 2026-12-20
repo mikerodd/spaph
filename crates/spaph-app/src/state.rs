@@ -71,6 +71,10 @@ pub fn config() -> &'static RwLock<Config> {
     app().config()
 }
 
+pub fn config_path() -> Option<PathBuf> {
+    config_file().or_else(|| config_dir().map(|d| d.join(spaph_config::DEFAULT_CONFIG_NAME)))
+}
+
 pub fn config_dir() -> Option<PathBuf> {
     app().config_dir()
 }

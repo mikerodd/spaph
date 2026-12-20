@@ -10,7 +10,7 @@ pub(crate) fn resolve_plugin_arg(token: &str) -> Option<u32> {
 
 /// Apply an editor effect returned by the application layer. Must run on the
 /// console thread, which owns the editor windows.
-fn apply_editor_action(action: spaph_app::EditorAction) {
+pub(crate) fn apply_editor_action(action: spaph_app::EditorAction) {
     match action {
         spaph_app::EditorAction::None => {}
         spaph_app::EditorAction::Open(id) => {
@@ -37,7 +37,7 @@ pub(crate) fn load_plugin(
             id,
             alias.map(|a| format!(" as {}", a)).unwrap_or_default()
         ));
-        return Ok(LoadedPlugin { id, output: out });
+        return Ok(LoadedPlugin { output: out });
     }
     out.line(format!("Loaded plugin #{}: {}", id, info.name));
     out.line(format!("Vendor:  {}", info.vendor));
@@ -83,7 +83,7 @@ pub(crate) fn load_plugin(
             }
         }
     }
-    Ok(LoadedPlugin { id, output: out })
+    Ok(LoadedPlugin { output: out })
 }
 
 /// Unload one plugin: close its editor, then remove it from every owner.

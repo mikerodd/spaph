@@ -111,8 +111,6 @@ impl OutputBuffer {
 
 /// A loaded plugin plus the output produced while loading or auto-connecting it.
 pub(crate) struct LoadedPlugin {
-    #[cfg_attr(not(feature = "web"), allow(dead_code))]
-    pub(crate) id: u32,
     pub(crate) output: OutputBuffer,
 }
 

@@ -1,5 +1,8 @@
 //! Application layer for spaph: plugin management and shared use cases.
 
+mod audio;
+mod catalog;
+mod defaults;
 mod editor;
 mod midi;
 mod plugin;
@@ -9,15 +12,21 @@ mod state;
 pub use plugins::{
     PluginIdentity, PluginManager, PluginSummary, run_with_timeout, validate_alias,
 };
+pub use audio::{match_device, resolve_device_arg};
+pub use catalog::{
+    ensure_web_ids, fav_file_path, find_index_entry_by_web_id, load_favorites, read_plugin_index,
+    save_config_defaults, save_favorites, web_plugin_id,
+};
+pub use defaults::{Defaults, defaults, set_defaults};
 pub use editor::EditorAction;
 pub use midi::{MidiConnectReport, connect_midi, disconnect_all_midi};
 pub use plugin::{
-    DefaultConnections, LoadedPluginInfo, all_ids, arm_plugin, armed_ids, connect_defaults,
-    load_plugin, move_to_pool, ready_plugin,
+    DefaultConnections, LoadedPluginInfo, MidiRouteView, PluginView, all_ids, arm_plugin, armed_ids, connect_defaults,
+    armed_plugin_views, load_plugin, move_to_pool, plugin_view, ready_plugin,
     reset_next_id, toggle_plugin,
     connect_plugins, disconnect_plugin, unload_plugin,
 };
 pub use state::{
-    App, SceneState, app, config, config_dir, config_file, exe_dir, manager, midi_router,
+    App, SceneState, app, config, config_dir, config_file, config_path, exe_dir, manager, midi_router,
     plugin_index_path, scene, set_config, set_working_dir, state_dir, working_dir,
 };

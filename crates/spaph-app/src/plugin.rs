@@ -6,7 +6,7 @@
 use crate::midi::connect_midi;
 use crate::{EditorAction, config, manager, midi_router, plugin_index_path};
 use crate::plugins::PluginIdentity;
-use spaph_midi_router::RouteFilter;
+use spaph_midi_router::{RouteFilter, note_name};
 use spaph_types::{MidiEventFilter, PluginFormat, Result, SpaphError};
 use std::path::{Path, PathBuf};
 
@@ -56,6 +56,86 @@ pub fn unload_plugin(id: u32) -> Result<()> {
     manager().lock().unwrap().unload(id)?;
     spaph_audio::detach(id);
     Ok(())
+}
+
+/// One MIDI route as shown in the plugin view.
+#[derive(Clone, Debug)]
+pub struct MidiRouteView {
+    pub port: String,
+    pub channel: Option<u8>,
+    pub note_range: Option<String>,
+    pub event_filter: String,
+}
+
+/// A loaded plugin plus its live audio/MIDI state, for the console and web API.
+#[derive(Clone, Debug)]
+pub struct PluginView {
+    pub id: u32,
+    pub plugin_id: String,
+    pub name: String,
+    pub alias: Option<String>,
+    pub format: String,
+    pub audio_armed: bool,
+    pub audio_output: Option<String>,
+    pub midi_connections: Vec<MidiRouteView>,
+}
+
+fn view_of(summary: &crate::plugins::PluginSummary) -> PluginView {
+    let midi_connections = crate::midi_router()
+        .routes_for(summary.id)
+        .into_iter()
+        .map(|c| MidiRouteView {
+            port: c.port,
+            channel: c.channel,
+            note_range: c
+                .note_range
+                .map(|(lo, hi)| format!("{}-{}", note_name(lo), note_name(hi))),
+            event_filter: format!("{:?}", c.event_filter),
+        })
+        .collect();
+    let audio_armed = spaph_audio::active_ids().contains(&summary.id);
+    let audio_output = audio_armed.then(|| {
+        spaph_audio::device_name(spaph_audio::get_device_index())
+            .unwrap_or_else(|| "default".to_string())
+    });
+    let path = summary.path.to_string_lossy();
+    let plugin_id = crate::read_plugin_index()
+        .into_iter()
+        .find(|e| e.get("path").and_then(|v| v.as_str()) == Some(path.as_ref()))
+        .and_then(|e| e.get("web_id").and_then(|v| v.as_str()).map(str::to_string))
+        .unwrap_or_else(|| crate::web_plugin_id(&path, None::<&str>));
+    PluginView {
+        id: summary.id,
+        plugin_id,
+        name: summary.name.clone(),
+        alias: summary.alias.clone(),
+        format: format!("{:?}", summary.format),
+        audio_armed,
+        audio_output,
+        midi_connections,
+    }
+}
+
+/// The view of one loaded plugin, armed or pooled.
+pub fn plugin_view(id: u32) -> Option<PluginView> {
+    let summary = manager()
+        .lock()
+        .unwrap()
+        .list()
+        .into_iter()
+        .find(|p| p.id == id)?;
+    Some(view_of(&summary))
+}
+
+/// Views of the plugins currently armed, in manager order.
+pub fn armed_plugin_views() -> Vec<PluginView> {
+    manager()
+        .lock()
+        .unwrap()
+        .list_armed()
+        .iter()
+        .map(view_of)
+        .collect()
 }
 
 /// Default MIDI/audio connections made after loading a plugin (`auto`).
