@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>spaph AUX portrait demo</title>
-  <link rel="stylesheet" href="/vendor/aux/styles/default.css">
+  <link id="aux-theme" rel="stylesheet" href="/vendor/aux/styles/default.css">
   <style>
     :root {
       color-scheme: dark;
@@ -58,12 +58,21 @@
     aux-levelmeter { width: 44px; height: 170px; }
     .knobs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 8px; }
     aux-valueknob { width: 100%; height: 142px; }
+    aux-valueknob.aux-vertical > .aux-knob { width: 68px; height: 68px; margin: 0 auto; }
+    aux-valueknob .aux-knob svg { width: 100%; height: 100%; }
+    aux-levelmeter.aux-meter.aux-vertical > .aux-bar { width: 14px; height: 100%; }
+    aux-levelmeter .aux-bar canvas { width: 100%; height: 100%; }
     .readouts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
     aux-label { display: block; }
     .status { margin-top: 8px; min-height: 24px; }
     .info { display: grid; gap: 8px; }
     .info aux-label { padding: 8px 10px; background: #141a22; border-radius: 8px; border: 1px solid var(--line); }
     .pill { color: #161a20; background: var(--ok); padding: 2px 8px; border-radius: 999px; font-size: .75rem; font-weight: 700; }
+    .theme-picker { display: flex; align-items: center; gap: 8px; margin: 2px 2px 0; color: var(--muted); font-size: .82rem; }
+    .theme-picker select {
+      min-height: 40px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line);
+      background: var(--panel); color: var(--text); font: inherit;
+    }
     @media (min-width: 420px) {
       .knobs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       .readouts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -79,6 +88,15 @@
       </div>
       <span class="pill" x-text="tab"></span>
     </header>
+
+    <div class="theme-picker">
+      <label for="theme">AUX theme</label>
+      <select id="theme" onchange="setTheme(this.value)">
+        <option value="default">default</option>
+        <option value="pure">pure</option>
+        <option value="blank">blank</option>
+      </select>
+    </div>
 
     <nav class="tabs" aria-label="Demo sections">
       <button class="tab" :class="{ active: tab === 'mix' }"
@@ -146,6 +164,13 @@
     const widget = id => document.getElementById(id)?.auxWidget;
     const label = (id, text) => widget(id)?.set('label', text);
 
+    window.setTheme = (name) => {
+      document.getElementById('aux-theme').href = `/vendor/aux/styles/${name}.css`;
+      const select = document.getElementById('theme');
+      if (select && select.value !== name) select.value = name;
+      window.rescaleAux?.();
+    };
+
     window.rescaleAux = () => setTimeout(() => {
       document.querySelectorAll('aux-valueknob, aux-levelmeter, aux-label, aux-value')
         .forEach(el => el.auxWidget?.invalidateAll?.());
@@ -179,6 +204,9 @@
       w.set('background', '#2b3440');
       w.set('foreground', '#f0a33a');
     }
+
+    const initialTheme = new URLSearchParams(location.search).get('theme') || 'default';
+    window.setTheme(initialTheme);
 
     ['gain','pan','drive','mix','tone','space','attack','decay','cutoff']
       .forEach(setupKnob);
