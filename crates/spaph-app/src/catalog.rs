@@ -4,19 +4,19 @@ use crate::{config, config_path, plugin_index_path, state_dir};
 use spaph_types::Result;
 use std::path::PathBuf;
 
-pub fn web_plugin_id(path: &str, class_id: Option<&str>) -> String {
-    // Stable, deterministic, web-only opaque id. Not security.
+/// Stable, deterministic opaque id for a string. Not a security mechanism.
+pub fn opaque_id(seed: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in path
-        .as_bytes()
-        .iter()
-        .chain(std::iter::once(&0u8))
-        .chain(class_id.unwrap_or("").as_bytes())
-    {
+    for b in seed.as_bytes() {
         h ^= *b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
     format!("{:016x}", h)
+}
+
+/// Opaque id of a plugin identity (`path` + class id).
+pub fn web_plugin_id(path: &str, class_id: Option<&str>) -> String {
+    opaque_id(&format!("{}\0{}", path, class_id.unwrap_or("")))
 }
 
 pub fn ensure_web_ids(entries: &mut [serde_json::Value]) {
@@ -357,3 +357,18 @@ pub fn scan_presets(dir: &PathBuf) -> Vec<String> {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn web_plugin_id_keeps_its_existing_hash() {
+        assert_eq!(web_plugin_id("a", Some("b")), "e5d29919042666b2");
+        assert_eq!(
+            web_plugin_id("/usr/lib/vst3/ZamComp.vst3", None),
+            "0af24a0ef98791b3"
+        );
+        assert_eq!(web_plugin_id("a", None), opaque_id("a\0"));
+    }
+}

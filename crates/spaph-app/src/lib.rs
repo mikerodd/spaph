@@ -8,6 +8,8 @@ mod midi;
 mod plugin;
 mod plugins;
 mod scene;
+mod scenes;
+mod scripts;
 mod session;
 mod state;
 
@@ -17,7 +19,7 @@ pub use plugins::{
 pub use audio::{connect_plugin_to_audio, match_device, resolve_device_arg};
 pub use catalog::{
     ScanReport, ensure_web_ids, fav_add, fav_file_path, fav_list, fav_remove,
-    find_index_entry_by_web_id, list_available, load_favorites, read_plugin_index,
+    find_index_entry_by_web_id, list_available, load_favorites, opaque_id, read_plugin_index,
     resolve_plugin_ref, save_config_defaults, save_favorites, scan_plugins, scan_presets,
     web_plugin_id,
 };
@@ -34,6 +36,8 @@ pub use plugin::{
     connect_plugins, disconnect_plugin, unload_plugin,
 };
 pub use scene::{scene_end, scene_start};
+pub use scenes::{SceneInfo, SessionInfo, scan_scenes, scene_by_id, scene_catalog};
+pub use scripts::{ScriptInfo, display_name, scan_scripts, script_catalog, scripts_of_kind};
 pub use session::{
     SessionSaveReport, collect_plugins_from_session, load_session, save_session,
     save_session_dir, validate_session_name, zip_directory,

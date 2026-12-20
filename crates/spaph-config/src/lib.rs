@@ -83,6 +83,12 @@ pub struct Config {
     /// Directories scanned for plugins (VST2/VST3/LV2).
     #[serde(default)]
     pub plugin_dirs: Vec<PathBuf>,
+    /// Directories scanned for script files (`*.spaph`), grouped by `# spaph: kind`.
+    #[serde(default)]
+    pub script_dirs: Vec<PathBuf>,
+    /// Directories scanned for scene manifests (`*.scene.json`).
+    #[serde(default)]
+    pub scene_dirs: Vec<PathBuf>,
     /// Default MIDI input / audio output applied on plugin load.
     #[serde(default)]
     pub defaults: Defaults,
@@ -1074,6 +1080,23 @@ mod tests {
         std::fs::write(&path, r#"{ "osc": { "port": 9200 } }"#).unwrap();
         assert_eq!(load_config(&path).unwrap().osc.port, Some(9200));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn script_and_scene_dirs_roundtrip() {
+        let dir = tmp_dir("content_dirs");
+        let path = dir.join("c.json");
+        std::fs::write(
+            &path,
+            r#"{ "script_dirs": ["scripts", "scenes"], "scene_dirs": ["scenes"] }"#,
+        )
+        .unwrap();
+        let cfg = load_config(&path).unwrap();
+        assert_eq!(
+            cfg.script_dirs,
+            vec![PathBuf::from("scripts"), PathBuf::from("scenes")]
+        );
+        assert_eq!(cfg.scene_dirs, vec![PathBuf::from("scenes")]);
     }
 
     #[test]
