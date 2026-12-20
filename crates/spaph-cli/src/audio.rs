@@ -40,42 +40,7 @@ pub(crate) fn resolve_device_arg(token: &str) -> std::result::Result<usize, Stri
     match_device(token, &names)
 }
 
-/// Add plugin `id` to the audio graph without mixing it to the output (it only feeds others).
-pub(crate) fn attach_to_graph(id: u32) {
-    let handles = {
-        let mgr = manager().lock().unwrap();
-        (
-            mgr.get_instance(id),
-            mgr.get_gain_handle(id),
-            mgr.get_midi_queue(id),
-        )
-    };
-    if let (Some(inst), Some(gain), Some(queue)) = handles {
-        let _ = spaph_audio::attach(id, inst, gain, queue, false);
-    }
-}
-
-/// `plugin connect <src> <dst>`: validate in the manager, then add both ends to the graph.
-pub(crate) fn connect_plugins(src: u32, dst: u32) -> std::result::Result<(), String> {
-    manager()
-        .lock()
-        .unwrap()
-        .connect(src, dst)
-        .map_err(|e| e.to_string())?;
-    attach_to_graph(src);
-    attach_to_graph(dst);
-    Ok(())
-}
-
-/// `plugin disconnect <dst>`: remove the input link of `dst`.
-pub(crate) fn disconnect_plugin(dst: u32) -> std::result::Result<(), String> {
-    manager()
-        .lock()
-        .unwrap()
-        .disconnect(dst)
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
+pub(crate) use spaph_app::{connect_plugins, disconnect_plugin};
 
 pub(crate) fn disconnect_all_audio() {
     // Stop mixing to the device; plugins that are part of a link keep processing.

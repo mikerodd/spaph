@@ -194,14 +194,7 @@ pub(crate) fn disconnect_midi_routes(filter: RouteFilter) -> CommandResult {
     Ok(vec!["midi disconnected".to_string()].to_output())
 }
 
-/// Stop a plugin's MIDI routes (unload, or return to the pool). A plugin with no MIDI
-/// input has nothing to stop, which is not an error here.
-pub(crate) fn disconnect_plugin_routes(plugin_id: u32) {
-    let _ = midi_router().disconnect(&RouteFilter {
-        plugin_id: Some(plugin_id),
-        ..Default::default()
-    });
-}
+pub(crate) use spaph_app::disconnect_plugin_routes;
 
 /// `midi <list|listen|connect|disconnect|device|stats|transpose> ...`
 pub(crate) fn run_midi(parts: &[String]) -> CommandResult {

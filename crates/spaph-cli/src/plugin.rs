@@ -166,21 +166,12 @@ pub(crate) fn load_plugin(
     Ok(LoadedPlugin { id, output: out })
 }
 
-/// Unload one plugin: close its editor, disconnect its audio and MIDI, then drop it.
+/// Unload one plugin: close its editor, then remove it from every owner.
 /// The manager lock must not be held by the caller, since the MIDI teardown takes it.
 pub(crate) fn unload_plugin(id: u32) -> std::result::Result<(), String> {
     // The editor window uses the plugin, so close it first.
     close_editor_window(id);
-    // MIDI threads keep feeding the plugin's queue until stopped; "no matching connection"
-    // just means this plugin had no MIDI input.
-    disconnect_plugin_routes(id);
-    {
-        let mut mgr = manager().lock().unwrap();
-        // Unloading also removes links where this plugin was a source.
-        mgr.unload(id).map_err(|e| e.to_string())?;
-    }
-    spaph_audio::detach(id);
-    Ok(())
+    spaph_app::unload_plugin(id).map_err(|e| e.to_string())
 }
 
 /// `plugin unload all`: unload every plugin, reporting each failure.
