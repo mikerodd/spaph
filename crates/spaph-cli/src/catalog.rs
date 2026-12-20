@@ -2,9 +2,7 @@
 
 use crate::*;
 
-pub(crate) fn plugin_index_path() -> PathBuf {
-    state_dir().join("plugin-index.json")
-}
+pub(crate) use spaph_app::plugin_index_path;
 
 pub(crate) fn web_plugin_id(path: &str, class_id: Option<&str>) -> String {
     // Stable, deterministic, web-only opaque id. Not security.

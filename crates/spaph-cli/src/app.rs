@@ -95,13 +95,7 @@ impl LogLevel {
     }
 }
 
-pub(crate) fn exe_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."))
-}
+pub(crate) use spaph_app::{exe_dir, state_dir};
 
 /// The startup anchor for all relative-path resolution. Falls back to the live CWD
 /// (and ultimately `.`) only before the working directory is set during `main()`.
@@ -129,13 +123,6 @@ pub(crate) fn default_config_dir() -> PathBuf {
 
 pub(crate) fn config_dir() -> Option<PathBuf> {
     state::app().config_dir()
-}
-
-/// Runtime state is a `state/` directory next to the `config/` directory.
-pub(crate) fn state_dir() -> PathBuf {
-    config_dir()
-        .and_then(|d| d.parent().map(|p| p.join("state")))
-        .unwrap_or_else(|| exe_dir().join("state"))
 }
 
 #[cfg(feature = "web")]

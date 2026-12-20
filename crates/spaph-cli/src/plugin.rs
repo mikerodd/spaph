@@ -15,24 +15,9 @@ pub(crate) fn load_plugin(
     auto: bool,
 ) -> Result<LoadedPlugin> {
     let mut out = OutputBuffer::default();
-    if state::scene().is_active() {
-        let path = path.clone();
-        let identity = PluginIdentity {
-            path: path.clone(),
-            class_id: class_id.map(|s| s.to_string()),
-        };
-        let mut mgr = manager().lock().unwrap();
-        let id = mgr
-            .pop_pool(&identity)
-            .ok_or_else(|| {
-                SpaphError::Plugin(format!("no pooled plugin for {}", path.display()))
-            })?;
-        mgr.arm(id, alias)?;
-        let instance = mgr.get_instance(id);
-        drop(mgr);
-        if let Some(inst) = instance {
-            let _ = inst.lock().unwrap().activate();
-        }
+    let info = spaph_app::load_plugin(path, class_id, alias)?;
+    let id = info.id;
+    if info.from_pool {
         out.line(format!(
             "armed plugin #{}{}",
             id,
@@ -40,69 +25,34 @@ pub(crate) fn load_plugin(
         ));
         return Ok(LoadedPlugin { id, output: out });
     }
-
-    // Allow loading by name from the scanned index.
-    let (path, class_id) = if !path.exists() && path.components().count() == 1 {
-        let text = std::fs::read_to_string(plugin_index_path()).unwrap_or_default();
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-        let mut found: Option<(PathBuf, Option<String>)> = None;
-        if let Some(entries) = v.get("entries").and_then(|e| e.as_array()) {
-            for e in entries {
-                let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("");
-                if name.eq_ignore_ascii_case(&path.to_string_lossy()) {
-                    let p = PathBuf::from(e.get("path").and_then(|x| x.as_str()).unwrap_or(""));
-                    let cid = e
-                        .get("class_id")
-                        .and_then(|x| x.as_str())
-                        .map(|s| s.to_string());
-                    found = Some((p, cid));
-                    break;
-                }
-            }
-        }
-        match found {
-            Some((p, c)) => (p, c.or(class_id.map(|s| s.to_string()))),
-            None => (path.clone(), class_id.map(|s| s.to_string())),
-        }
-    } else {
-        (path.clone(), class_id.map(|s| s.to_string()))
-    };
-    tracing::info!("load: calling plugin loader for {}", path.display());
-    let id = manager()
-        .lock()
-        .unwrap()
-        .load_as_with_class(&path, alias, class_id.as_deref(), true)?;
-    tracing::info!("load: plugin registered as #{}", id);
-    let mgr = manager().lock().unwrap();
-    let summary = mgr.list().into_iter().find(|s| s.id == id).unwrap();
-    drop(mgr);
-    out.line(format!("Loaded plugin #{}: {}", id, summary.name));
-    out.line(format!("Vendor:  {}", summary.vendor));
-    out.line(format!("Format:  {:?}", summary.format));
-    out.line(format!("Inputs:  {}", summary.num_inputs));
-    out.line(format!("Outputs: {}", summary.num_outputs));
-    out.line(format!("Params:  {}", summary.num_params));
-    // Activate the plugin before opening its editor: some plugins (e.g. sforzando) only paint
-    // their UI correctly once processing has been started.
-    if let Some(inst) = manager().lock().unwrap().get_instance(id) {
-        let _ = inst.lock().unwrap().activate();
-    }
+    out.line(format!("Loaded plugin #{}: {}", id, info.name));
+    out.line(format!("Vendor:  {}", info.vendor));
+    out.line(format!("Format:  {:?}", info.format));
+    out.line(format!("Inputs:  {}", info.num_inputs));
+    out.line(format!("Outputs: {}", info.num_outputs));
+    out.line(format!("Params:  {}", info.num_params));
     // Show the plugin editor by default, like `plugin show`. Failure (no GUI, or no display)
     // must not fail the load itself.
-    match open_editor_window(id) {
-        Ok(()) => {
-            // Service the new window once immediately so it is painted without waiting for the
-            // next console-loop tick.
-            pump_editors();
-            out.line(format!(
-                "editor opened for plugin {} (plugin hide {} closes it)",
-                id, id
-            ));
+    match info.editor {
+        spaph_app::EditorAction::Open(pid) => match open_editor_window(pid) {
+            Ok(()) => {
+                // Service the new window once immediately so it is painted without waiting for the
+                // next console-loop tick.
+                pump_editors();
+                out.line(format!(
+                    "editor opened for plugin {} (plugin hide {} closes it)",
+                    pid, pid
+                ));
+            }
+            Err(e) => out.warning(format!(
+                "warning: could not open editor for plugin {}: {}",
+                pid, e
+            )),
+        },
+        spaph_app::EditorAction::Close(pid) => {
+            close_editor_window(pid);
         }
-        Err(e) => out.warning(format!(
-            "warning: could not open editor for plugin {}: {}",
-            id, e
-        )),
+        spaph_app::EditorAction::None => {}
     }
     // Auto-connect defaults only when explicitly requested (`auto`), so scripts and
     // interactive loads are consistent: connections are opt-in.

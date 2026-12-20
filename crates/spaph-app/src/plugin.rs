@@ -3,9 +3,11 @@
 //! These functions coordinate the plugin manager with the audio graph and MIDI
 //! router. Editor windows stay in `spaph-cli`.
 
-use crate::{manager, midi_router};
+use crate::{EditorAction, manager, midi_router, plugin_index_path};
+use crate::plugins::PluginIdentity;
 use spaph_midi_router::RouteFilter;
-use spaph_types::Result;
+use spaph_types::{PluginFormat, Result, SpaphError};
+use std::path::{Path, PathBuf};
 
 /// Add plugin `id` to the audio graph without mixing it to the output (it only feeds
 /// others).
@@ -53,4 +55,112 @@ pub fn unload_plugin(id: u32) -> Result<()> {
     manager().lock().unwrap().unload(id)?;
     spaph_audio::detach(id);
     Ok(())
+}
+
+/// A plugin made available to the caller, either freshly loaded or taken from the
+/// scene pool.
+pub struct LoadedPluginInfo {
+    pub id: u32,
+    pub name: String,
+    pub vendor: String,
+    pub format: PluginFormat,
+    pub num_inputs: u32,
+    pub num_outputs: u32,
+    pub num_params: usize,
+    /// True when the instance came from the scene pool (no editor is opened).
+    pub from_pool: bool,
+    pub editor: EditorAction,
+}
+
+/// Load a plugin, or take it from the scene pool. Resolves a bare name through the
+/// scanned plugin index.
+pub fn load_plugin(
+    path: &Path,
+    class_id: Option<&str>,
+    alias: Option<&str>,
+) -> Result<LoadedPluginInfo> {
+    if crate::scene().is_active() {
+        let path = path.to_path_buf();
+        let identity = PluginIdentity {
+            path: path.clone(),
+            class_id: class_id.map(|s| s.to_string()),
+        };
+        let mut mgr = manager().lock().unwrap();
+        let id = mgr.pop_pool(&identity).ok_or_else(|| {
+            SpaphError::Plugin(format!("no pooled plugin for {}", path.display()))
+        })?;
+        mgr.arm(id, alias)?;
+        let instance = mgr.get_instance(id);
+        drop(mgr);
+        if let Some(inst) = instance {
+            let _ = inst.lock().unwrap().activate();
+        }
+        return Ok(LoadedPluginInfo {
+            id,
+            name: String::new(),
+            vendor: String::new(),
+            format: PluginFormat::Vst2,
+            num_inputs: 0,
+            num_outputs: 0,
+            num_params: 0,
+            from_pool: true,
+            editor: EditorAction::None,
+        });
+    }
+
+    // Allow loading by name from the scanned index.
+    let (path, class_id): (PathBuf, Option<String>) =
+        if !path.exists() && path.components().count() == 1 {
+            let text = std::fs::read_to_string(plugin_index_path()).unwrap_or_default();
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            let mut found: Option<(PathBuf, Option<String>)> = None;
+            if let Some(entries) = v.get("entries").and_then(|e| e.as_array()) {
+                for e in entries {
+                    let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                    if name.eq_ignore_ascii_case(&path.to_string_lossy()) {
+                        let p = PathBuf::from(e.get("path").and_then(|x| x.as_str()).unwrap_or(""));
+                        let cid = e
+                            .get("class_id")
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string());
+                        found = Some((p, cid));
+                        break;
+                    }
+                }
+            }
+            match found {
+                Some((p, c)) => (p, c.or(class_id.map(|s| s.to_string()))),
+                None => (path.to_path_buf(), class_id.map(|s| s.to_string())),
+            }
+        } else {
+            (path.to_path_buf(), class_id.map(|s| s.to_string()))
+        };
+
+    tracing::info!("load: calling plugin loader for {}", path.display());
+    let id = manager()
+        .lock()
+        .unwrap()
+        .load_as_with_class(&path, alias, class_id.as_deref(), true)?;
+    tracing::info!("load: plugin registered as #{}", id);
+    let summary = manager()
+        .lock()
+        .unwrap()
+        .list()
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| SpaphError::Plugin(format!("plugin {} was not registered", id)))?;
+    if let Some(inst) = manager().lock().unwrap().get_instance(id) {
+        let _ = inst.lock().unwrap().activate();
+    }
+    Ok(LoadedPluginInfo {
+        id,
+        name: summary.name,
+        vendor: summary.vendor,
+        format: summary.format,
+        num_inputs: summary.num_inputs,
+        num_outputs: summary.num_outputs,
+        num_params: summary.num_params,
+        from_pool: false,
+        editor: EditorAction::Open(id),
+    })
 }
