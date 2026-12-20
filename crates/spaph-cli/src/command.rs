@@ -46,15 +46,6 @@ pub(crate) enum CommandOutput {
 
 pub(crate) type CommandResult = std::result::Result<CommandOutput, CommandError>;
 
-impl CommandOutput {
-    pub(crate) fn into_lines(self) -> Vec<String> {
-        match self {
-            CommandOutput::Lines(lines) => lines,
-            CommandOutput::Live(_) => unreachable!("interactive command cannot be embedded here"),
-        }
-    }
-}
-
 /// Lets command handlers convert plain line lists (and helper results carrying them)
 /// into `CommandOutput` without repeating the variant at every return site.
 pub(crate) trait ToCommandOutput {

@@ -145,35 +145,23 @@ pub(crate) fn midi_connect(
     event_filter: MidiEventFilter,
     transpose: Option<i8>,
 ) -> CommandResult {
-    let queue = manager().lock().unwrap().get_midi_queue(plugin_id);
-    let Some(queue) = queue else {
-        return Err(CommandError::failed(format!("plugin {} not found", plugin_id)));
-    };
-    let spec = RouteSpec {
-        bus: bus.clone(),
+    let report = spaph_app::connect_midi(
+        bus,
         plugin_id,
-        queue,
         channel,
         note_range,
         event_filter,
         transpose,
-    };
-    match midi_router().connect(spec) {
-        Ok(Connected::Added { device }) => Ok(vec![format!(
-            "midi connected (virtual device {} via '{}') to plugin {}",
-            bus, device, plugin_id
-        )].to_output()),
-        Ok(Connected::Updated) => Ok(vec![format!(
-            "midi connection updated (port {}) for plugin {}",
-            bus, plugin_id
-        )].to_output()),
-        Err(ConnectError::Bus(m)) => Err(CommandError::failed(m)),
-        Err(ConnectError::Open(m)) => Err(CommandError::failed(format!("error: {}", m))),
-        Err(ConnectError::Conflict(m)) => Err(CommandError::warning(format!("warning: {}", m))),
+    );
+    if let Some(error) = report.error {
+        return Err(CommandError::failed(error).with_output(report.lines));
     }
+    if let Some(warning) = report.warning {
+        return Err(CommandError::warning(warning).with_output(report.lines));
+    }
+    Ok(report.lines.to_output())
 }
 
-/// Bind `bus` to the real device `device` (a port name) and move its routes onto it.
 pub(crate) fn bind_virtual_midi_device(bus: &str, device: &str) -> CommandResult {
     midi_router()
         .bind(bus, device)
@@ -183,7 +171,7 @@ pub(crate) fn bind_virtual_midi_device(bus: &str, device: &str) -> CommandResult
 
 /// Stop every route. Bindings are rig state and are kept.
 pub(crate) fn disconnect_all_midi() {
-    midi_router().disconnect_all();
+    spaph_app::disconnect_all_midi();
 }
 
 /// Stop the routes matching `filter`, reporting the outcome as `midi disconnect` does.

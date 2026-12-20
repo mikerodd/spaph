@@ -34,7 +34,7 @@ use spaph_config::{Config, Overrides, ScriptLine};
 use spaph_app::PluginIdentity;
 use spaph_midi::{self, MidiEvent};
 use spaph_midi_router::{
-    ConnectError, Connected, MidiRouter, RouteFilter, RouteSpec, midi_matches,
+    MidiRouter, RouteFilter, midi_matches,
 };
 use spaph_types::MidiEventFilter;
 use spaph_types::{Result, SpaphError};

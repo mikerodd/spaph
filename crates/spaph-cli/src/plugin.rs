@@ -71,59 +71,15 @@ pub(crate) fn load_plugin(
     // Auto-connect defaults only when explicitly requested (`auto`), so scripts and
     // interactive loads are consistent: connections are opt-in.
     if auto {
-        if let Ok(cfg) = config().read() {
-            if let Some(port) = &cfg.defaults.midi_input {
-                match midi_connect(
-                    port.clone(),
-                    id,
-                    None,
-                    None,
-                    MidiEventFilter::All,
-                    None,
-                ) {
-                    Ok(lines) => {
-                        for line in lines.into_lines() {
-                            out.line(line);
-                        }
-                    }
-                    Err(CommandError {
-                        output,
-                        message,
-                        warning,
-                    }) => {
-                        for line in output {
-                            out.line(line);
-                        }
-                        if warning {
-                            out.warning(message);
-                        } else {
-                            out.error(message);
-                        }
-                    }
-                }
-                out.line(format!("  midi: connected to {}", port));
-            }
-            if let Some(dev) = &cfg.defaults.audio_output {
-                let devs = spaph_audio::list_devices().unwrap_or_default();
-                let idx = devs.iter().position(|d| d == dev);
-                let mgr = manager().lock().unwrap();
-                let inst = mgr.get_instance(id);
-                let q = mgr.get_midi_queue(id);
-                let gain = mgr.get_gain_handle(id);
-                drop(mgr);
-                if let (Some(inst), Some(q), Some(gain)) = (inst, q, gain) {
-                    let _ = spaph_audio::set_output_device(idx);
-                    if let Ok(_) = spaph_audio::arm(id, inst, gain, q) {
-                        let name = spaph_audio::device_name(idx).unwrap_or_else(|| dev.clone());
-                        // Armed state is tracked by spaph_audio (active_ids); no manager update needed.
-                        out.line(format!("  audio: connected to {}", name));
-                    } else {
-                        out.warning(format!(
-                            "warning: failed to arm audio for default device {}",
-                            dev
-                        ));
-                    }
-                }
+        let defaults = spaph_app::connect_defaults(id);
+        for line in defaults.lines {
+            out.line(line);
+        }
+        for (message, failed) in defaults.diagnostics {
+            if failed {
+                out.error(message);
+            } else {
+                out.warning(message);
             }
         }
     }

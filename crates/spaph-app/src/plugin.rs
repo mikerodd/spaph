@@ -3,10 +3,11 @@
 //! These functions coordinate the plugin manager with the audio graph and MIDI
 //! router. Editor windows stay in `spaph-cli`.
 
-use crate::{EditorAction, manager, midi_router, plugin_index_path};
+use crate::midi::connect_midi;
+use crate::{EditorAction, config, manager, midi_router, plugin_index_path};
 use crate::plugins::PluginIdentity;
 use spaph_midi_router::RouteFilter;
-use spaph_types::{PluginFormat, Result, SpaphError};
+use spaph_types::{MidiEventFilter, PluginFormat, Result, SpaphError};
 use std::path::{Path, PathBuf};
 
 /// Add plugin `id` to the audio graph without mixing it to the output (it only feeds
@@ -55,6 +56,62 @@ pub fn unload_plugin(id: u32) -> Result<()> {
     manager().lock().unwrap().unload(id)?;
     spaph_audio::detach(id);
     Ok(())
+}
+
+/// Default MIDI/audio connections made after loading a plugin (`auto`).
+#[derive(Default)]
+pub struct DefaultConnections {
+    pub lines: Vec<String>,
+    /// Diagnostics in order: `(message, sets_failure)`.
+    pub diagnostics: Vec<(String, bool)>,
+}
+
+/// Apply `defaults.midi_input` and `defaults.audio_output` to a freshly loaded plugin.
+pub fn connect_defaults(id: u32) -> DefaultConnections {
+    let mut out = DefaultConnections::default();
+    let Ok(cfg) = config().read() else {
+        return out;
+    };
+    if let Some(port) = &cfg.defaults.midi_input {
+        let report = connect_midi(
+            port.clone(),
+            id,
+            None,
+            None,
+            MidiEventFilter::All,
+            None,
+        );
+        out.lines.extend(report.lines);
+        if let Some(warning) = report.warning {
+            out.diagnostics.push((warning, false));
+        }
+        if let Some(error) = report.error {
+            out.diagnostics.push((error, true));
+        }
+        out.lines.push(format!("  midi: connected to {}", port));
+    }
+    if let Some(dev) = &cfg.defaults.audio_output {
+        let devs = spaph_audio::list_devices().unwrap_or_default();
+        let idx = devs.iter().position(|d| d == dev);
+        let mgr = manager().lock().unwrap();
+        let inst = mgr.get_instance(id);
+        let q = mgr.get_midi_queue(id);
+        let gain = mgr.get_gain_handle(id);
+        drop(mgr);
+        if let (Some(inst), Some(q), Some(gain)) = (inst, q, gain) {
+            let _ = spaph_audio::set_output_device(idx);
+            if spaph_audio::arm(id, inst, gain, q).is_ok() {
+                let name = spaph_audio::device_name(idx).unwrap_or_else(|| dev.clone());
+                out.lines.push(format!("  audio: connected to {}", name));
+            } else {
+                out.diagnostics.push((
+                    format!("warning: failed to arm audio for default device {}", dev),
+                    false,
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// A plugin made available to the caller, either freshly loaded or taken from the
