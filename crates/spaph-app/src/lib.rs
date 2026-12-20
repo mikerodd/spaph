@@ -10,8 +10,9 @@ pub use plugins::{
 };
 pub use editor::EditorAction;
 pub use plugin::{
-    LoadedPluginInfo, arm_plugin, load_plugin, ready_plugin, toggle_plugin,
-    connect_plugins, disconnect_plugin, disconnect_plugin_routes, unload_plugin,
+    LoadedPluginInfo, all_ids, arm_plugin, armed_ids, load_plugin, move_to_pool, ready_plugin,
+    reset_next_id, toggle_plugin,
+    connect_plugins, disconnect_plugin, unload_plugin,
 };
 pub use state::{
     App, SceneState, app, config, config_dir, config_file, exe_dir, manager, midi_router,

@@ -214,3 +214,34 @@ mod tests {
         assert!(toggle_plugin(9999, "armed").is_err());
     }
 }
+
+/// Ids of plugins currently armed (in service, not pooled).
+pub fn armed_ids() -> Vec<u32> {
+    manager()
+        .lock()
+        .unwrap()
+        .list()
+        .iter()
+        .filter(|p| p.armed)
+        .map(|p| p.id)
+        .collect()
+}
+
+/// Ids of every loaded plugin, armed or pooled.
+pub fn all_ids() -> Vec<u32> {
+    manager().lock().unwrap().list().iter().map(|p| p.id).collect()
+}
+
+/// Reset the id counter when no plugins remain (after `plugin unload all`).
+pub fn reset_next_id() {
+    manager().lock().unwrap().reset_next_id();
+}
+
+/// Return plugin `id` to the scene pool: drop its MIDI routes and audio mix, then
+/// mark it ready. The caller closes its editor. Returns whether the manager accepted it.
+pub fn move_to_pool(id: u32) -> bool {
+    disconnect_plugin_routes(id);
+    let moved = manager().lock().unwrap().ready(id).is_ok();
+    let _ = spaph_audio::disarm(id);
+    moved
+}

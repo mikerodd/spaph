@@ -142,14 +142,7 @@ pub(crate) fn unload_plugin(id: u32) -> std::result::Result<(), String> {
 pub(crate) fn unload_all_plugins() -> CommandResult {
     let mut out = OutputBuffer::default();
     if state::scene().is_active() {
-        let ids: Vec<u32> = manager()
-            .lock()
-            .unwrap()
-            .list()
-            .iter()
-            .filter(|p| p.armed)
-            .map(|p| p.id)
-            .collect();
+        let ids = spaph_app::armed_ids();
         if ids.is_empty() {
             out.line("no armed plugins to move to pool");
             return out.finish();
@@ -158,29 +151,19 @@ pub(crate) fn unload_all_plugins() -> CommandResult {
         for id in ids {
             // Drop MIDI subscriptions (threads + core connections); virtual-bus
             // bindings are rig state and are kept. Ignore "no matching connection".
-            disconnect_plugin_routes(id);
-            let mut mgr = manager().lock().unwrap();
-            if mgr.ready(id).is_ok() {
+            if spaph_app::move_to_pool(id) {
                 moved += 1;
             }
-            drop(mgr);
-            let _ = spaph_audio::disarm(id);
             let _ = close_editor_window(id);
         }
         out.line(format!("moved {} plugin(s) to pool", moved));
         return out.finish();
     }
 
-    let ids: Vec<u32> = manager()
-        .lock()
-        .unwrap()
-        .list()
-        .iter()
-        .map(|p| p.id)
-        .collect();
+    let ids = spaph_app::all_ids();
     if ids.is_empty() {
         out.line("no plugins to unload");
-        manager().lock().unwrap().reset_next_id();
+        spaph_app::reset_next_id();
         return out.finish();
     }
     let mut unloaded = 0;
@@ -192,7 +175,7 @@ pub(crate) fn unload_all_plugins() -> CommandResult {
     }
     out.line(format!("unloaded {} plugin(s)", unloaded));
     // Reset ids so a session loaded afterwards gets predictable 1-based ids.
-    manager().lock().unwrap().reset_next_id();
+    spaph_app::reset_next_id();
     out.finish()
 }
 
