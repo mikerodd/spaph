@@ -10,7 +10,7 @@ pub(crate) use spaph_midi_router::note_name;
 /// device) and is never written into a session. Bindings survive `disconnect midi` and
 /// session/scene loads; routes (bus -> plugin) do not.
 pub(crate) fn midi_router() -> &'static MidiRouter {
-    state::midi().router()
+    spaph_app::midi_router()
 }
 
 /// Set the number of virtual MIDI devices from the startup configuration.

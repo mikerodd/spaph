@@ -2747,6 +2747,9 @@ dependencies = [
 name = "spaph-app"
 version = "0.13.0"
 dependencies = [
+ "spaph-audio",
+ "spaph-config",
+ "spaph-midi-router",
  "spaph-plugin",
  "spaph-types",
  "spaph-vst2",
