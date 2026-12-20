@@ -7,6 +7,7 @@ mod editor;
 mod midi;
 mod plugin;
 mod plugins;
+mod session;
 mod state;
 
 pub use plugins::{
@@ -25,6 +26,10 @@ pub use plugin::{
     armed_plugin_views, load_plugin, move_to_pool, plugin_view, ready_plugin,
     reset_next_id, toggle_plugin,
     connect_plugins, disconnect_plugin, unload_plugin,
+};
+pub use session::{
+    SessionSaveReport, collect_plugins_from_session, load_session, save_session,
+    save_session_dir, validate_session_name, zip_directory,
 };
 pub use state::{
     App, SceneState, app, config, config_dir, config_file, config_path, exe_dir, manager, midi_router,
