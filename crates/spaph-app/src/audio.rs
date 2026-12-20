@@ -1,4 +1,4 @@
-//! Audio device selection helpers.
+//! Audio device selection helpers and plugin audio connections.
 
 /// Pick a device from `names`: a numeric token is an index from `audio list`; any other token
 /// must be part of exactly one device name (case-insensitive).
@@ -38,6 +38,32 @@ pub fn resolve_device_arg(token: &str) -> std::result::Result<usize, String> {
     match_device(token, &names)
 }
 
+
+/// Mix a plugin to the current output device (`audio connect <id>`).
+/// Returns the device name shown to the user.
+pub fn connect_plugin_to_audio(id: u32) -> spaph_types::Result<String> {
+    let handles = {
+        let mgr = crate::manager().lock().unwrap();
+        (
+            mgr.get_instance(id),
+            mgr.get_midi_queue(id),
+            mgr.get_gain_handle(id),
+        )
+    };
+    let dev_idx = spaph_audio::get_device_index();
+    let (Some(inst), Some(queue), Some(gain)) = handles else {
+        return Err(spaph_types::SpaphError::NotFound(format!(
+            "plugin {} not found",
+            id
+        )));
+    };
+    spaph_audio::set_output_device(dev_idx)?;
+    spaph_audio::arm(id, inst, gain, queue)?;
+    Ok(match dev_idx {
+        Some(i) => spaph_audio::device_name(Some(i)).unwrap_or_else(|| format!("device {}", i)),
+        None => "default".to_string(),
+    })
+}
 
 #[cfg(test)]
 mod tests {

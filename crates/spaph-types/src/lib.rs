@@ -17,6 +17,9 @@ pub enum SpaphError {
     Audio(String),
     #[error("config error: {0}")]
     Config(String),
+    /// A raw "not found" message, shown without a category prefix.
+    #[error("{0}")]
+    NotFound(String),
 }
 
 pub type Result<T> = std::result::Result<T, SpaphError>;

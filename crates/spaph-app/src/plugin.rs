@@ -420,3 +420,83 @@ pub fn move_to_pool(id: u32) -> bool {
     let _ = spaph_audio::disarm(id);
     moved
 }
+
+/// One plugin parameter with its current value, for `plugin param list`.
+pub struct ParamView {
+    pub index: u32,
+    pub name: String,
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+fn instance(
+    id: u32,
+) -> Result<std::sync::Arc<std::sync::Mutex<Box<dyn spaph_plugin::PluginInstance>>>> {
+    manager()
+        .lock()
+        .unwrap()
+        .get_instance(id)
+        .ok_or_else(|| SpaphError::NotFound(format!("plugin {} not found", id)))
+}
+
+/// `plugin gain <id> <level>`: set the host-side output gain.
+pub fn set_plugin_gain(id: u32, level: f32) -> Result<()> {
+    manager().lock().unwrap().set_gain(id, level)
+}
+
+/// `plugin param list <id>`.
+pub fn list_parameters(id: u32) -> Result<Vec<ParamView>> {
+    let inst = instance(id)?;
+    let inst = inst.lock().unwrap();
+    let params = inst.info().params.clone();
+    Ok(params
+        .iter()
+        .map(|p| ParamView {
+            index: p.index,
+            name: inst.param_name(p.index),
+            value: inst.get_param(p.index),
+            min: p.min,
+            max: p.max,
+        })
+        .collect())
+}
+
+/// `plugin param get <id> <index>`.
+pub fn get_parameter(id: u32, index: u32) -> Result<f64> {
+    let inst = instance(id)?;
+    Ok(inst.lock().unwrap().get_param(index))
+}
+
+/// `plugin param set <id> <index> <value>`.
+pub fn set_parameter(id: u32, index: u32, value: f64) -> Result<()> {
+    let inst = instance(id)?;
+    inst.lock().unwrap().set_param(index, value);
+    Ok(())
+}
+
+/// `plugin preset list <id>`.
+pub fn list_presets(id: u32) -> Result<Vec<String>> {
+    manager().lock().unwrap().list_presets(id)
+}
+
+/// `plugin preset select <id> <index>` (0-based); returns the selected name.
+pub fn select_preset(id: u32, index: usize) -> Result<String> {
+    let mut mgr = manager().lock().unwrap();
+    mgr.select_preset(id, index)?;
+    Ok(mgr
+        .list_presets(id)
+        .ok()
+        .and_then(|ps| ps.get(index).cloned())
+        .unwrap_or_default())
+}
+
+/// `plugin preset load <id> <file>`.
+pub fn load_preset(id: u32, path: &Path) -> Result<()> {
+    instance(id)?.lock().unwrap().load_preset_file(path)
+}
+
+/// `plugin preset save <id> <file>`.
+pub fn save_preset(id: u32, path: &Path) -> Result<()> {
+    instance(id)?.lock().unwrap().save_preset_file(path)
+}

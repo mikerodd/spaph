@@ -14,7 +14,7 @@ mod state;
 pub use plugins::{
     PluginIdentity, PluginManager, PluginSummary, run_with_timeout, validate_alias,
 };
-pub use audio::{match_device, resolve_device_arg};
+pub use audio::{connect_plugin_to_audio, match_device, resolve_device_arg};
 pub use catalog::{
     ScanReport, ensure_web_ids, fav_add, fav_file_path, fav_list, fav_remove,
     find_index_entry_by_web_id, list_available, load_favorites, read_plugin_index,
@@ -25,9 +25,11 @@ pub use defaults::{Defaults, defaults, set_defaults};
 pub use editor::EditorAction;
 pub use midi::{MidiConnectReport, connect_midi, disconnect_all_midi};
 pub use plugin::{
-    DefaultConnections, LoadedPluginInfo, MidiRouteView, PluginView, all_ids, arm_plugin, armed_ids, connect_defaults,
-    all_plugin_views, armed_plugin_views, has_plugin, load_plugin, move_to_pool,
-    plugin_view, pool_plugin_views, ready_plugin, resolve_plugin,
+    DefaultConnections, LoadedPluginInfo, MidiRouteView, ParamView, PluginView, all_ids, arm_plugin, armed_ids, connect_defaults,
+    all_plugin_views, armed_plugin_views, get_parameter, has_plugin, list_parameters,
+    list_presets, load_plugin, load_preset, move_to_pool,
+    plugin_view, pool_plugin_views, ready_plugin, resolve_plugin, save_preset, select_preset,
+    set_parameter, set_plugin_gain,
     reset_next_id, toggle_plugin,
     connect_plugins, disconnect_plugin, unload_plugin,
 };

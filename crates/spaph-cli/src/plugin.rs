@@ -401,10 +401,8 @@ pub(crate) fn run_plugin_gain(parts: &[String]) -> CommandResult {
             "usage: plugin gain <plugin_id> <level>".to_string(),
         ));
     };
-    let mgr = manager().lock().unwrap();
-    mgr.set_gain(pid, level)
+    spaph_app::set_plugin_gain(pid, level)
         .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-    drop(mgr);
     Ok(vec![format!("volume set to {} for plugin {}", level, pid)].to_output())
 }
 
@@ -427,26 +425,16 @@ pub(crate) fn run_plugin_param(parts: &[String]) -> CommandResult {
                     "invalid plugin id or alias".to_string(),
                 ));
             };
-            let mgr = manager().lock().unwrap();
-            let inst = mgr.get_instance(pid);
-            drop(mgr);
-            let Some(inst) = inst else {
-                return Err(CommandError::failed(format!(
-                    "plugin {} not found",
-                    pid
-                )));
-            };
-            let inst = inst.lock().unwrap();
-            let info = inst.info();
-            let mut out = Vec::new();
-            for p in &info.params {
-                let val = inst.get_param(p.index);
-                let name = inst.param_name(p.index);
-                out.push(format!(
-                    "  [{}] {} = {:.4} (range {}..{})",
-                    p.index, name, val, p.min, p.max
-                ));
-            }
+            let params = spaph_app::list_parameters(pid).map_err(command_error)?;
+            let out = params
+                .iter()
+                .map(|p| {
+                    format!(
+                        "  [{}] {} = {:.4} (range {}..{})",
+                        p.index, p.name, p.value, p.min, p.max
+                    )
+                })
+                .collect::<Vec<_>>();
             Ok(out.to_output())
         }
         "get" => {
@@ -460,18 +448,8 @@ pub(crate) fn run_plugin_param(parts: &[String]) -> CommandResult {
             else {
                 return Err(CommandError::failed("invalid ids".to_string()));
             };
-            let mgr = manager().lock().unwrap();
-            let inst = mgr.get_instance(pid);
-            drop(mgr);
-            let Some(inst) = inst else {
-                return Err(CommandError::failed(format!(
-                    "plugin {} not found",
-                    pid
-                )));
-            };
-            let inst = inst.lock().unwrap();
-            let val = inst.get_param(idx);
-            Ok(vec![format!("{}", val)].to_output())
+            let value = spaph_app::get_parameter(pid, idx).map_err(command_error)?;
+            Ok(vec![format!("{}", value)].to_output())
         }
         "set" => {
             if parts.len() < 6 {
@@ -479,28 +457,19 @@ pub(crate) fn run_plugin_param(parts: &[String]) -> CommandResult {
                     "usage: plugin param set <plugin_id> <index> <value>".to_string(),
                 ));
             }
-            let (Some(pid), Ok(idx), Ok(val)) = (
+            let (Some(pid), Ok(idx), Ok(value)) = (
                 resolve_plugin_arg(&parts[3]),
                 parts[4].parse::<u32>(),
                 parts[5].parse::<f32>(),
             ) else {
                 return Err(CommandError::failed("invalid args".to_string()));
             };
-            let mgr = manager().lock().unwrap();
-            let inst = mgr.get_instance(pid);
-            drop(mgr);
-            let Some(inst) = inst else {
-                return Err(CommandError::failed(format!(
-                    "plugin {} not found",
-                    pid
-                )));
-            };
-            let mut inst = inst.lock().unwrap();
-            inst.set_param(idx, val as f64);
+            spaph_app::set_parameter(pid, idx, value as f64).map_err(command_error)?;
             Ok(vec![format!(
                 "set param {} = {} for plugin {}",
-                idx, val, pid
-            )].to_output())
+                idx, value, pid
+            )]
+            .to_output())
         }
         other => Err(CommandError::failed(format!(
             "unknown param action: {}",
@@ -528,15 +497,12 @@ pub(crate) fn run_plugin_preset(parts: &[String]) -> CommandResult {
                     "invalid plugin id or alias".to_string(),
                 ));
             };
-            let mgr = manager().lock().unwrap();
-            let ps = mgr
-                .list_presets(pid)
+            let presets = spaph_app::list_presets(pid)
                 .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-            drop(mgr);
-            if ps.is_empty() {
+            if presets.is_empty() {
                 Ok(vec!["(no presets)".to_string()].to_output())
             } else {
-                Ok(ps
+                Ok(presets
                     .iter()
                     .enumerate()
                     .map(|(i, name)| format!("  [{}] {}", i + 1, name))
@@ -559,19 +525,13 @@ pub(crate) fn run_plugin_preset(parts: &[String]) -> CommandResult {
             if preset == 0 {
                 return Err(CommandError::failed("preset id must be >= 1".to_string()));
             }
-            let mut mgr = manager().lock().unwrap();
-            mgr.select_preset(pid, (preset - 1) as usize)
+            let name = spaph_app::select_preset(pid, (preset - 1) as usize)
                 .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-            let name = mgr
-                .list_presets(pid)
-                .ok()
-                .and_then(|ps| ps.get((preset - 1) as usize).cloned())
-                .unwrap_or_default();
-            drop(mgr);
             Ok(vec![format!(
                 "selected preset {} for plugin {}: {}",
                 preset, pid, name
-            )].to_output())
+            )]
+            .to_output())
         }
         "scan" => {
             if parts.len() < 4 {
@@ -595,18 +555,7 @@ pub(crate) fn run_plugin_preset(parts: &[String]) -> CommandResult {
             };
             let file = resolve_relative_to_script(&PathBuf::from(&parts[4]));
             let file = resolve_against_working_dir(&file);
-            let mgr = manager().lock().unwrap();
-            let inst = mgr.get_instance(pid);
-            drop(mgr);
-            let Some(inst) = inst else {
-                return Err(CommandError::failed(format!(
-                    "plugin {} not found",
-                    pid
-                )));
-            };
-            let mut inst = inst.lock().unwrap();
-            inst.load_preset_file(&file)
-                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            spaph_app::load_preset(pid, &file).map_err(command_error)?;
             Ok(vec![format!("loaded preset {}", file.display())].to_output())
         }
         "save" => {
@@ -621,18 +570,7 @@ pub(crate) fn run_plugin_preset(parts: &[String]) -> CommandResult {
                 ));
             };
             let file = resolve_against_working_dir(Path::new(&parts[4]));
-            let mgr = manager().lock().unwrap();
-            let inst = mgr.get_instance(pid);
-            drop(mgr);
-            let Some(inst) = inst else {
-                return Err(CommandError::failed(format!(
-                    "plugin {} not found",
-                    pid
-                )));
-            };
-            let inst = inst.lock().unwrap();
-            inst.save_preset_file(&file)
-                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+            spaph_app::save_preset(pid, &file).map_err(command_error)?;
             Ok(vec![format!("saved preset {}", file.display())].to_output())
         }
         other => Err(CommandError::failed(format!(

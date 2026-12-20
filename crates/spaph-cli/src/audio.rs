@@ -60,24 +60,7 @@ pub(crate) fn run_audio(parts: &[String]) -> CommandResult {
             let Some(pid) = resolve_plugin_arg(&parts[2]) else {
                 return Err(CommandError::failed("invalid plugin id or alias".to_string()));
             };
-            let mgr = manager().lock().unwrap();
-            let inst = mgr.get_instance(pid);
-            let q = mgr.get_midi_queue(pid);
-            let gain = mgr.get_gain_handle(pid);
-            drop(mgr);
-            let dev_idx = spaph_audio::get_device_index();
-            let (Some(inst), Some(q), Some(gain)) = (inst, q, gain) else {
-                return Err(CommandError::failed(format!("plugin {} not found", pid)));
-            };
-            spaph_audio::set_output_device(dev_idx)
-                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-            spaph_audio::arm(pid, inst, gain, q)
-                .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-            let dev_name = match dev_idx {
-                Some(i) => spaph_audio::device_name(Some(i))
-                    .unwrap_or_else(|| format!("device {}", i)),
-                None => "default".to_string(),
-            };
+            let dev_name = spaph_app::connect_plugin_to_audio(pid).map_err(command_error)?;
             // Armed state is tracked by spaph_audio (active_ids); no manager update needed.
             Ok(vec![format!(
                 "audio connected for plugin {} on '{}'",
