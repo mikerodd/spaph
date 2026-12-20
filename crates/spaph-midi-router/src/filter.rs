@@ -76,6 +76,86 @@ pub fn transpose_midi_event(data: &[u8], offset: i8) -> Vec<u8> {
     }
 }
 
+/// Parse a MIDI channel number (1..=16).
+pub fn parse_midi_channel(s: &str) -> std::result::Result<u8, String> {
+    match s.parse::<u8>() {
+        Ok(c) if (1..=16).contains(&c) => Ok(c),
+        _ => Err(format!("midi channel must be 1..=16, got '{}'", s)),
+    }
+}
+
+/// Render a MIDI note number as a note name (C4 = 60).
+pub fn note_name(n: u8) -> String {
+    const NAMES: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    let octave = (n as i32) / 12 - 1;
+    let pc = (n % 12) as usize;
+    format!("{}{}", NAMES[pc], octave)
+}
+
+/// Parse a note name (e.g. "C4", "G#3", "Bb2", "C-1") into a MIDI note number (C4 = 60).
+pub fn parse_note(s: &str) -> Option<u8> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let mut chars = s.chars();
+    let letter = chars.next()?.to_ascii_uppercase();
+    let pitch_class = match letter {
+        'C' => 0i32,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    };
+    let rest: String = chars.collect();
+    let (acc, oct_str) = if rest.starts_with('#') || rest.starts_with('b') {
+        (&rest[..1], &rest[1..])
+    } else {
+        ("", rest.as_str())
+    };
+    let acc_offset: i32 = match acc {
+        "#" => 1,
+        "b" => -1,
+        _ => 0,
+    };
+    let octave: i32 = oct_str.parse().ok()?;
+    let note = (octave + 1) * 12 + pitch_class + acc_offset;
+    if !(0..=127).contains(&note) {
+        return None;
+    }
+    Some(note as u8)
+}
+
+/// Parse a note range "Lo-Hi" (inclusive) into (min, max). A single note "C4" becomes (n, n).
+pub fn parse_note_range(s: &str) -> Option<(u8, u8)> {
+    let s = s.trim();
+    // find separator '-' followed by a letter (handles negative octaves like C-1)
+    let bytes = s.as_bytes();
+    let mut sep = None;
+    for i in 0..bytes.len() {
+        if bytes[i] == b'-' && i + 1 < bytes.len() && (bytes[i + 1] as char).is_ascii_alphabetic() {
+            sep = Some(i);
+            break;
+        }
+    }
+    if let Some(i) = sep {
+        let lo = parse_note(&s[..i])?;
+        let hi = parse_note(&s[i + 1..])?;
+        if lo > hi {
+            return None;
+        }
+        Some((lo, hi))
+    } else {
+        let n = parse_note(s)?;
+        Some((n, n))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,4 +269,31 @@ mod tests {
         );
         assert_eq!(transpose_midi_event(&[], 3), Vec::<u8>::new());
     }
+
+    #[test]
+    fn note_parsing_roundtrip() {
+        assert_eq!(parse_note("C4"), Some(60));
+        assert_eq!(parse_note("G3"), Some(55));
+        assert_eq!(parse_note("G#3"), Some(56));
+        assert_eq!(parse_note("G4"), Some(67));
+        assert_eq!(parse_note("G#4"), Some(68));
+        assert_eq!(parse_note_range("G3-G4"), Some((55, 67)));
+        assert_eq!(parse_note_range("G3"), Some((55, 55)));
+    }
+
+    #[test]
+    fn parse_midi_channel_valid() {
+        for c in 1u8..=16 {
+            assert_eq!(parse_midi_channel(&c.to_string()).unwrap(), c);
+        }
+    }
+
+    #[test]
+    fn parse_midi_channel_invalid() {
+        assert!(parse_midi_channel("0").is_err());
+        assert!(parse_midi_channel("17").is_err());
+        assert!(parse_midi_channel("abc").is_err());
+        assert!(parse_midi_channel("").is_err());
+    }
+
 }

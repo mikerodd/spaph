@@ -6,7 +6,10 @@ mod filter;
 #[cfg(test)]
 mod tests;
 
-pub use filter::{midi_channel_of, midi_event_passes, midi_matches, transpose_midi_event};
+pub use filter::{
+    midi_channel_of, midi_event_passes, midi_matches, note_name, parse_midi_channel, parse_note,
+    parse_note_range, transpose_midi_event,
+};
 
 use spaph_types::{MidiConnection, MidiEvent, MidiEventFilter};
 use std::collections::HashMap;

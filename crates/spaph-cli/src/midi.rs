@@ -1,6 +1,9 @@
-//! MIDI buses, routing commands, filters, and note/channel helpers.
+//! MIDI buses, routing commands, and the interactive listener.
 
 use crate::*;
+use spaph_midi::resolve_midi_device_token;
+use spaph_midi_router::{parse_midi_channel, parse_note_range};
+pub(crate) use spaph_midi_router::note_name;
 
 /// Virtual MIDI buses (`midi1`..`midiN`) and their routes. Scripts and sessions only
 /// ever name the virtual bus; the binding is rig-level state (like the current audio
@@ -13,40 +16,6 @@ pub(crate) fn midi_router() -> &'static MidiRouter {
 /// Set the number of virtual MIDI devices from the startup configuration.
 pub(crate) fn init_virtual_midi_devices(count: usize) {
     midi_router().set_bus_count(count);
-}
-
-/// Resolve a `midi device` argument to a real port *name*: a numeric token is an
-/// index from `midi list`; otherwise the token must match a port name exactly, or
-/// as a substring of exactly one port name (case-insensitive), like `audio device`.
-pub(crate) fn resolve_midi_device_token(token: &str, names: &[String]) -> std::result::Result<String, String> {
-    if let Ok(i) = token.parse::<usize>() {
-        return names
-            .get(i)
-            .cloned()
-            .ok_or_else(|| format!("no midi input port at index {i}"));
-    }
-    if let Some(name) = names.iter().find(|n| *n == token) {
-        return Ok(name.clone());
-    }
-    let needle = token.to_lowercase();
-    let hits: Vec<&String> = names
-        .iter()
-        .filter(|n| n.to_lowercase().contains(&needle))
-        .collect();
-    match hits.as_slice() {
-        [name] => Ok((*name).clone()),
-        [] => Err(format!(
-            "no midi input port matches '{token}' (available: {})",
-            names.join(", ")
-        )),
-        _ => Err(format!(
-            "midi device '{token}' matches more than one port: {}",
-            hits.iter()
-                .map(|n| n.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
-    }
 }
 
 /// The configured virtual buses and what each is bound to (`midi list`, `midi device`).
@@ -163,85 +132,6 @@ pub(crate) fn midi_listen(port: &str, channel: Option<u8>) -> CommandOutput {
         emit("stopped.");
         Ok(())
     }))
-}
-
-pub(crate) fn parse_midi_channel(s: &str) -> std::result::Result<u8, String> {
-    match s.parse::<u8>() {
-        Ok(c) if (1..=16).contains(&c) => Ok(c),
-        _ => Err(format!("midi channel must be 1..=16, got '{}'", s)),
-    }
-}
-
-/// Render a MIDI note number as a note name (C4 = 60).
-pub(crate) fn note_name(n: u8) -> String {
-    const NAMES: [&str; 12] = [
-        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-    ];
-    let octave = (n as i32) / 12 - 1;
-    let pc = (n % 12) as usize;
-    format!("{}{}", NAMES[pc], octave)
-}
-
-/// Parse a note name (e.g. "C4", "G#3", "Bb2", "C-1") into a MIDI note number (C4 = 60).
-pub(crate) fn parse_note(s: &str) -> Option<u8> {
-    let s = s.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let mut chars = s.chars();
-    let letter = chars.next()?.to_ascii_uppercase();
-    let pitch_class = match letter {
-        'C' => 0i32,
-        'D' => 2,
-        'E' => 4,
-        'F' => 5,
-        'G' => 7,
-        'A' => 9,
-        'B' => 11,
-        _ => return None,
-    };
-    let rest: String = chars.collect();
-    let (acc, oct_str) = if rest.starts_with('#') || rest.starts_with('b') {
-        (&rest[..1], &rest[1..])
-    } else {
-        ("", rest.as_str())
-    };
-    let acc_offset: i32 = match acc {
-        "#" => 1,
-        "b" => -1,
-        _ => 0,
-    };
-    let octave: i32 = oct_str.parse().ok()?;
-    let note = (octave + 1) * 12 + pitch_class + acc_offset;
-    if !(0..=127).contains(&note) {
-        return None;
-    }
-    Some(note as u8)
-}
-
-/// Parse a note range "Lo-Hi" (inclusive) into (min, max). A single note "C4" becomes (n, n).
-pub(crate) fn parse_note_range(s: &str) -> Option<(u8, u8)> {
-    let s = s.trim();
-    // find separator '-' followed by a letter (handles negative octaves like C-1)
-    let bytes = s.as_bytes();
-    let mut sep = None;
-    for i in 0..bytes.len() {
-        if bytes[i] == b'-' && i + 1 < bytes.len() && (bytes[i + 1] as char).is_ascii_alphabetic() {
-            sep = Some(i);
-            break;
-        }
-    }
-    if let Some(i) = sep {
-        let lo = parse_note(&s[..i])?;
-        let hi = parse_note(&s[i + 1..])?;
-        if lo > hi {
-            return None;
-        }
-        Some((lo, hi))
-    } else {
-        let n = parse_note(s)?;
-        Some((n, n))
-    }
 }
 
 /// Connect a virtual MIDI device (`midi1`..) to a plugin. The bus must be configured and
@@ -564,29 +454,6 @@ mod tests {
     use super::*;
     use spaph_midi_router::is_virtual_midi_device;
     #[test]
-    fn note_parsing_roundtrip() {
-        assert_eq!(parse_note("C4"), Some(60));
-        assert_eq!(parse_note("G3"), Some(55));
-        assert_eq!(parse_note("G#3"), Some(56));
-        assert_eq!(parse_note("G4"), Some(67));
-        assert_eq!(parse_note("G#4"), Some(68));
-        assert_eq!(parse_note_range("G3-G4"), Some((55, 67)));
-        assert_eq!(parse_note_range("G3"), Some((55, 55)));
-    }
-    #[test]
-    fn parse_midi_channel_valid() {
-        for c in 1u8..=16 {
-            assert_eq!(parse_midi_channel(&c.to_string()).unwrap(), c);
-        }
-    }
-    #[test]
-    fn parse_midi_channel_invalid() {
-        assert!(parse_midi_channel("0").is_err());
-        assert!(parse_midi_channel("17").is_err());
-        assert!(parse_midi_channel("abc").is_err());
-        assert!(parse_midi_channel("").is_err());
-    }
-    #[test]
     fn virtual_midi_device_names_within_count() {
         assert!(is_virtual_midi_device("midi1", 3));
         assert!(is_virtual_midi_device("midi2", 3));
@@ -608,36 +475,5 @@ mod tests {
         assert!(!is_virtual_midi_device("midi1x", 3));
         assert!(!is_virtual_midi_device("1", 3));
         assert!(!is_virtual_midi_device("", 3));
-    }
-    #[test]
-    fn resolve_midi_device_by_index_and_exact_name() {
-        let names = vec![
-            "Minilab 3".to_string(),
-            "KeyLab 61".to_string(),
-            "Midi Through:Midi Through Port-0 14:0".to_string(),
-        ];
-        assert_eq!(resolve_midi_device_token("1", &names).unwrap(), "KeyLab 61");
-        assert_eq!(
-            resolve_midi_device_token("Minilab 3", &names).unwrap(),
-            "Minilab 3"
-        );
-    }
-    #[test]
-    fn resolve_midi_device_by_unique_partial_name() {
-        let names = vec!["Minilab 3".to_string(), "KeyLab 61".to_string()];
-        assert_eq!(
-            resolve_midi_device_token("minilab", &names).unwrap(),
-            "Minilab 3"
-        );
-    }
-    #[test]
-    fn resolve_midi_device_ambiguous_and_unknown_are_errors() {
-        let names = vec!["USB MIDI A".to_string(), "USB MIDI B".to_string()];
-        let err = resolve_midi_device_token("usb", &names).unwrap_err();
-        assert!(err.contains("more than one port"), "{err}");
-        let err = resolve_midi_device_token("Nope", &names).unwrap_err();
-        assert!(err.contains("no midi input port matches"), "{err}");
-        let err = resolve_midi_device_token("9", &names).unwrap_err();
-        assert!(err.contains("no midi input port at index 9"), "{err}");
     }
 }

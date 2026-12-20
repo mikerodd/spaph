@@ -64,6 +64,43 @@ fn enumerate_output_ports() -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// Resolve a `midi device` argument to a real port *name*: a numeric token is an
+/// index from `midi list`; otherwise the token must match a port name exactly, or
+/// as a substring of exactly one port name (case-insensitive), like `audio device`.
+pub fn resolve_midi_device_token(
+    token: &str,
+    names: &[String],
+) -> std::result::Result<String, String> {
+    if let Ok(i) = token.parse::<usize>() {
+        return names
+            .get(i)
+            .cloned()
+            .ok_or_else(|| format!("no midi input port at index {i}"));
+    }
+    if let Some(name) = names.iter().find(|n| *n == token) {
+        return Ok(name.clone());
+    }
+    let needle = token.to_lowercase();
+    let hits: Vec<&String> = names
+        .iter()
+        .filter(|n| n.to_lowercase().contains(&needle))
+        .collect();
+    match hits.as_slice() {
+        [name] => Ok((*name).clone()),
+        [] => Err(format!(
+            "no midi input port matches '{token}' (available: {})",
+            names.join(", ")
+        )),
+        _ => Err(format!(
+            "midi device '{token}' matches more than one port: {}",
+            hits.iter()
+                .map(|n| n.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
 pub struct MidiListener {
     pub rx: Receiver<MidiEvent>,
     _conn: midir::MidiInputConnection<Sender<MidiEvent>>,
@@ -220,4 +257,40 @@ mod tests {
             elapsed
         );
     }
+
+    #[test]
+    fn resolve_midi_device_by_index_and_exact_name() {
+        let names = vec![
+            "Minilab 3".to_string(),
+            "KeyLab 61".to_string(),
+            "Midi Through:Midi Through Port-0 14:0".to_string(),
+        ];
+        assert_eq!(resolve_midi_device_token("1", &names).unwrap(), "KeyLab 61");
+        assert_eq!(
+            resolve_midi_device_token("Minilab 3", &names).unwrap(),
+            "Minilab 3"
+        );
+    }
+
+
+    #[test]
+    fn resolve_midi_device_by_unique_partial_name() {
+        let names = vec!["Minilab 3".to_string(), "KeyLab 61".to_string()];
+        assert_eq!(
+            resolve_midi_device_token("minilab", &names).unwrap(),
+            "Minilab 3"
+        );
+    }
+
+    #[test]
+    fn resolve_midi_device_ambiguous_and_unknown_are_errors() {
+        let names = vec!["USB MIDI A".to_string(), "USB MIDI B".to_string()];
+        let err = resolve_midi_device_token("usb", &names).unwrap_err();
+        assert!(err.contains("more than one port"), "{err}");
+        let err = resolve_midi_device_token("Nope", &names).unwrap_err();
+        assert!(err.contains("no midi input port matches"), "{err}");
+        let err = resolve_midi_device_token("9", &names).unwrap_err();
+        assert!(err.contains("no midi input port at index 9"), "{err}");
+    }
+
 }
