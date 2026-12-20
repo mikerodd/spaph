@@ -9,6 +9,7 @@ pub(crate) use spaph_app::{
 
 /// Load a catalog entry, refusing entries that are not loadable now, and
 /// record it as the active session.
+#[cfg(feature = "web")]
 pub(crate) fn load_session_entry(entry: &spaph_app::SessionEntry) -> std::result::Result<(), String> {
     if !entry.loadable {
         return Err(entry

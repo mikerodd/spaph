@@ -8,6 +8,7 @@ mod dispatch;
 mod grammar;
 mod help;
 mod plugin;
+#[cfg(feature = "web")]
 mod rig;
 mod midi;
 mod session;
@@ -15,8 +16,6 @@ mod scene;
 mod state;
 #[cfg(feature = "web")]
 mod web;
-#[cfg(feature = "web")]
-mod web_auth;
 
 use clap::{Parser, ValueEnum};
 use audio::*;
