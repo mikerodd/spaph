@@ -585,7 +585,7 @@ pub async fn serve(port: u16) -> std::io::Result<()> {
         .merge(protected)
         .layer(axum::middleware::from_fn(origin_guard));
     let app = Router::new()
-        .nest("/api", api)
+        .nest("/api/v1", api)
         .with_state(state)
         .fallback_service(
             tower_http::services::ServeDir::new(web).append_index_html_on_directories(true),

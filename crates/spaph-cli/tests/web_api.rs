@@ -150,7 +150,7 @@ async fn pairing_sets_a_working_session_cookie() {
     let client = reqwest::Client::new();
 
     let bad = client
-        .post("http://127.0.0.1:18193/api/pair")
+        .post("http://127.0.0.1:18193/api/v1/pair")
         .json(&json!({"code": "000000"}))
         .send()
         .await
@@ -158,7 +158,7 @@ async fn pairing_sets_a_working_session_cookie() {
     assert_eq!(bad.status(), reqwest::StatusCode::UNAUTHORIZED);
 
     let response = client
-        .post("http://127.0.0.1:18193/api/pair")
+        .post("http://127.0.0.1:18193/api/v1/pair")
         .json(&json!({"code": code}))
         .send()
         .await
@@ -177,7 +177,7 @@ async fn pairing_sets_a_working_session_cookie() {
     assert!(cookie.starts_with("spaph_session="));
 
     let v: Value = client
-        .get("http://127.0.0.1:18193/api/defaults")
+        .get("http://127.0.0.1:18193/api/v1/defaults")
         .header(reqwest::header::COOKIE, cookie)
         .send()
         .await
@@ -197,7 +197,7 @@ async fn defaults_and_available_contract() {
     let _child = spawn_web(&dir, 18190).await;
     let anon = reqwest::Client::new();
     let response = anon
-        .get("http://127.0.0.1:18190/api/defaults")
+        .get("http://127.0.0.1:18190/api/v1/defaults")
         .send()
         .await
         .unwrap();
@@ -205,7 +205,7 @@ async fn defaults_and_available_contract() {
     let client = authed_client(&dir);
 
     let v: Value = client
-        .get("http://127.0.0.1:18190/api/defaults")
+        .get("http://127.0.0.1:18190/api/v1/defaults")
         .send()
         .await
         .unwrap()
@@ -217,7 +217,7 @@ async fn defaults_and_available_contract() {
     assert!(v["data"]["audio_output"].is_null());
 
     let v: Value = client
-        .put("http://127.0.0.1:18190/api/defaults")
+        .put("http://127.0.0.1:18190/api/v1/defaults")
         .json(&json!({"midi_input":"M1","audio_output":null}))
         .send()
         .await
@@ -230,7 +230,7 @@ async fn defaults_and_available_contract() {
     assert!(v["data"]["audio_output"].is_null());
 
     let v: Value = client
-        .get("http://127.0.0.1:18190/api/plugins/available")
+        .get("http://127.0.0.1:18190/api/v1/plugins/available")
         .send()
         .await
         .unwrap()
@@ -255,7 +255,7 @@ async fn favorites_by_plugin_id_contract() {
     let client = authed_client(&dir);
 
     let v: Value = client
-        .post("http://127.0.0.1:18191/api/favorites")
+        .post("http://127.0.0.1:18191/api/v1/favorites")
         .json(&json!({"plugin_id":"1111111111111111"}))
         .send()
         .await
@@ -267,7 +267,7 @@ async fn favorites_by_plugin_id_contract() {
     assert_eq!(v["data"]["favorite"]["plugin_id"], "1111111111111111");
 
     let v: Value = client
-        .get("http://127.0.0.1:18191/api/plugins/available?favorite=1")
+        .get("http://127.0.0.1:18191/api/v1/plugins/available?favorite=1")
         .send()
         .await
         .unwrap()
@@ -280,7 +280,7 @@ async fn favorites_by_plugin_id_contract() {
     assert_eq!(arr[0]["favorite"], true);
 
     let v: Value = client
-        .delete("http://127.0.0.1:18191/api/favorites/1111111111111111")
+        .delete("http://127.0.0.1:18191/api/v1/favorites/1111111111111111")
         .send()
         .await
         .unwrap()

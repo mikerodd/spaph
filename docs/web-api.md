@@ -22,22 +22,22 @@ All JSON HTTP responses use a consistent envelope:
 
 - Success: HTTP `2xx`
 - Error: HTTP `4xx/5xx` with `ok:false`, `error.code`, `error.message`
-- WebSocket `/api/events` messages: `{ "type": "...", "data": ... }`
+- WebSocket `/api/v1/events` messages: `{ "type": "...", "data": ... }`
 
 ## Authentication
 
-The API and the `/api/events` WebSocket require a session:
+The API and the `/api/v1/events` WebSocket require a session:
 
 - On startup the server prints a URL and a 6-digit pairing code in the spaph console.
-- `POST /api/pair` with `{ "code": "123456" }` exchanges the code for an
+- `POST /api/v1/pair` with `{ "code": "123456" }` exchanges the code for an
   `HttpOnly`, `SameSite=Strict` session cookie.
 - The pairing code stays valid for the whole process, so a tablet does not need to
   re-pair during a session.
 - The cookie value is persisted in `state/web-session-token`; delete that file to
   revoke every paired device. A tablet therefore stays paired across restarts.
 - Scripts may use `Authorization: Bearer <token>` with the same persisted value.
-- Static web files are served without authentication; every `/api/*` route except
-  `/api/pair` requires it.
+- Static web files are served without authentication; every `/api/v1/*` route except
+  `/api/v1/pair` requires it.
 
 Requests with a browser `Origin` header must have an origin whose host matches the
 request `Host`.
@@ -61,16 +61,16 @@ and editor windows. That keeps a plugin loaded from the web behaving like one lo
 
 | Method | Path | Request | `data` |
 |---|---|---|---|
-| POST | `/api/pair` | `{ "code": "123456" }` | `{ "paired": true }` (sets the session cookie) |
+| POST | `/api/v1/pair` | `{ "code": "123456" }` | `{ "paired": true }` (sets the session cookie) |
 
 ### Devices / defaults
 
 | Method | Path | Request | `data` |
 |---|---|---|---|
-| GET | `/api/midi/inputs` | - | `["MIDI port", ...]` |
-| GET | `/api/audio/outputs` | - | `["Audio device", ...]` |
-| GET | `/api/defaults` | - | `{ "midi_input": string|null, "audio_output": string|null }` |
-| PUT | `/api/defaults` | `{ "midi_input": string|null, "audio_output": string|null }` | same defaults object |
+| GET | `/api/v1/midi/inputs` | - | `["MIDI port", ...]` |
+| GET | `/api/v1/audio/outputs` | - | `["Audio device", ...]` |
+| GET | `/api/v1/defaults` | - | `{ "midi_input": string|null, "audio_output": string|null }` |
+| PUT | `/api/v1/defaults` | `{ "midi_input": string|null, "audio_output": string|null }` | same defaults object |
 
 Defaults constraints:
 - Only `midi_input` and `audio_output` are accepted (unknown fields rejected).
@@ -81,10 +81,10 @@ Defaults constraints:
 
 | Method | Path | Request | `data` |
 |---|---|---|---|
-| GET | `/api/plugins/available?q=&favorite=` | query params | available plugin array |
-| GET | `/api/plugins/loaded` | - | loaded plugin array |
-| POST | `/api/plugins/load` | `{ "plugin_id": "...", "alias"?: "..." }` | `{ "plugin": <loaded plugin> }` |
-| DELETE | `/api/plugins/{id}` | runtime instance id | `{ "id": number, "unloaded": true }` |
+| GET | `/api/v1/plugins/available?q=&favorite=` | query params | available plugin array |
+| GET | `/api/v1/plugins/loaded` | - | loaded plugin array |
+| POST | `/api/v1/plugins/load` | `{ "plugin_id": "...", "alias"?: "..." }` | `{ "plugin": <loaded plugin> }` |
+| DELETE | `/api/v1/plugins/{id}` | runtime instance id | `{ "id": number, "unloaded": true }` |
 
 Available plugin item:
 
@@ -123,9 +123,9 @@ Load behavior:
 
 | Method | Path | Request | `data` |
 |---|---|---|---|
-| GET | `/api/favorites` | - | `[{ "plugin_id": "...", "name": "..." }, ...]` |
-| POST | `/api/favorites` | `{ "plugin_id": "..." }` | `{ "favorite": { "plugin_id": "..." } }` |
-| DELETE | `/api/favorites/{plugin_id}` | path param | `{ "plugin_id": "...", "removed": true }` |
+| GET | `/api/v1/favorites` | - | `[{ "plugin_id": "...", "name": "..." }, ...]` |
+| POST | `/api/v1/favorites` | `{ "plugin_id": "..." }` | `{ "favorite": { "plugin_id": "..." } }` |
+| DELETE | `/api/v1/favorites/{plugin_id}` | path param | `{ "plugin_id": "...", "removed": true }` |
 
 Favorites are keyed by `plugin_id` (fallback to path+class_id for old entries). Stored in `state/plugin-favorites.json`.
 
@@ -133,7 +133,7 @@ Favorites are keyed by `plugin_id` (fallback to path+class_id for old entries). 
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/events` | WebSocket upgrade, broadcasts event messages |
+| GET | `/api/v1/events` | WebSocket upgrade, broadcasts event messages |
 
 Current events: `plugin.loaded`, `plugin.unloaded`, `defaults.changed`.
 
@@ -149,5 +149,5 @@ opened from the served web client on the same host and port.
 - Plain HTTP on the LAN exposes the session cookie to network sniffers; use TLS or a
   trusted network for remote access.
 - No real-time device/favorites/scan change events beyond current events.
-- `/api/command` is not part of this client MVP contract.
+- `/api/v1/command` is not part of this client MVP contract.
 - Command output capture is not implemented for generic command execution.
