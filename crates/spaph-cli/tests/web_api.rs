@@ -23,6 +23,7 @@ fn write_config(dir: &PathBuf) {
         "plugin_dirs": [],
         "script_dirs": [dir.join("scripts").display().to_string()],
         "scene_dirs": [dir.join("scenes").display().to_string()],
+        "preset_dirs": [dir.join("presets").display().to_string()],
         "defaults": {"audio_output": null}
     });
     let config_dir = dir.join("config");
@@ -412,6 +413,52 @@ async fn audio_midi_and_rig_endpoints_contract() {
 }
 
 #[tokio::test]
+async fn preset_file_endpoints_contract() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("presets");
+    write_config(&dir);
+    write_index(&dir);
+    let _child = spawn_web(&dir, 18196).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18196/api/v1";
+
+    let res = client
+        .get(format!("{}/plugins/999/preset-files", base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let res = client
+        .post(format!("{}/plugins/999/preset-files", base))
+        .json(&json!({"name": "../bad"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "invalid names are rejected before the plugin lookup"
+    );
+
+    let res = client
+        .post(format!("{}/plugins/999/preset-files", base))
+        .json(&json!({"name": "Bass"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let res = client
+        .post(format!("{}/plugins/999/preset-files/load", base))
+        .json(&json!({"preset_id": "nope"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn pairing_sets_a_working_session_cookie() {
     let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
     let dir = setup_temp("pairing");
@@ -493,7 +540,10 @@ async fn defaults_and_available_contract() {
         .send()
         .await
         .unwrap();
-    assert!(res.status().is_client_error(), "midi_input was removed from the API");
+    assert!(
+        res.status().is_client_error(),
+        "midi_input was removed from the API"
+    );
 
     let v: Value = client
         .get("http://127.0.0.1:18190/api/v1/plugins/available")

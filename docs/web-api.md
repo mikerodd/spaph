@@ -173,6 +173,18 @@ Load behavior:
   `auto_connect.warnings` reports skipped or failed connections.
 - The CLI equivalent is `plugin load <path> auto`.
 
+### Presets
+
+| Method | Path | Request | `data` |
+|---|---|---|---|
+| GET | `/api/v1/plugins/{id}/preset-files` | - | `[{ "id": "...", "name": "..." }]` |
+| POST | `/api/v1/plugins/{id}/preset-files` | `{ "name": "Bass - Deep" }` | `{ "preset": { "id": "...", "name": "..." } }` |
+| POST | `/api/v1/plugins/{id}/preset-files/load` | `{ "preset_id": "..." }` | `{ "loaded": { "id": "...", "name": "..." } }` |
+
+Presets are saved in `preset_dirs[0]/<plugin-slug>-<plugin_id>/`, as `.fxp` for VST2 and
+`.vstpreset` for VST3. Names are validated, and a duplicate name returns `409` without
+overwriting anything. Opaque ids are resolved only inside that plugin's folder.
+
 ### Favorites
 
 | Method | Path | Request | `data` |

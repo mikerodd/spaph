@@ -34,6 +34,10 @@ function shellApp() {
     defaults: { audio_output: '' },
     autoConnect: localStorage.getItem('spaph.autoConnect') !== '0',
     loaded: [], available: [], q: '', favoritesOnly: false,
+    presetModal: {
+      open: false, plugin: null, items: [], captureOpen: false,
+      captureName: '', busy: false, error: '',
+    },
 
     async init() {
       const wanted = new URLSearchParams(location.search).get('tab');
@@ -318,6 +322,75 @@ function shellApp() {
       }
     },
 
+    // ---- presets ----------------------------------------------------------
+    openPresets(p) {
+      this.presetModal = {
+        open: true, plugin: p, items: [], captureOpen: false,
+        captureName: '', busy: false, error: '',
+      };
+      this.loadPresetList();
+    },
+    closePresets() {
+      this.presetModal.open = false;
+    },
+    async loadPresetList() {
+      const p = this.presetModal.plugin;
+      if (!p) return;
+      try {
+        this.presetModal.items = await shellApi(`/api/v1/plugins/${p.id}/preset-files`);
+      } catch (e) {
+        this.presetModal.error = e.message;
+      }
+    },
+    startCapture() {
+      this.presetModal.captureOpen = true;
+      this.presetModal.captureName = '';
+      this.presetModal.error = '';
+      Alpine.nextTick(() => document.getElementById('capture-name')?.focus());
+    },
+    cancelCapture() {
+      this.presetModal.captureOpen = false;
+      this.presetModal.captureName = '';
+    },
+    async capturePreset() {
+      const p = this.presetModal.plugin;
+      const name = this.presetModal.captureName.trim();
+      if (!p || !name) return;
+      this.presetModal.busy = true;
+      this.presetModal.error = '';
+      try {
+        await shellApi(`/api/v1/plugins/${p.id}/preset-files`, {
+          method: 'POST',
+          body: JSON.stringify({ name }),
+        });
+        this.presetModal.captureOpen = false;
+        this.presetModal.captureName = '';
+        this.notify('ok', `Preset “${name}” saved`);
+        await this.loadPresetList();
+      } catch (e) {
+        this.presetModal.error = e.message;
+      } finally {
+        this.presetModal.busy = false;
+      }
+    },
+    async loadPreset(item) {
+      const p = this.presetModal.plugin;
+      if (!p || this.presetModal.busy) return;
+      this.presetModal.busy = true;
+      this.presetModal.error = '';
+      try {
+        await shellApi(`/api/v1/plugins/${p.id}/preset-files/load`, {
+          method: 'POST',
+          body: JSON.stringify({ preset_id: item.id }),
+        });
+        this.notify('ok', `Preset “${item.name}” loaded`);
+      } catch (e) {
+        this.presetModal.error = e.message;
+      } finally {
+        this.presetModal.busy = false;
+      }
+    },
+
     // ---- live events ------------------------------------------------------
     async reloadCatalogs() {
       try {
@@ -341,6 +414,10 @@ function shellApp() {
         } else if (msg.type === 'defaults.changed') {
           this.defaults = { audio_output: msg.data.audio_output || '' };
         } else if (msg.type === 'plugin.loaded' || msg.type === 'plugin.unloaded') {
+          if (msg.type === 'plugin.unloaded' && this.presetModal.open
+              && this.presetModal.plugin?.id === msg.data?.id) {
+            this.closePresets();
+          }
           this.loadLoaded().catch(err => this.notify('error', err.message));
         }
       };

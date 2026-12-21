@@ -89,6 +89,9 @@ pub struct Config {
     /// Directories scanned for scene manifests (`*.scene.json`).
     #[serde(default)]
     pub scene_dirs: Vec<PathBuf>,
+    /// Directories holding saved preset files (`.fxp`, `.fxb`, `.vstpreset`).
+    #[serde(default)]
+    pub preset_dirs: Vec<PathBuf>,
     /// Default audio output applied on plugin load.
     #[serde(default)]
     pub defaults: Defaults,
@@ -1086,7 +1089,7 @@ mod tests {
         let path = dir.join("c.json");
         std::fs::write(
             &path,
-            r#"{ "script_dirs": ["scripts", "scenes"], "scene_dirs": ["scenes"] }"#,
+            r#"{ "script_dirs": ["scripts", "scenes"], "scene_dirs": ["scenes"], "preset_dirs": ["presets"] }"#,
         )
         .unwrap();
         let cfg = load_config(&path).unwrap();
@@ -1095,6 +1098,7 @@ mod tests {
             vec![PathBuf::from("scripts"), PathBuf::from("scenes")]
         );
         assert_eq!(cfg.scene_dirs, vec![PathBuf::from("scenes")]);
+        assert_eq!(cfg.preset_dirs, vec![PathBuf::from("presets")]);
     }
 
     #[test]

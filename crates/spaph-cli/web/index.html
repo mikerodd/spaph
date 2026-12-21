@@ -193,12 +193,57 @@
       font-size: .84rem;
     }
     .empty-state strong { color: var(--text); }
+
+    /* Modal sheet */
+    body.modal-open { overflow: hidden; }
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 50;
+      display: flex; align-items: center; justify-content: center;
+      padding: 12px;
+      background: rgba(8, 11, 15, .62);
+      -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px);
+    }
+    .modal {
+      width: 100%; max-width: 720px; max-height: 85vh;
+      display: flex; flex-direction: column;
+      padding: 14px; border-radius: 14px;
+      border: 1px solid var(--line);
+      background: linear-gradient(180deg, var(--panel-2), var(--panel));
+      box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
+    }
+    .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .modal-head h2 {
+      margin: 0; font-size: 1rem; min-width: 0;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .icon-btn {
+      width: 40px; height: 40px; flex: none; border: 1px solid var(--line);
+      border-radius: 9px; background: var(--panel); color: var(--muted);
+      font-size: 1.2rem; line-height: 1;
+    }
+    .modal-body {
+      flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+      padding-top: 12px; -webkit-overflow-scrolling: touch;
+    }
+    .capture { display: grid; gap: 8px; }
+    .form-error { color: var(--error); font-size: .82rem; margin: 8px 0 0; }
+    .preset-row { width: 100%; text-align: left; font: inherit; color: var(--text); }
+    .preset-row:disabled { opacity: .5; }
+    @media (max-width: 520px) {
+      .modal-backdrop { align-items: flex-end; padding: 0; }
+      .modal {
+        max-width: none; max-height: 90vh;
+        border-radius: 16px 16px 0 0;
+        padding-bottom: calc(14px + env(safe-area-inset-bottom));
+      }
+    }
     @media (min-width: 520px) {
       .settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
   </style>
 </head>
-<body x-data="shellApp()" x-init="init()" x-cloak>
+<body x-data="shellApp()" x-init="init()" x-cloak
+      :class="{ 'modal-open': presetModal.open }">
   <div class="shell">
     <header>
       <div>
@@ -326,6 +371,7 @@
                 <div class="meta"
                      x-text="p.format + (p.audio_armed ? ' · armed' : ' · not armed') + (p.midi_connections?.length ? ' · ' + p.midi_connections.map(c => c.bus).join(', ') : '')"></div>
               </div>
+              <button class="btn small" @click="openPresets(p)" :disabled="loading">Preset</button>
               <button class="btn small" @click="unloadPlugin(p)" :disabled="loading">Unload</button>
             </div>
           </template>
@@ -445,6 +491,46 @@
             :title="connected ? 'live updates' : 'offline'"></span>
       <span class="version" x-text="version ? 'spaph v' + version : 'spaph'"></span>
     </footer>
+  </div>
+
+  <!-- Preset sheet -->
+  <div class="modal-backdrop" x-show="presetModal.open" x-cloak
+       x-transition.opacity
+       @click.self="closePresets()"
+       @keydown.escape.window="closePresets()">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="preset-title">
+      <div class="modal-head">
+        <h2 id="preset-title"
+            x-text="(presetModal.plugin?.alias || presetModal.plugin?.name || 'Plugin') + ' · presets'"></h2>
+        <button class="icon-btn" type="button" @click="closePresets()" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <button class="btn primary" type="button" x-show="!presetModal.captureOpen"
+                @click="startCapture()" :disabled="presetModal.busy">Capture current sound</button>
+        <form class="capture" x-show="presetModal.captureOpen" @submit.prevent="capturePreset()">
+          <input class="input" id="capture-name" x-model="presetModal.captureName"
+                 placeholder="Preset name" maxlength="80" autocomplete="off">
+          <div class="row" style="margin-top:0">
+            <button class="btn primary" type="submit"
+                    :disabled="presetModal.busy || !presetModal.captureName.trim()">Save</button>
+            <button class="btn" type="button" @click="cancelCapture()">Cancel</button>
+          </div>
+        </form>
+        <p class="form-error" x-show="presetModal.error" x-text="presetModal.error"></p>
+        <div class="list plugin-scroll" style="margin-top:12px;max-height:50vh">
+          <template x-for="item in presetModal.items" :key="item.id">
+            <button type="button" class="list-row preset-row" @click="loadPreset(item)"
+                    :disabled="presetModal.busy">
+              <span class="grow title" x-text="item.name"></span>
+            </button>
+          </template>
+          <div class="empty-state" x-show="presetModal.items.length === 0 && !presetModal.busy">
+            <strong>No saved presets yet</strong>
+            <span>Capture the current sound to add one.</span>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </body>
 </html>

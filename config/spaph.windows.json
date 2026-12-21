@@ -17,6 +17,7 @@
   "web_dir": null,
   "script_dirs": ["scripts", "scenes"],
   "scene_dirs": ["scenes"],
+  "preset_dirs": ["presets"],
   "plugin_dirs": [
     "C:/Program Files/Common Files/VST3",
     "C:/Program Files/Common Files/VST2",

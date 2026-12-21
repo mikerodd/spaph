@@ -9,12 +9,27 @@ use axum::{
         ws::{Message, WebSocket},
     },
     middleware::from_fn,
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
+
+/// Run a fallible operation on the console thread from a Tokio worker,
+/// preserving the operation's own error type.
+async fn on_console_typed<T, E, F>(f: F) -> std::result::Result<T, E>
+where
+    T: Send + 'static,
+    E: From<String> + Send + 'static,
+    F: FnOnce() -> std::result::Result<T, E> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(move || crate::console::run_on_console_thread(f)).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(msg)) => Err(E::from(msg)),
+        Err(e) => Err(E::from(format!("console task failed: {}", e))),
+    }
+}
 
 /// Run a fallible operation on the console thread from a Tokio worker.
 async fn on_console<T, F>(f: F) -> std::result::Result<T, String>
@@ -22,11 +37,7 @@ where
     T: Send + 'static,
     F: FnOnce() -> std::result::Result<T, String> + Send + 'static,
 {
-    match tokio::task::spawn_blocking(move || crate::console::run_on_console_thread(f)).await {
-        Ok(Ok(Ok(value))) => Ok(value),
-        Ok(Ok(Err(e))) | Ok(Err(e)) => Err(e),
-        Err(e) => Err(format!("console task failed: {}", e)),
-    }
+    on_console_typed(f).await
 }
 
 fn plugin_json(p: &spaph_app::PluginView) -> Value {
@@ -210,6 +221,53 @@ async fn unload_plugin(Path(id): Path<u32>) -> impl IntoResponse {
             ok(json!({"id": id, "unloaded": true}))
         }
         Err(e) => not_found(e),
+    }
+}
+
+fn preset_json(p: &spaph_app::PresetEntry) -> Value {
+    json!({ "id": p.id, "name": p.name })
+}
+
+fn preset_error(e: spaph_app::PresetError) -> Response {
+    match e {
+        spaph_app::PresetError::NotFound(m) => not_found(m).into_response(),
+        spaph_app::PresetError::Duplicate(m) => conflict(m).into_response(),
+        other => bad_request(other.to_string()).into_response(),
+    }
+}
+
+async fn list_preset_files(Path(id): Path<u32>) -> Response {
+    match spaph_app::list_plugin_presets(id) {
+        Ok(items) => ok(json!(items.iter().map(preset_json).collect::<Vec<_>>())).into_response(),
+        Err(e) => preset_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CapturePresetReq {
+    name: String,
+}
+
+async fn capture_preset(Path(id): Path<u32>, Json(req): Json<CapturePresetReq>) -> Response {
+    let name = req.name;
+    match on_console_typed(move || spaph_app::capture_plugin_preset(id, &name)).await {
+        Ok(entry) => ok(json!({ "preset": preset_json(&entry) })).into_response(),
+        Err(e) => preset_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoadPresetReq {
+    preset_id: String,
+}
+
+async fn load_preset_file(Path(id): Path<u32>, Json(req): Json<LoadPresetReq>) -> Response {
+    let preset_id = req.preset_id;
+    match on_console_typed(move || spaph_app::load_plugin_preset(id, &preset_id)).await {
+        Ok(entry) => ok(json!({ "loaded": preset_json(&entry) })).into_response(),
+        Err(e) => preset_error(e),
     }
 }
 
@@ -722,6 +780,11 @@ pub(super) fn protected_routes() -> Router<WebState> {
         .route("/plugins/loaded", get(list_loaded))
         .route("/plugins/load", post(load_plugin))
         .route("/plugins/{id}", delete(unload_plugin))
+        .route(
+            "/plugins/{id}/preset-files",
+            get(list_preset_files).post(capture_preset),
+        )
+        .route("/plugins/{id}/preset-files/load", post(load_preset_file))
         .route("/favorites", get(get_favorites).post(add_favorite))
         .route("/favorites/{plugin_id}", delete(remove_favorite))
         .route("/midi/inputs", get(midi_inputs))

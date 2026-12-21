@@ -7,6 +7,7 @@ mod editor;
 mod midi;
 mod plugin;
 mod plugins;
+mod presets;
 mod rig;
 mod scene;
 mod scenes;
@@ -37,6 +38,10 @@ pub use plugin::{
     unload_plugin,
 };
 pub use plugins::{PluginIdentity, PluginManager, PluginSummary, run_with_timeout, validate_alias};
+pub use presets::{
+    PresetEntry, PresetError, capture_plugin_preset, list_plugin_presets, load_plugin_preset,
+    plugin_preset_dir, validate_preset_name,
+};
 pub use rig::{
     RigSnapshot, restore as restore_rig, rig_catalog, save_rig, snapshot as snapshot_rig,
 };
