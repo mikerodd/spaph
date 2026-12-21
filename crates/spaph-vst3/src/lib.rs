@@ -38,11 +38,12 @@ impl PluginFactory for Vst3Factory {
         PluginFormat::Vst3
     }
     fn can_load(&self, path: &Path) -> bool {
-        if path.is_dir() {
-            path.to_str().map(|s| s.ends_with(".vst3")).unwrap_or(false)
-        } else {
-            path.extension().map(|e| e == "vst3").unwrap_or(false)
-        }
+        // Bundle directories and legacy single-file modules share the `.vst3`
+        // extension. Match it case-insensitively: Windows does not preserve case.
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("vst3"))
+            .unwrap_or(false)
     }
     fn load(&self, path: &Path) -> Result<Box<dyn SpaphPluginInstance>> {
         self.load_with_class(path, None)
