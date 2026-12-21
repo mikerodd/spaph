@@ -6,5 +6,5 @@
 
 `src/` and `styles/` were copied from the npm package tarball so the
 `aux-demo.html` example runs offline on the iPad. Import
-`/vendor/aux/src/index.sideeffects.js` to register the WebComponents, and
-`/vendor/aux/styles/default.css` for the default theme.
+`/vendor/aux-widgets/src/index.sideeffects.js` to register the WebComponents, and
+`/vendor/aux-widgets/styles/default.css` for the default theme.

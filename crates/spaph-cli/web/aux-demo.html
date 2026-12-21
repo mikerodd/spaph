@@ -1,11 +1,11 @@
-<!-- AUX widgets 1.4.9 (GPL-3.0), vendored under vendor/aux. -->
+<!-- AUX widgets 1.4.9 (GPL-3.0), vendored under vendor/aux-widgets. -->
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>spaph AUX portrait demo</title>
-  <link id="aux-theme" rel="stylesheet" href="/vendor/aux/styles/default.css">
+  <link id="aux-theme" rel="stylesheet" href="/vendor/aux-widgets/styles/default.css">
   <style>
     :root {
       color-scheme: dark;
@@ -159,13 +159,13 @@
 
   <script src="/vendor/alpine.min.js" defer></script>
   <script type="module">
-    import '/vendor/aux/src/index.sideeffects.js';
+    import '/vendor/aux-widgets/src/index.sideeffects.js';
 
     const widget = id => document.getElementById(id)?.auxWidget;
     const label = (id, text) => widget(id)?.set('label', text);
 
     window.setTheme = (name) => {
-      document.getElementById('aux-theme').href = `/vendor/aux/styles/${name}.css`;
+      document.getElementById('aux-theme').href = `/vendor/aux-widgets/styles/${name}.css`;
       const select = document.getElementById('theme');
       if (select && select.value !== name) select.value = name;
     };

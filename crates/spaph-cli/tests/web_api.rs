@@ -509,7 +509,7 @@ async fn serves_web_client_static_files() {
     assert!(demo.contains("aux-levelmeter"));
 
     let aux = client
-        .get("http://127.0.0.1:18192/vendor/aux/src/index.sideeffects.js")
+        .get("http://127.0.0.1:18192/vendor/aux-widgets/src/index.sideeffects.js")
         .send()
         .await
         .unwrap()
