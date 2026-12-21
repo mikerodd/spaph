@@ -32,7 +32,6 @@ pub fn command_handler(name: &str) -> Option<CommandHandler> {
         .map(|(_, handler)| *handler)
 }
 
-
 pub(crate) fn run_line(line: &str) -> bool {
     let parts = split_args(line);
     if parts.is_empty() {

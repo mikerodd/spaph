@@ -1,7 +1,7 @@
 //! Session persistence: save/load session directories and zips.
 
-use crate::{manager, midi_router, working_dir};
 use crate::plugins::PluginIdentity;
+use crate::{manager, midi_router, working_dir};
 use spaph_midi_router::note_name;
 use spaph_types::{MidiEventFilter, Result, SpaphError};
 use std::path::{Path, PathBuf};
@@ -105,10 +105,7 @@ pub fn collect_plugins_from_session(path: &Path) -> Result<Vec<PluginIdentity>> 
             } else {
                 path.parent().unwrap_or(Path::new(".")).join(p)
             };
-            out.push(PluginIdentity {
-                path: p,
-                class_id,
-            });
+            out.push(PluginIdentity { path: p, class_id });
         }
     }
     Ok(out)
@@ -220,7 +217,10 @@ pub fn save_session_dir(dir: &Path, _keep: bool) -> Result<Vec<String>> {
             None => path_str,
         };
         let session_alias = p.alias.clone().unwrap_or_else(|| format!("p{}", i + 1));
-        lines.push(format!("plugin load \"{}\" as \"{}\"", load_arg, session_alias));
+        lines.push(format!(
+            "plugin load \"{}\" as \"{}\"",
+            load_arg, session_alias
+        ));
     }
 
     if !preset_lines.is_empty() {
@@ -364,4 +364,3 @@ pub fn zip_directory(dir: &Path, out: &Path) -> Result<()> {
     zw.finish().map_err(|e| SpaphError::Plugin(e.to_string()))?;
     Ok(())
 }
-

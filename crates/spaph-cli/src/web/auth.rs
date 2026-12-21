@@ -102,7 +102,11 @@ fn load_or_create_token() -> String {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Err(e) = std::fs::write(&path, &token) {
-        tracing::warn!("could not persist web session token to {}: {}", path.display(), e);
+        tracing::warn!(
+            "could not persist web session token to {}: {}",
+            path.display(),
+            e
+        );
     }
     #[cfg(unix)]
     {
@@ -201,12 +205,18 @@ fn header_str<'a>(headers: &'a HeaderMap, name: header::HeaderName) -> Option<&'
 
 /// The `Host` of an `Origin` header, or the whole value when it has no scheme.
 fn origin_host(origin: &str) -> &str {
-    origin.split_once("://").map(|(_, rest)| rest).unwrap_or(origin)
+    origin
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(origin)
 }
 
 /// Whether the request's `Origin` (if any) is the same host as `Host`.
 fn origin_matches_host(headers: &HeaderMap) -> bool {
-    match (header_str(headers, header::HOST), header_str(headers, header::ORIGIN)) {
+    match (
+        header_str(headers, header::HOST),
+        header_str(headers, header::ORIGIN),
+    ) {
         (_, None) => true,
         (Some(host), Some(origin)) => origin_host(origin).eq_ignore_ascii_case(host),
         (None, Some(_)) => false,
@@ -310,7 +320,6 @@ pub(super) fn cors_layer(app: Router) -> Router {
     app.layer(from_fn(cors))
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,7 +373,10 @@ mod tests {
 
     #[test]
     fn cookie_header_is_parsed() {
-        assert_eq!(cookie_value("a=1; spaph_session=deadbeef; b=2"), Some("deadbeef"));
+        assert_eq!(
+            cookie_value("a=1; spaph_session=deadbeef; b=2"),
+            Some("deadbeef")
+        );
         assert_eq!(cookie_value("spaph_session=x"), Some("x"));
         assert_eq!(cookie_value("other=1"), None);
         assert_eq!(cookie_value(""), None);

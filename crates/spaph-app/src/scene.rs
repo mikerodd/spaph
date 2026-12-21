@@ -4,10 +4,7 @@ use crate::{PluginIdentity, manager, midi_router, unload_plugin, working_dir};
 use spaph_types::{Result, SpaphError};
 use std::path::Path;
 
-pub fn scene_start(
-    manifest: &Path,
-    mut close_editor: impl FnMut(u32),
-) -> Result<()> {
+pub fn scene_start(manifest: &Path, mut close_editor: impl FnMut(u32)) -> Result<()> {
     if crate::scene().is_active() {
         return Err(SpaphError::Plugin(
             "scene already active (use 'scene end' first)".into(),
@@ -90,7 +87,8 @@ pub fn scene_start(
     }
 
     *crate::scene().sessions() = sessions;
-    *crate::scene().manifest_dir() = Some(std::fs::canonicalize(manifest_dir).unwrap_or_else(|_| manifest_dir.to_path_buf()));
+    *crate::scene().manifest_dir() =
+        Some(std::fs::canonicalize(manifest_dir).unwrap_or_else(|_| manifest_dir.to_path_buf()));
     crate::scene().set_active(true);
     crate::performance().set_session(None);
     crate::performance().set_scene(Some(crate::scenes::scene_from_path(&manifest)));
@@ -115,7 +113,9 @@ fn unload_all_instances(close_editor: &mut impl FnMut(u32)) {
             .iter()
             .copied()
             .filter(|&id| {
-                !links.iter().any(|&(target, source)| source == id && remaining.contains(&target))
+                !links
+                    .iter()
+                    .any(|&(target, source)| source == id && remaining.contains(&target))
             })
             .collect();
         if batch.is_empty() {
@@ -149,4 +149,3 @@ pub fn scene_end(mut close_editor: impl FnMut(u32)) {
     *crate::scene().manifest_dir() = None;
     crate::performance().clear_scene();
 }
-

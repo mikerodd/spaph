@@ -35,4 +35,3 @@ pub(super) fn web_dir() -> std::path::PathBuf {
 
     exe_web
 }
-

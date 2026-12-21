@@ -38,7 +38,6 @@ pub fn resolve_device_arg(token: &str) -> std::result::Result<usize, String> {
     match_device(token, &names)
 }
 
-
 /// Mix a plugin to the current output device (`audio connect <id>`).
 /// Returns the device name shown to the user.
 pub fn connect_plugin_to_audio(id: u32) -> spaph_types::Result<String> {

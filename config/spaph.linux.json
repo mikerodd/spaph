@@ -25,7 +25,6 @@
     "~/.vst3"
   ],
   "defaults": {
-    "midi_input": null,
     "audio_output": null
   }
 }

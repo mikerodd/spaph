@@ -641,8 +641,11 @@ fn run_load_with_params(name: &str, child: &str, call: &str) -> (Option<i32>, St
 
 #[test]
 fn load_passes_parameter_to_script() {
-    let (code, text, err) =
-        run_load_with_params("parampass", "# spaph: param level\naudio master $level\n", "level=0.4");
+    let (code, text, err) = run_load_with_params(
+        "parampass",
+        "# spaph: param level\naudio master $level\n",
+        "level=0.4",
+    );
     assert_eq!(code, Some(0), "{err}");
     assert!(text.contains("master volume set to 0.4"), "{text}");
 }
@@ -723,8 +726,11 @@ fn load_duplicate_parameter_is_rejected() {
 
 #[test]
 fn load_optional_parameter_takes_its_default() {
-    let (code, text, err) =
-        run_load_with_params("paramdef", "# spaph: param level=0.3\naudio master $level\n", "");
+    let (code, text, err) = run_load_with_params(
+        "paramdef",
+        "# spaph: param level=0.3\naudio master $level\n",
+        "",
+    );
     assert_eq!(code, Some(0), "{err}");
     assert!(text.contains("master volume set to 0.3"), "{text}");
 }
@@ -909,7 +915,11 @@ fn session_round_trip_restores_plugin() {
 #[test]
 fn midi_transpose_command_updates_and_resets() {
     let dir = scratch("transpose");
-    std::fs::write(dir.join("s.spaph"), "midi transpose +2\nmidi transpose\nmidi transpose 0\nmidi transpose\n").unwrap();
+    std::fs::write(
+        dir.join("s.spaph"),
+        "midi transpose +2\nmidi transpose\nmidi transpose 0\nmidi transpose\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
@@ -1343,7 +1353,10 @@ fn midi_connect_transpose_accepts_new_syntax() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!err.contains("panicked"), "must not panic: {err}");
-    assert!(!err.contains("usage: midi connect"), "must accept transpose syntax: {err}");
+    assert!(
+        !err.contains("usage: midi connect"),
+        "must accept transpose syntax: {err}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1522,11 +1535,17 @@ fn backing_usage_error_wording_is_unchanged() {
 fn backing_seek_and_gain_reject_non_numbers() {
     let (code, _, err) = run_script_text("backingnumbers", "backing seek nope\n");
     assert_eq!(code, Some(1));
-    assert!(err.contains("backing: audio error: seek: not a number: nope"), "{err}");
+    assert!(
+        err.contains("backing: audio error: seek: not a number: nope"),
+        "{err}"
+    );
 
     let (code, _, err) = run_script_text("backinggain", "backing gain nope\n");
     assert_eq!(code, Some(1));
-    assert!(err.contains("backing: audio error: gain: not a number: nope"), "{err}");
+    assert!(
+        err.contains("backing: audio error: gain: not a number: nope"),
+        "{err}"
+    );
 }
 
 fn run_script_text(name: &str, text: &str) -> (Option<i32>, String, String) {

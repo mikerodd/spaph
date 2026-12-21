@@ -381,7 +381,10 @@ pub(crate) fn init_logging(level: &str) {
 
 /// Run a script line by line. Stops at the first failing command (returns its location),
 /// and `quit` ends the script without ending the program.
-pub(crate) fn run_script(path: &Path, params: &spaph_config::ParamValues) -> std::result::Result<(), String> {
+pub(crate) fn run_script(
+    path: &Path,
+    params: &spaph_config::ParamValues,
+) -> std::result::Result<(), String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read script {}: {}", path.display(), e))?;
     // Parameters are checked and substituted before the first command runs.
@@ -477,7 +480,10 @@ fn banner(build: Option<&str>) -> String {
             "Simple Portable Audio Plugin Host - v{} - Build {}",
             version, n
         ),
-        None => format!("Simple Portable Audio Plugin Host - v{} - Debug build", version),
+        None => format!(
+            "Simple Portable Audio Plugin Host - v{} - Debug build",
+            version
+        ),
     }
 }
 

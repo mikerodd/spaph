@@ -26,7 +26,11 @@ pub fn display_name(path: &Path) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("script");
     if stem == "session" {
-        if let Some(dir) = path.parent().and_then(Path::file_name).and_then(|s| s.to_str()) {
+        if let Some(dir) = path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|s| s.to_str())
+        {
             return dir.to_string();
         }
     }
@@ -140,11 +144,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "spaph_scripts_{}_{}",
-            name,
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("spaph_scripts_{}_{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -169,7 +170,10 @@ mod tests {
 
         let found = scan_scripts(&[dir.clone(), dir.clone()]);
         assert_eq!(found.len(), 3, "deduplicated and only .spaph files");
-        let rig = found.iter().find(|s| s.path.ends_with("home.spaph")).unwrap();
+        let rig = found
+            .iter()
+            .find(|s| s.path.ends_with("home.spaph"))
+            .unwrap();
         assert_eq!(rig.kind, ScriptKind::Rig);
         assert_eq!(rig.name, "Home");
         assert_eq!(rig.description.as_deref(), Some("Studio"));
@@ -180,8 +184,16 @@ mod tests {
             .unwrap();
         assert_eq!(session.kind, ScriptKind::Session);
         assert_eq!(session.name, "nested", "session.spaph uses its directory");
-        let bad = found.iter().find(|s| s.path.ends_with("bad.spaph")).unwrap();
-        assert!(bad.error.as_deref().unwrap().contains("unknown script metadata"));
+        let bad = found
+            .iter()
+            .find(|s| s.path.ends_with("bad.spaph"))
+            .unwrap();
+        assert!(
+            bad.error
+                .as_deref()
+                .unwrap()
+                .contains("unknown script metadata")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

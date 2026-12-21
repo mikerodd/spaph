@@ -101,7 +101,9 @@ pub(crate) fn open_editor_window(pid: u32) -> std::result::Result<(), String> {
         .unwrap()
         .open_editor_session()
         .map_err(|e| e.to_string())?;
-    state::runtime().editors().insert(pid, state::OpenEditor(session));
+    state::runtime()
+        .editors()
+        .insert(pid, state::OpenEditor(session));
     Ok(())
 }
 
@@ -137,8 +139,7 @@ pub(crate) fn close_all_editor_windows() {
     if !on_console_thread() {
         return;
     }
-    let all: Vec<state::OpenEditor> =
-        state::runtime().editors().drain().map(|(_, e)| e).collect();
+    let all: Vec<state::OpenEditor> = state::runtime().editors().drain().map(|(_, e)| e).collect();
     for e in all {
         e.0.close();
     }

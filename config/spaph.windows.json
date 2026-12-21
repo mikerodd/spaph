@@ -24,7 +24,6 @@
     "C:/Program Files/Steinberg/VSTPlugins"
   ],
   "defaults": {
-    "midi_input": null,
     "audio_output": null
   }
 }

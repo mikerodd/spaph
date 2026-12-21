@@ -98,7 +98,6 @@ pub fn save_config_defaults() -> std::result::Result<(), String> {
     std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {}", path.display(), e))
 }
 
-
 /// Result of rescanning the plugin directories.
 pub struct ScanReport {
     pub lines: Vec<String>,
@@ -352,8 +351,6 @@ pub fn fav_list() -> Result<Vec<String>> {
     Ok(out)
 }
 
-
-
 pub fn scan_presets(dir: &PathBuf) -> Vec<String> {
     fn walk(dir: &PathBuf, out: &mut Vec<PathBuf>) {
         if let Ok(entries) = std::fs::read_dir(dir) {
@@ -379,7 +376,6 @@ pub fn scan_presets(dir: &PathBuf) -> Vec<String> {
         files.iter().map(|f| f.display().to_string()).collect()
     }
 }
-
 
 #[cfg(test)]
 mod tests {

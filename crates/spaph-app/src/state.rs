@@ -5,8 +5,8 @@
 
 use crate::plugins::PluginManager;
 use crate::scenes::SceneInfo;
-use crate::sessions::SessionEntry;
 use crate::scripts::ScriptInfo;
+use crate::sessions::SessionEntry;
 use spaph_config::Config;
 use spaph_midi_router::{MidiRouter, SystemMidiSource};
 use std::path::PathBuf;
@@ -341,7 +341,9 @@ mod tests {
         let scene = SceneState::new();
         assert!(!scene.is_active());
         scene.set_active(true);
-        scene.sessions().push(PathBuf::from("/tmp/scene/session.spaph"));
+        scene
+            .sessions()
+            .push(PathBuf::from("/tmp/scene/session.spaph"));
         *scene.manifest_dir() = Some(PathBuf::from("/tmp/scene"));
         assert!(scene.is_active());
         assert_eq!(scene.sessions().len(), 1);

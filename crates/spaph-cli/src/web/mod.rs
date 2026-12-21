@@ -4,12 +4,7 @@ mod api;
 mod assets;
 mod auth;
 
-use axum::{
-    Json, Router,
-    http::StatusCode,
-    middleware::from_fn,
-    routing::post,
-};
+use axum::{Json, Router, http::StatusCode, middleware::from_fn, routing::post};
 use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::OnceLock};
 use tokio::sync::broadcast;

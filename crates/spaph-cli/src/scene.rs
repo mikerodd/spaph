@@ -49,4 +49,3 @@ pub(crate) fn run_scene(parts: &[String]) -> CommandResult {
         ))),
     }
 }
-

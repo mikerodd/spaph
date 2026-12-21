@@ -77,11 +77,7 @@ fn build(
 /// the current scene.
 pub fn session_catalog() -> Vec<SessionEntry> {
     let active = scene().is_active().then(|| scene().sessions().clone());
-    build(
-        script_catalog(),
-        scene_catalog(),
-        active.as_deref(),
-    )
+    build(script_catalog(), scene_catalog(), active.as_deref())
 }
 
 /// Record a session that was just loaded, looking it up in the catalog and

@@ -101,6 +101,16 @@ pub struct MidiBindingView {
     pub device: Option<String>,
 }
 
+/// Bind a virtual bus to a real MIDI input device.
+pub fn bind_midi_bus(bus: &str, device: &str) -> Result<(), String> {
+    midi_router().bind(bus, device)
+}
+
+/// Unbind a virtual bus from its real input device. Returns whether it was bound.
+pub fn unbind_midi_bus(bus: &str) -> bool {
+    midi_router().unbind(bus)
+}
+
 /// Current virtual-bus bindings, in bus order.
 pub fn midi_bindings() -> Vec<MidiBindingView> {
     let router = midi_router();

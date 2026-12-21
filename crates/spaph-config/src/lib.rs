@@ -89,7 +89,7 @@ pub struct Config {
     /// Directories scanned for scene manifests (`*.scene.json`).
     #[serde(default)]
     pub scene_dirs: Vec<PathBuf>,
-    /// Default MIDI input / audio output applied on plugin load.
+    /// Default audio output applied on plugin load.
     #[serde(default)]
     pub defaults: Defaults,
 }
@@ -97,7 +97,6 @@ pub struct Config {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Defaults {
-    pub midi_input: Option<String>,
     pub audio_output: Option<String>,
 }
 
@@ -405,8 +404,7 @@ pub fn parse_script_meta(text: &str) -> Result<ScriptMeta, String> {
                 }
             }
             "param" => {
-                let spec =
-                    value.ok_or_else(|| err("'# spaph: param' needs a name".into()))?;
+                let spec = value.ok_or_else(|| err("'# spaph: param' needs a name".into()))?;
                 let (name, default) = match spec.split_once('=') {
                     Some((name, default)) => (name.trim(), Some(default.trim().to_string())),
                     None => (spec, None),
@@ -1171,7 +1169,6 @@ mod tests {
         assert!(split_args("   ").is_empty());
     }
 
-
     #[test]
     fn metadata_reads_kind_name_and_description() {
         let meta = parse_script_meta(
@@ -1207,9 +1204,21 @@ mod tests {
 
     #[test]
     fn metadata_needs_a_key_and_values() {
-        assert!(parse_script_meta("# spaph:\n").unwrap_err().contains("needs a key"));
-        assert!(parse_script_meta("# spaph: kind\n").unwrap_err().contains("needs a value"));
-        assert!(parse_script_meta("# spaph: kind=\n").unwrap_err().contains("needs a value"));
+        assert!(
+            parse_script_meta("# spaph:\n")
+                .unwrap_err()
+                .contains("needs a key")
+        );
+        assert!(
+            parse_script_meta("# spaph: kind\n")
+                .unwrap_err()
+                .contains("needs a value")
+        );
+        assert!(
+            parse_script_meta("# spaph: kind=\n")
+                .unwrap_err()
+                .contains("needs a value")
+        );
     }
 
     #[test]

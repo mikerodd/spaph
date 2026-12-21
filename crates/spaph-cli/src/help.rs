@@ -7,7 +7,9 @@ pub(crate) fn print_help() -> Vec<String> {
     let mut out = Vec::new();
     out.push("spaph - Simple Portable Audio Plugins Host".to_string());
     out.push("Commands:".to_string());
-    out.push("  help [topic|all]              Show this help, a topic, or all commands".to_string());
+    out.push(
+        "  help [topic|all]              Show this help, a topic, or all commands".to_string(),
+    );
     out.push("  quit | exit                   Exit the shell".to_string());
     out.push("  disconnect all|audio|midi     Tear down connections".to_string());
     out.push("  backend list                  List audio backends".to_string());

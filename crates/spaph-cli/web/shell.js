@@ -1,0 +1,354 @@
+// Live spaph shell: pairing, status, audio/MIDI settings, rigs, sessions, scenes and plugins.
+async function shellApi(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    ...opts,
+  });
+  const text = await res.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+  if (!res.ok || !body || body.ok !== true) {
+    const msg = body?.error?.message || body?.error || `HTTP ${res.status}`;
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
+  }
+  return body.data;
+}
+
+function shellApp() {
+  return {
+    tab: 'parameters',
+    loading: false,
+    needsPairing: false,
+    pairCode: '',
+    connected: false,
+    ws: null,
+    version: '',
+    messages: [],
+    nextMessageId: 1,
+    status: { rig: null, scene: null, session: null, audio_output: null, midi_bindings: [] },
+    rigs: [], sessions: [], scenes: [],
+    backends: [], currentBackend: '', sampleRate: null, bufferSize: null,
+    audioOutputs: [], midiInputs: [],
+    defaults: { audio_output: '' },
+    autoConnect: localStorage.getItem('spaph.autoConnect') !== '0',
+    loaded: [], available: [], q: '', favoritesOnly: false,
+
+    async init() {
+      const wanted = new URLSearchParams(location.search).get('tab');
+      if (['parameters', 'plugins', 'session', 'scene'].includes(wanted)) this.tab = wanted;
+      await this.refreshAll();
+      if (!this.needsPairing) this.connectEvents();
+    },
+
+    notify(level, text) {
+      this.messages.unshift({ id: this.nextMessageId++, level, text });
+      if (this.messages.length > 50) this.messages.pop();
+    },
+
+    async pair() {
+      this.loading = true;
+      try {
+        await shellApi('/api/v1/pair', {
+          method: 'POST',
+          body: JSON.stringify({ code: this.pairCode }),
+        });
+        this.pairCode = '';
+        this.needsPairing = false;
+        this.notify('ok', 'Paired');
+        await this.refreshAll();
+        this.connectEvents();
+      } catch (e) {
+        this.notify('error', e.message);
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    async refreshAll() {
+      this.loading = true;
+      try {
+        await Promise.all([
+          this.loadStatus(),
+          this.loadDevices(),
+          this.loadDefaults(),
+          this.loadRigs(),
+          this.loadSessions(),
+          this.loadScenes(),
+          this.loadPlugins(),
+        ]);
+        this.needsPairing = false;
+      } catch (e) {
+        if (e.status === 401) {
+          this.needsPairing = true;
+        } else {
+          this.notify('error', e.message);
+        }
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    // ---- status -----------------------------------------------------------
+    async loadStatus() {
+      this.applyStatus(await shellApi('/api/v1/status'));
+    },
+    applyStatus(s) {
+      if (!s || !('midi_bindings' in s)) return;
+      this.status = s;
+      if (s.version) this.version = s.version;
+    },
+
+    // ---- devices and defaults --------------------------------------------
+    async loadDevices() {
+      const [midi, audio, backends] = await Promise.all([
+        shellApi('/api/v1/midi/inputs'),
+        shellApi('/api/v1/audio/outputs'),
+        shellApi('/api/v1/audio/backends'),
+      ]);
+      this.midiInputs = midi || [];
+      this.audioOutputs = audio || [];
+      this.backends = backends?.backends || [];
+      this.sampleRate = backends?.sample_rate ?? null;
+      this.bufferSize = backends?.buffer_size ?? null;
+      this.currentBackend = (this.backends.find(b => b.in_use) || {}).name || '';
+    },
+    async loadDefaults() {
+      const d = await shellApi('/api/v1/defaults');
+      this.defaults = { audio_output: d.audio_output || '' };
+    },
+    async saveDefaults() {
+      try {
+        const d = await shellApi('/api/v1/defaults', {
+          method: 'PUT',
+          body: JSON.stringify({ audio_output: this.defaults.audio_output || null }),
+        });
+        this.defaults = { audio_output: d.audio_output || '' };
+        await this.loadStatus();
+        this.notify('ok', 'Defaults saved');
+      } catch (e) {
+        this.notify('error', e.message);
+      }
+    },
+    /// midi1 auto-connect needs a real device bound to the bus.
+    midi1Bound() {
+      const bus = this.status.midi_bindings.find(b => b.bus === 'midi1');
+      return !!bus?.device;
+    },
+    setAutoConnect(value) {
+      this.autoConnect = value;
+      localStorage.setItem('spaph.autoConnect', value ? '1' : '0');
+    },
+
+    // ---- MIDI bus bindings ----------------------------------------------
+    async bindMidi(bus, device) {
+      this.loading = true;
+      try {
+        const status = device
+          ? await shellApi('/api/v1/midi/bindings/' + encodeURIComponent(bus), {
+              method: 'PUT',
+              body: JSON.stringify({ device }),
+            })
+          : await shellApi('/api/v1/midi/bindings/' + encodeURIComponent(bus), { method: 'DELETE' });
+        this.applyStatus(status);
+        this.notify('ok', device ? `${bus} bound to ${device}` : `${bus} unbound`);
+      } catch (e) {
+        this.notify('error', e.message);
+        await this.loadStatus();
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    // ---- rigs -------------------------------------------------------------
+    async loadRigs() {
+      this.rigs = await shellApi('/api/v1/rigs');
+    },
+    async applyRig(id) {
+      if (!id) return;
+      this.loading = true;
+      try {
+        const status = await shellApi('/api/v1/rigs/' + encodeURIComponent(id) + '/apply', { method: 'POST' });
+        this.applyStatus(status);
+        this.notify('ok', `Rig “${status.rig?.name || id}” applied`);
+        await Promise.all([this.loadSessions(), this.loadScenes()]);
+      } catch (e) {
+        this.notify('error', e.message);
+        await this.loadStatus();
+      } finally {
+        this.loading = false;
+      }
+    },
+    async saveRig() {
+      const name = (prompt('Rig name') || '').trim();
+      if (!name) return;
+      try {
+        const r = await shellApi('/api/v1/rigs', { method: 'POST', body: JSON.stringify({ name }) });
+        this.notify('ok', `Rig “${r.rig?.name || name}” saved`);
+        await this.loadRigs();
+      } catch (e) {
+        this.notify('error', e.message);
+      }
+    },
+
+    // ---- sessions ---------------------------------------------------------
+    async loadSessions() {
+      this.sessions = await shellApi('/api/v1/sessions');
+    },
+    async loadSession(s) {
+      if (!s.loadable) return;
+      this.loading = true;
+      try {
+        const status = await shellApi('/api/v1/sessions/' + encodeURIComponent(s.id) + '/load', { method: 'POST' });
+        this.applyStatus(status);
+        this.notify('ok', `Session “${s.name}” loaded`);
+        await this.loadLoaded();
+      } catch (e) {
+        this.notify('error', e.message);
+      } finally {
+        this.loading = false;
+      }
+    },
+    async saveSession() {
+      const name = (prompt('Session name') || '').trim();
+      if (!name) return;
+      try {
+        const r = await shellApi('/api/v1/sessions/save', {
+          method: 'POST',
+          body: JSON.stringify({ name }),
+        });
+        this.notify(r.warnings?.length ? 'warn' : 'ok', `Session saved: ${r.saved}`);
+        await this.loadSessions();
+      } catch (e) {
+        this.notify('error', e.message);
+      }
+    },
+
+    // ---- scenes -----------------------------------------------------------
+    async loadScenes() {
+      this.scenes = await shellApi('/api/v1/scenes');
+    },
+    async startScene(sc) {
+      this.loading = true;
+      try {
+        const status = await shellApi('/api/v1/scenes/' + encodeURIComponent(sc.id) + '/start', { method: 'POST' });
+        this.applyStatus(status);
+        this.notify('ok', `Scene “${sc.name}” started`);
+        await Promise.all([this.loadSessions(), this.loadLoaded()]);
+      } catch (e) {
+        this.notify('error', e.message);
+      } finally {
+        this.loading = false;
+      }
+    },
+    async endScene() {
+      this.loading = true;
+      try {
+        const status = await shellApi('/api/v1/scenes/end', { method: 'POST' });
+        this.applyStatus(status);
+        this.notify('ok', 'Scene ended');
+        await Promise.all([this.loadSessions(), this.loadLoaded()]);
+      } catch (e) {
+        this.notify('error', e.message);
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    // ---- plugins ----------------------------------------------------------
+    async loadPlugins() {
+      await Promise.all([this.loadLoaded(), this.loadAvailable()]);
+    },
+    async loadLoaded() {
+      this.loaded = await shellApi('/api/v1/plugins/loaded');
+    },
+    async loadAvailable() {
+      const params = new URLSearchParams();
+      if (this.q) params.set('q', this.q);
+      if (this.favoritesOnly) params.set('favorite', '1');
+      this.available = await shellApi('/api/v1/plugins/available' + (params.toString() ? '?' + params : ''));
+    },
+    async toggleFavorite(p) {
+      try {
+        if (p.favorite) {
+          await shellApi('/api/v1/favorites/' + encodeURIComponent(p.plugin_id), { method: 'DELETE' });
+        } else {
+          await shellApi('/api/v1/favorites', {
+            method: 'POST',
+            body: JSON.stringify({ plugin_id: p.plugin_id }),
+          });
+        }
+        await this.loadAvailable();
+      } catch (e) {
+        this.notify('error', e.message);
+      }
+    },
+    async loadPlugin(p) {
+      this.loading = true;
+      try {
+        const auto = this.autoConnect && this.midi1Bound();
+        const data = await shellApi('/api/v1/plugins/load', {
+          method: 'POST',
+          body: JSON.stringify({ plugin_id: p.plugin_id, auto_connect: auto }),
+        });
+        for (const warning of data?.auto_connect?.warnings || []) this.notify('warn', warning);
+        if (data?.plugin && !data.plugin.audio_armed && auto) {
+          this.notify('warn', `Loaded ${data.plugin.name}, but it is not armed. Check audio output.`);
+        } else {
+          this.notify('ok', `Plugin “${data?.plugin?.name || p.name}” loaded${auto ? ' and auto-connected' : ''}`);
+        }
+        await this.loadLoaded();
+      } catch (e) {
+        this.notify('error', e.message);
+      } finally {
+        this.loading = false;
+      }
+    },
+    async unloadPlugin(p) {
+      this.loading = true;
+      try {
+        await shellApi('/api/v1/plugins/' + encodeURIComponent(p.id), { method: 'DELETE' });
+        this.notify('ok', `Plugin “${p.alias || p.name}” unloaded`);
+        await this.loadLoaded();
+      } catch (e) {
+        this.notify('error', e.message);
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    // ---- live events ------------------------------------------------------
+    async reloadCatalogs() {
+      try {
+        await Promise.all([this.loadRigs(), this.loadSessions(), this.loadScenes()]);
+      } catch (e) {
+        this.notify('error', e.message);
+      }
+    },
+    connectEvents() {
+      if (this.ws) return;
+      const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+      const ws = new WebSocket(proto + location.host + '/api/v1/events');
+      this.ws = ws;
+      ws.onopen = () => { this.connected = true; };
+      ws.onmessage = (e) => {
+        let msg;
+        try { msg = JSON.parse(e.data); } catch { return; }
+        if (msg.type === 'status.changed') {
+          this.applyStatus(msg.data);
+          this.reloadCatalogs();
+        } else if (msg.type === 'defaults.changed') {
+          this.defaults = { audio_output: msg.data.audio_output || '' };
+        } else if (msg.type === 'plugin.loaded' || msg.type === 'plugin.unloaded') {
+          this.loadLoaded().catch(err => this.notify('error', err.message));
+        }
+      };
+      ws.onclose = () => {
+        this.connected = false;
+        this.ws = null;
+        if (!this.needsPairing) setTimeout(() => this.connectEvents(), 3000);
+      };
+    },
+  };
+}

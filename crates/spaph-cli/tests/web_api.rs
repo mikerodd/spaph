@@ -23,7 +23,7 @@ fn write_config(dir: &PathBuf) {
         "plugin_dirs": [],
         "script_dirs": [dir.join("scripts").display().to_string()],
         "scene_dirs": [dir.join("scenes").display().to_string()],
-        "defaults": {"midi_input": null, "audio_output": null}
+        "defaults": {"audio_output": null}
     });
     let config_dir = dir.join("config");
     fs::create_dir_all(&config_dir).unwrap();
@@ -130,9 +130,10 @@ async fn spawn_web_pairing(dir: &PathBuf, port: u16) -> (ChildGuard, String) {
             }
         }
     });
-    let code = tokio::task::spawn_blocking(move || code_rx.recv().expect("pairing code not printed"))
-        .await
-        .unwrap();
+    let code =
+        tokio::task::spawn_blocking(move || code_rx.recv().expect("pairing code not printed"))
+            .await
+            .unwrap();
     for _ in 0..100 {
         if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
             return (ChildGuard(child), code);
@@ -256,7 +257,10 @@ async fn scripts_and_scenes_catalog_contract() {
     assert_eq!(v["data"]["session"]["name"], "Warmup");
 
     let v: Value = client
-        .post(format!("http://127.0.0.1:18194/api/v1/rigs/{}/apply", rig_id))
+        .post(format!(
+            "http://127.0.0.1:18194/api/v1/rigs/{}/apply",
+            rig_id
+        ))
         .send()
         .await
         .unwrap()
@@ -304,6 +308,107 @@ async fn scripts_and_scenes_catalog_contract() {
         .unwrap();
     assert_eq!(v["ok"], true);
     assert!(v["data"]["scene"].is_null());
+}
+
+#[tokio::test]
+async fn audio_midi_and_rig_endpoints_contract() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("settings");
+    write_config(&dir);
+    write_index(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("scripts").join("home.spaph"),
+        "# spaph: kind=rig\n# spaph: name=Home\n",
+    )
+    .unwrap();
+    let _child = spawn_web(&dir, 18195).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18195/api/v1";
+
+    let v: Value = client
+        .get(format!("{}/audio/backends", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert!(!v["data"]["backends"].as_array().unwrap().is_empty());
+    assert!(v["data"]["sample_rate"].as_u64().unwrap() > 0);
+    assert!(v["data"]["buffer_size"].as_u64().unwrap() > 0);
+
+    let v: Value = client
+        .get(format!("{}/midi/bindings", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"][0]["bus"], "midi1");
+
+    let v: Value = client
+        .put(format!("{}/midi/bindings/midi99", base))
+        .json(&json!({"device": "nope"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], false, "unknown bus is rejected");
+
+    let v: Value = client
+        .delete(format!("{}/midi/bindings/midi1", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+
+    let v: Value = client
+        .get(format!("{}/rigs", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"].as_array().unwrap().len(), 1);
+    assert_eq!(v["data"][0]["name"], "Home");
+
+    let v: Value = client
+        .post(format!("{}/rigs", base))
+        .json(&json!({"name": "Gig"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["rig"]["name"], "Gig");
+    let saved = dir.join("scripts").join("gig.spaph");
+    let text = std::fs::read_to_string(saved).unwrap();
+    assert!(text.contains("# spaph: kind=rig"));
+    assert!(text.contains("# spaph: name=Gig"));
+
+    let v: Value = client
+        .post(format!("{}/sessions/save", base))
+        .json(&json!({"name": "bad:name"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], false, "invalid session name is rejected");
 }
 
 #[tokio::test]
@@ -379,21 +484,16 @@ async fn defaults_and_available_contract() {
         .await
         .unwrap();
     assert_eq!(v["ok"], true);
-    assert!(v["data"]["midi_input"].is_null());
+    assert!(v["data"].get("midi_input").is_none());
     assert!(v["data"]["audio_output"].is_null());
 
-    let v: Value = client
+    let res = client
         .put("http://127.0.0.1:18190/api/v1/defaults")
-        .json(&json!({"midi_input":"M1","audio_output":null}))
+        .json(&json!({"midi_input":"M1"}))
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert_eq!(v["ok"], true);
-    assert_eq!(v["data"]["midi_input"], "M1");
-    assert!(v["data"]["audio_output"].is_null());
+    assert!(res.status().is_client_error(), "midi_input was removed from the API");
 
     let v: Value = client
         .get("http://127.0.0.1:18190/api/v1/plugins/available")
@@ -519,16 +619,17 @@ async fn serves_web_client_static_files() {
     assert!(aux.contains("components.registration"));
 
     let shell = client
-        .get("http://127.0.0.1:18192/shell.html")
+        .get("http://127.0.0.1:18192/shell.js")
         .send()
         .await
         .unwrap()
         .text()
         .await
         .unwrap();
-    assert!(shell.contains(">Parameters<"));
-    assert!(shell.contains(">Session<"));
-    assert!(shell.contains(">Scene<"));
-    assert!(shell.contains("aria-label=\"Messages\""));
-    assert!(shell.contains("/vendor/aux-widgets/src/index.sideeffects.js"));
+    assert!(shell.contains("function shellApp"));
+    assert!(shell.contains("/api/v1/status"));
+    assert!(html.contains(">Parameters<"));
+    assert!(html.contains(">Session<"));
+    assert!(html.contains(">Scene<"));
+    assert!(html.contains("aria-label=\"Messages\""));
 }

@@ -94,10 +94,7 @@ impl PluginManager {
         }
     }
 
-    pub fn set_link_listener(
-        &mut self,
-        listener: impl Fn(&[(u32, u32)]) + Send + Sync + 'static,
-    ) {
+    pub fn set_link_listener(&mut self, listener: impl Fn(&[(u32, u32)]) + Send + Sync + 'static) {
         self.link_listener = Some(std::sync::Arc::new(listener));
     }
 
@@ -295,23 +292,29 @@ impl PluginManager {
     }
 
     pub fn list_armed(&self) -> Vec<PluginSummary> {
-        self.list().into_iter().filter(|p| {
-            self.plugins
-                .iter()
-                .find(|lp| lp.id == p.id)
-                .map(|lp| lp.armed)
-                .unwrap_or(false)
-        }).collect()
+        self.list()
+            .into_iter()
+            .filter(|p| {
+                self.plugins
+                    .iter()
+                    .find(|lp| lp.id == p.id)
+                    .map(|lp| lp.armed)
+                    .unwrap_or(false)
+            })
+            .collect()
     }
 
     pub fn list_pool(&self) -> Vec<PluginSummary> {
-        self.list().into_iter().filter(|p| {
-            self.plugins
-                .iter()
-                .find(|lp| lp.id == p.id)
-                .map(|lp| !lp.armed)
-                .unwrap_or(false)
-        }).collect()
+        self.list()
+            .into_iter()
+            .filter(|p| {
+                self.plugins
+                    .iter()
+                    .find(|lp| lp.id == p.id)
+                    .map(|lp| !lp.armed)
+                    .unwrap_or(false)
+            })
+            .collect()
     }
 
     fn position_of(&self, id: u32) -> Option<usize> {
@@ -611,10 +614,13 @@ mod tests {
         assert!(mgr.ready(id).is_ok());
         let p = mgr.list().into_iter().find(|p| p.id == id).unwrap();
         assert!(!p.armed);
-        assert_eq!(mgr.pool_count(&PluginIdentity {
-            path: PathBuf::from("/mock"),
-            class_id: None,
-        }), 1);
+        assert_eq!(
+            mgr.pool_count(&PluginIdentity {
+                path: PathBuf::from("/mock"),
+                class_id: None,
+            }),
+            1
+        );
     }
 
     #[test]
@@ -626,10 +632,13 @@ mod tests {
         let p = mgr.list().into_iter().find(|p| p.id == id).unwrap();
         assert!(p.armed);
         assert_eq!(p.alias.as_deref(), Some("synth"));
-        assert_eq!(mgr.pool_count(&PluginIdentity {
-            path: PathBuf::from("/mock"),
-            class_id: None,
-        }), 0);
+        assert_eq!(
+            mgr.pool_count(&PluginIdentity {
+                path: PathBuf::from("/mock"),
+                class_id: None,
+            }),
+            0
+        );
     }
 
     #[test]

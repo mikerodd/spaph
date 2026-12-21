@@ -10,7 +10,7 @@ use axum::{
     },
     middleware::from_fn,
     response::IntoResponse,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -125,6 +125,8 @@ async fn list_available(Query(q): Query<AvailableQuery>) -> impl IntoResponse {
 struct LoadReq {
     plugin_id: String,
     alias: Option<String>,
+    #[serde(default)]
+    auto_connect: bool,
 }
 
 async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
@@ -142,6 +144,7 @@ async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
         .map(|s| s.to_string());
     let requested_id = req.plugin_id.clone();
     let alias = req.alias.clone();
+    let auto_connect = req.auto_connect;
     // Load on the console thread, exactly like `plugin load`, so the instance and its later
     // editor window share the thread they expect.
     let result = on_console(move || {
@@ -151,8 +154,12 @@ async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
             alias.as_deref(),
         )
         .map_err(|e| e.to_string())?;
-        // Web loads auto-connect defaults, like `plugin load ... auto`.
-        let _ = spaph_app::connect_defaults(info.id);
+        // Auto-connect is opt-in from the web client (checkbox in the Plugins tab).
+        let connections = if auto_connect {
+            Some(spaph_app::connect_auto(info.id))
+        } else {
+            None
+        };
         crate::plugin::apply_editor_action(info.editor);
         crate::console::pump_editors();
         let view = spaph_app::plugin_view(info.id)
@@ -162,14 +169,26 @@ async fn load_plugin(Json(req): Json<LoadReq>) -> impl IntoResponse {
         if let Value::Object(ref mut m) = obj {
             m.insert("plugin_id".into(), Value::String(requested_id));
         }
-        Ok(obj)
+        let auto = connections.map(|c| {
+            let warnings: Vec<String> = c
+                .diagnostics
+                .into_iter()
+                .map(|(message, _failed)| message)
+                .collect();
+            json!({ "lines": c.lines, "warnings": warnings })
+        });
+        Ok((obj, auto))
     })
     .await;
     match result {
-        Ok(obj) => {
+        Ok((obj, auto)) => {
             emit_event("plugin.loaded", obj.clone());
             emit_event("status.changed", status_json());
-            ok(json!({"plugin": obj}))
+            let mut data = json!({ "plugin": obj });
+            if let Some(auto) = auto {
+                data["auto_connect"] = auto;
+            }
+            ok(data)
         }
         Err(e) => bad_request(e),
     }
@@ -316,15 +335,71 @@ async fn audio_outputs() -> impl IntoResponse {
     }
 }
 
+/// Compiled-in audio backends plus the startup-only stream settings.
+async fn audio_backends() -> impl IntoResponse {
+    let backends: Vec<Value> = spaph_audio::backend_list()
+        .into_iter()
+        .map(|(name, available, in_use)| {
+            json!({"name": name, "available": available, "in_use": in_use})
+        })
+        .collect();
+    ok(json!({
+        "backends": backends,
+        "sample_rate": spaph_audio::get_sample_rate(),
+        "buffer_size": spaph_audio::get_buffer_size(),
+        "output": spaph_app::audio_output_name(),
+    }))
+}
+
+async fn list_midi_bindings() -> impl IntoResponse {
+    let bindings: Vec<Value> = spaph_app::midi_bindings()
+        .into_iter()
+        .map(|b| json!({"bus": b.bus, "device": b.device}))
+        .collect();
+    ok(json!(bindings))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MidiBindReq {
+    device: String,
+}
+
+async fn bind_midi(Path(bus): Path<String>, Json(req): Json<MidiBindReq>) -> impl IntoResponse {
+    match on_console(move || spaph_app::bind_midi_bus(&bus, &req.device)).await {
+        Ok(()) => {
+            let status = status_json();
+            emit_event("status.changed", status.clone());
+            ok_status(status)
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn unbind_midi(Path(bus): Path<String>) -> impl IntoResponse {
+    match on_console(move || {
+        spaph_app::unbind_midi_bus(&bus);
+        Ok(())
+    })
+    .await
+    {
+        Ok(()) => {
+            let status = status_json();
+            emit_event("status.changed", status.clone());
+            ok_status(status)
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
 async fn get_defaults() -> impl IntoResponse {
     let d = spaph_app::defaults();
-    ok(json!({"midi_input": d.midi_input, "audio_output": d.audio_output}))
+    ok(json!({ "audio_output": d.audio_output }))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DefaultsReq {
-    midi_input: Option<String>,
     audio_output: Option<String>,
 }
 
@@ -345,9 +420,9 @@ async fn put_defaults(Json(req): Json<DefaultsReq>) -> impl IntoResponse {
             return bad_request(e);
         }
     }
-    // Only midi_input and audio_output may be changed via API.
-    let data = match spaph_app::set_defaults(req.midi_input, req.audio_output) {
-        Ok(d) => json!({"midi_input": d.midi_input, "audio_output": d.audio_output}),
+    // Only audio_output may be changed via API.
+    let data = match spaph_app::set_defaults(req.audio_output) {
+        Ok(d) => json!({ "audio_output": d.audio_output }),
         Err(spaph_types::SpaphError::Config(e)) => return internal(e),
         Err(e) => return internal(e),
     };
@@ -427,7 +502,9 @@ async fn list_scripts(Query(query): Query<ScriptsQuery>) -> impl IntoResponse {
             .collect(),
         None => scripts.iter().collect(),
     };
-    ok(json!(filtered.iter().map(|s| script_json(s)).collect::<Vec<_>>()))
+    ok(json!(
+        filtered.iter().map(|s| script_json(s)).collect::<Vec<_>>()
+    ))
 }
 
 async fn list_scenes() -> impl IntoResponse {
@@ -449,6 +526,7 @@ fn session_entry_json(session: &spaph_app::SessionEntry) -> Value {
 fn status_json() -> Value {
     let perf = spaph_app::performance();
     json!({
+        "version": env!("CARGO_PKG_VERSION"),
         "rig": perf.rig().as_ref().map(script_json),
         "scene": perf.scene().as_ref().map(scene_json),
         "session": perf.session().as_ref().map(session_entry_json),
@@ -507,10 +585,12 @@ async fn get_status() -> impl IntoResponse {
 }
 
 async fn list_sessions() -> impl IntoResponse {
-    ok(json!(spaph_app::session_catalog()
-        .iter()
-        .map(session_entry_json)
-        .collect::<Vec<_>>()))
+    ok(json!(
+        spaph_app::session_catalog()
+            .iter()
+            .map(session_entry_json)
+            .collect::<Vec<_>>()
+    ))
 }
 
 async fn load_session(Path(id): Path<String>) -> impl IntoResponse {
@@ -554,6 +634,62 @@ async fn apply_rig(Path(id): Path<String>) -> impl IntoResponse {
     }
 }
 
+async fn list_rigs() -> impl IntoResponse {
+    ok(json!(
+        spaph_app::rig_catalog()
+            .iter()
+            .map(script_json)
+            .collect::<Vec<_>>()
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveRigReq {
+    name: String,
+}
+
+async fn save_rig(Json(req): Json<SaveRigReq>) -> impl IntoResponse {
+    match spaph_app::save_rig(&req.name) {
+        Ok(path) => {
+            let saved = spaph_app::rig_catalog()
+                .into_iter()
+                .find(|r| r.path == path);
+            match saved {
+                Some(rig) => ok(json!({ "rig": script_json(&rig) })),
+                None => ok(json!({ "saved": true })),
+            }
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveSessionReq {
+    name: String,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+async fn save_session(Json(req): Json<SaveSessionReq>) -> impl IntoResponse {
+    if let Err(e) = spaph_app::validate_session_name(std::path::Path::new(&req.name)) {
+        return bad_request(e.to_string());
+    }
+    let path = crate::resolve_against_working_dir(std::path::Path::new(&req.name));
+    let overwrite = req.overwrite;
+    match on_console(move || spaph_app::save_session(&path, overwrite).map_err(|e| e.to_string()))
+        .await
+    {
+        Ok(report) => ok(json!({
+            "saved": report.saved.to_string_lossy(),
+            "zip": report.zip,
+            "warnings": report.warnings,
+        })),
+        Err(e) => bad_request(e),
+    }
+}
+
 async fn ws_events(ws: WebSocketUpgrade, State(state): State<WebState>) -> impl IntoResponse {
     ws.on_upgrade(|socket| handle_ws(socket, state))
 }
@@ -579,7 +715,6 @@ async fn handle_ws(mut socket: WebSocket, state: WebState) {
     }
 }
 
-
 /// Protected API routes, with the session guard applied.
 pub(super) fn protected_routes() -> Router<WebState> {
     Router::new()
@@ -590,7 +725,10 @@ pub(super) fn protected_routes() -> Router<WebState> {
         .route("/favorites", get(get_favorites).post(add_favorite))
         .route("/favorites/{plugin_id}", delete(remove_favorite))
         .route("/midi/inputs", get(midi_inputs))
+        .route("/midi/bindings", get(list_midi_bindings))
+        .route("/midi/bindings/{bus}", put(bind_midi).delete(unbind_midi))
         .route("/audio/outputs", get(audio_outputs))
+        .route("/audio/backends", get(audio_backends))
         .route("/defaults", get(get_defaults).put(put_defaults))
         .route("/kinds", get(list_kinds))
         .route("/scripts", get(list_scripts))
@@ -599,7 +737,9 @@ pub(super) fn protected_routes() -> Router<WebState> {
         .route("/scenes/{id}", get(get_scene))
         .route("/scenes/{id}/start", post(start_scene))
         .route("/sessions", get(list_sessions))
+        .route("/sessions/save", post(save_session))
         .route("/sessions/{id}/load", post(load_session))
+        .route("/rigs", get(list_rigs).post(save_rig))
         .route("/rigs/{id}/apply", post(apply_rig))
         .route("/status", get(get_status))
         .route("/events", get(ws_events))

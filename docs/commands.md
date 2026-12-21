@@ -39,7 +39,7 @@ prompt, in scripts (`*.spaph`), and over OSC (`/spaph/command`).
 
 | Command | Description |
 |---|---|
-| `plugin load <path>[,<class>] [as <name>] [auto]` | Load a plugin. Optional class id after a comma, optional alias, optional auto-connect of defaults. |
+| `plugin load <path>[,<class>] [as <name>] [auto]` | Load a plugin. Optional class id after a comma, optional alias, optional auto-connect to the current audio output and `midi1`. |
 | `plugin classes <path>` | List classes contained in a VST3 bundle. |
 | `plugin scan` | Scan `plugin_dirs` and rebuild `plugin-index.json`, stored in `state` subdirectory. |
 | `plugin list` | List loaded plugins. |

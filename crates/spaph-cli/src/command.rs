@@ -151,4 +151,3 @@ pub(crate) fn report_error(e: CommandError) {
         eprintln!("{}", e.message);
     }
 }
-

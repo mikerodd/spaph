@@ -3,9 +3,9 @@
 //! These functions coordinate the plugin manager with the audio graph and MIDI
 //! router. Editor windows stay in `spaph-cli`.
 
-use crate::midi::connect_midi;
-use crate::{EditorAction, config, manager, midi_router, plugin_index_path};
+use crate::midi::{connect_midi, midi_bindings};
 use crate::plugins::PluginIdentity;
+use crate::{EditorAction, connect_plugin_to_audio, manager, midi_router, plugin_index_path};
 use spaph_midi_router::RouteFilter;
 use spaph_types::{MidiEventFilter, PluginFormat, Result, SpaphError};
 use std::path::{Path, PathBuf};
@@ -190,50 +190,50 @@ pub struct DefaultConnections {
     pub diagnostics: Vec<(String, bool)>,
 }
 
-/// Apply `defaults.midi_input` and `defaults.audio_output` to a freshly loaded plugin.
-pub fn connect_defaults(id: u32) -> DefaultConnections {
+/// Virtual MIDI bus used by auto-connect.
+pub const AUTO_MIDI_BUS: &str = "midi1";
+
+/// Connect a freshly loaded plugin to `midi1` (when it is bound to a device)
+/// and to the current audio output.
+pub fn connect_auto(id: u32) -> DefaultConnections {
     let mut out = DefaultConnections::default();
-    let Ok(cfg) = config().read() else {
-        return out;
-    };
-    if let Some(port) = &cfg.defaults.midi_input {
-        let report = connect_midi(
-            port.clone(),
-            id,
-            None,
-            None,
-            MidiEventFilter::All,
-            None,
-        );
-        out.lines.extend(report.lines);
-        if let Some(warning) = report.warning {
-            out.diagnostics.push((warning, false));
-        }
-        if let Some(error) = report.error {
-            out.diagnostics.push((error, true));
-        }
-        out.lines.push(format!("  midi: connected to {}", port));
-    }
-    if let Some(dev) = &cfg.defaults.audio_output {
-        let devs = spaph_audio::list_devices().unwrap_or_default();
-        let idx = devs.iter().position(|d| d == dev);
-        let mgr = manager().lock().unwrap();
-        let inst = mgr.get_instance(id);
-        let q = mgr.get_midi_queue(id);
-        let gain = mgr.get_gain_handle(id);
-        drop(mgr);
-        if let (Some(inst), Some(q), Some(gain)) = (inst, q, gain) {
-            let _ = spaph_audio::set_output_device(idx);
-            if spaph_audio::arm(id, inst, gain, q).is_ok() {
-                let name = spaph_audio::device_name(idx).unwrap_or_else(|| dev.clone());
-                out.lines.push(format!("  audio: connected to {}", name));
-            } else {
-                out.diagnostics.push((
-                    format!("warning: failed to arm audio for default device {}", dev),
-                    false,
-                ));
+    let bound = midi_bindings()
+        .into_iter()
+        .find(|b| b.bus == AUTO_MIDI_BUS)
+        .and_then(|b| b.device);
+    match bound {
+        Some(device) => {
+            let report = connect_midi(
+                AUTO_MIDI_BUS.to_string(),
+                id,
+                None,
+                None,
+                MidiEventFilter::All,
+                None,
+            );
+            out.lines.extend(report.lines);
+            if let Some(warning) = report.warning {
+                out.diagnostics.push((warning, false));
             }
+            if let Some(error) = report.error {
+                out.diagnostics.push((error, true));
+            }
+            out.lines
+                .push(format!("  midi: {} via {}", AUTO_MIDI_BUS, device));
         }
+        None => out.diagnostics.push((
+            format!(
+                "warning: {} is not bound to a MIDI device; MIDI not connected",
+                AUTO_MIDI_BUS
+            ),
+            false,
+        )),
+    }
+    match connect_plugin_to_audio(id) {
+        Ok(name) => out.lines.push(format!("  audio: connected to {}", name)),
+        Err(e) => out
+            .diagnostics
+            .push((format!("warning: audio not connected: {}", e), false)),
     }
     out
 }
@@ -318,10 +318,11 @@ pub fn load_plugin(
         };
 
     tracing::info!("load: calling plugin loader for {}", path.display());
-    let id = manager()
-        .lock()
-        .unwrap()
-        .load_as_with_class(&path, alias, class_id.as_deref(), true)?;
+    let id =
+        manager()
+            .lock()
+            .unwrap()
+            .load_as_with_class(&path, alias, class_id.as_deref(), true)?;
     tracing::info!("load: plugin registered as #{}", id);
     let summary = manager()
         .lock()
@@ -394,6 +395,22 @@ mod tests {
         assert!(toggle_plugin(9999, "ready").is_err());
         assert!(toggle_plugin(9999, "armed").is_err());
     }
+
+    #[test]
+    fn connect_auto_without_midi1_binding_skips_midi() {
+        // Tests start with no real device bound to midi1.
+        let out = connect_auto(9999);
+        assert!(
+            out.lines.iter().all(|line| !line.contains("midi:")),
+            "no MIDI route without a bound device"
+        );
+        assert!(
+            out.diagnostics
+                .iter()
+                .any(|(message, failed)| message.contains("midi1") && !*failed),
+            "a non-fatal warning explains the skipped MIDI connection"
+        );
+    }
 }
 
 /// Ids of plugins currently armed (in service, not pooled).
@@ -410,7 +427,13 @@ pub fn armed_ids() -> Vec<u32> {
 
 /// Ids of every loaded plugin, armed or pooled.
 pub fn all_ids() -> Vec<u32> {
-    manager().lock().unwrap().list().iter().map(|p| p.id).collect()
+    manager()
+        .lock()
+        .unwrap()
+        .list()
+        .iter()
+        .map(|p| p.id)
+        .collect()
 }
 
 /// Reset the id counter when no plugins remain (after `plugin unload all`).

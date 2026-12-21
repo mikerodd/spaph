@@ -81,7 +81,10 @@ Scripts come from `script_dirs`; scenes come from `scene_dirs` and match
 |---|---|---|---|
 | GET | `/api/v1/status` | - | active rig/scene/session, audio output, MIDI bindings |
 | GET | `/api/v1/sessions` | - | session catalog with `scenes`, `loadable`, `reason` |
+| POST | `/api/v1/sessions/save` | `{ "name": "set1", "overwrite": false }` | `{ "saved": "...", "zip": false, "warnings": [] }` |
 | POST | `/api/v1/sessions/{id}/load` | - | updated status |
+| GET | `/api/v1/rigs` | - | rig scripts, same shape as `/scripts?kind=rig` |
+| POST | `/api/v1/rigs` | `{ "name": "Gig" }` | `{ "rig": <script> }` of the created rig script |
 | POST | `/api/v1/rigs/{id}/apply` | - | updated status |
 | POST | `/api/v1/scenes/{id}/start` | - | updated status |
 | POST | `/api/v1/scenes/end` | - | updated status |
@@ -89,20 +92,32 @@ Scripts come from `script_dirs`; scenes come from `scene_dirs` and match
 A session outside the active scene is listed with `loadable:false` and loading it returns `409`.
 A rig script runs normally; if it fails, the rig snapshot (MIDI bindings, audio output,
 master gain, transpose) is restored before the error is returned.
+`POST /rigs` writes a `kind=rig` script with the current `midi device` bindings (and the
+selected audio output, when one is set) into the first `script_dirs` entry, anchored to the
+working directory; the name is slugified and an existing file is never overwritten.
+`POST /sessions/save` resolves the name against the working directory, like the CLI.
 
 ### Devices / defaults
 
 | Method | Path | Request | `data` |
 |---|---|---|---|
 | GET | `/api/v1/midi/inputs` | - | `["MIDI port", ...]` |
+| GET | `/api/v1/midi/bindings` | - | `[{ "bus": "midi1", "device": "..." }, ...]` |
+| PUT | `/api/v1/midi/bindings/{bus}` | `{ "device": "MIDI port" }` | updated status |
+| DELETE | `/api/v1/midi/bindings/{bus}` | - | updated status |
 | GET | `/api/v1/audio/outputs` | - | `["Audio device", ...]` |
-| GET | `/api/v1/defaults` | - | `{ "midi_input": string|null, "audio_output": string|null }` |
-| PUT | `/api/v1/defaults` | `{ "midi_input": string|null, "audio_output": string|null }` | same defaults object |
+| GET | `/api/v1/audio/backends` | - | `{ "backends": [{ "name": "alsa", "available": true, "in_use": true }], "sample_rate": 48000, "buffer_size": 128, "output": "..." }` |
+| GET | `/api/v1/defaults` | - | `{ "audio_output": string|null }` |
+| PUT | `/api/v1/defaults` | `{ "audio_output": string|null }` | same defaults object |
 
 Defaults constraints:
-- Only `midi_input` and `audio_output` are accepted (unknown fields rejected).
-- `midi_input` is a MIDI port name. MIDI channel is assumed **all** for now.
+- Only `audio_output` is accepted (unknown fields rejected, including the removed `midi_input`).
 - Defaults apply on next plugin load; existing loaded plugins are not retroactively reconnected.
+
+Audio backend, sample rate and buffer size are startup settings and are read-only over the
+API: they are reported by `/audio/backends` but cannot be changed while the stream runs.
+`audio_output` (the output device) is the one audio setting that can change live.
+MIDI bus binding changes run on the console thread and emit `status.changed`.
 
 ### Plugins
 
@@ -110,7 +125,7 @@ Defaults constraints:
 |---|---|---|---|
 | GET | `/api/v1/plugins/available?q=&favorite=` | query params | available plugin array |
 | GET | `/api/v1/plugins/loaded` | - | loaded plugin array |
-| POST | `/api/v1/plugins/load` | `{ "plugin_id": "...", "alias"?: "..." }` | `{ "plugin": <loaded plugin> }` |
+| POST | `/api/v1/plugins/load` | `{ "plugin_id": "...", "alias"?: "...", "auto_connect"?: false }` | `{ "plugin": <loaded plugin>, "auto_connect"?: { "lines": [...], "warnings": [...] } }` |
 | DELETE | `/api/v1/plugins/{id}` | runtime instance id | `{ "id": number, "unloaded": true }` |
 
 Available plugin item:
@@ -152,8 +167,11 @@ Loaded plugin item:
 
 Load behavior:
 - Resolves `plugin_id` server-side via plugin index; client never sends filesystem path.
-- Uses existing load path and auto-connects configured defaults.
-- If defaults are missing, load may succeed but `audio_armed`/connections reflect disconnected state.
+- `auto_connect` defaults to `false`: the plugin is loaded without audio or MIDI connections.
+- With `auto_connect: true`, the plugin is armed on the current audio output and connected to
+  the `midi1` virtual bus when that bus is bound to a real device. The response's
+  `auto_connect.warnings` reports skipped or failed connections.
+- The CLI equivalent is `plugin load <path> auto`.
 
 ### Favorites
 

@@ -20,9 +20,8 @@ function spaphApp() {
     loading: false,
     error: '',
     defaultsMsg: '',
-    midiInputs: [],
     audioOutputs: [],
-    defaults: { midi_input: null, audio_output: null },
+    defaults: { audio_output: null },
     available: [],
     loaded: [],
     q: '',
@@ -55,21 +54,19 @@ function spaphApp() {
     },
 
     async loadDevices() {
-      const [midi, audio] = await Promise.all([api('/api/v1/midi/inputs'), api('/api/v1/audio/outputs')]);
-      this.midiInputs = midi || []; this.audioOutputs = audio || [];
+      this.audioOutputs = await api('/api/v1/audio/outputs') || [];
     },
     async loadDefaults() {
       const d = await api('/api/v1/defaults');
-      this.defaults = { midi_input: d.midi_input || '', audio_output: d.audio_output || '' };
+      this.defaults = { audio_output: d.audio_output || '' };
     },
     async saveDefaults() {
       this.loading = true; this.defaultsMsg = ''; this.error = '';
       try {
         const d = await api('/api/v1/defaults', { method: 'PUT', body: JSON.stringify({
-          midi_input: this.defaults.midi_input || null,
           audio_output: this.defaults.audio_output || null,
         })});
-        this.defaults = { midi_input: d.midi_input || '', audio_output: d.audio_output || '' };
+        this.defaults = { audio_output: d.audio_output || '' };
         this.defaultsMsg = 'Saved';
       } catch (e) { this.error = e.message; }
       finally { this.loading = false; }
