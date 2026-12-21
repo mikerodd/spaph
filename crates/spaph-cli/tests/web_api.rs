@@ -517,4 +517,18 @@ async fn serves_web_client_static_files() {
         .await
         .unwrap();
     assert!(aux.contains("components.registration"));
+
+    let shell = client
+        .get("http://127.0.0.1:18192/shell.html")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(shell.contains(">Parameters<"));
+    assert!(shell.contains(">Session<"));
+    assert!(shell.contains(">Scene<"));
+    assert!(shell.contains("aria-label=\"Messages\""));
+    assert!(shell.contains("/vendor/aux-widgets/src/index.sideeffects.js"));
 }

@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>spaph shell proposal</title>
+  <link rel="stylesheet" href="/vendor/aux-widgets/styles/default.css">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1319;
+      --panel: #181f29;
+      --panel-2: #202936;
+      --text: #e8edf4;
+      --muted: #94a2b5;
+      --accent: #f0a33a;
+      --ok: #5fd18c;
+      --warn: #f0c04a;
+      --error: #ef6b6b;
+      --line: #2d3847;
+    }
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at 50% 0%, #1c2633 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      padding: calc(10px + env(safe-area-inset-top)) 10px
+               calc(12px + env(safe-area-inset-bottom));
+    }
+    .shell { max-width: 560px; margin: 0 auto; }
+    header {
+      display: flex; align-items: flex-start; justify-content: space-between;
+      gap: 12px; margin: 2px 2px 10px;
+    }
+    h1 { margin: 0; font-size: 1.2rem; letter-spacing: .02em; }
+    .sub { margin: 2px 0 0; color: var(--muted); font-size: .82rem; }
+    .version {
+      color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
+      padding: 3px 9px; font-size: .72rem; white-space: nowrap;
+    }
+
+    /* Message zone, always above the working area. */
+    .messages { display: grid; gap: 6px; margin-bottom: 10px; }
+    .message {
+      display: flex; align-items: center; gap: 10px;
+      min-height: 42px; padding: 8px 10px; border-radius: 10px;
+      border: 1px solid var(--line); background: var(--panel);
+      font-size: .88rem; line-height: 1.25;
+    }
+    .message span { flex: 1; }
+    .message.info { border-left: 4px solid var(--accent); }
+    .message.ok { border-left: 4px solid var(--ok); }
+    .message.warn { border-left: 4px solid var(--warn); }
+    .message.error { border-left: 4px solid var(--error); }
+    .message.empty { color: var(--muted); border-style: dashed; }
+    .message button {
+      width: 32px; height: 32px; flex: none; border: 0; border-radius: 8px;
+      background: transparent; color: var(--muted); font-size: 1.15rem;
+    }
+
+    /* Tab bar. */
+    nav.tabs {
+      display: flex; gap: 6px; padding: 4px; margin-bottom: 10px;
+      background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    }
+    .tab {
+      flex: 1 1 0; min-height: 44px; padding: 0 6px; border: 0; border-radius: 9px;
+      background: transparent; color: var(--muted); font: inherit; font-weight: 600;
+    }
+    .tab.active { background: var(--accent); color: #171b21; }
+
+    /* Working area. */
+    .panel {
+      min-height: 330px; padding: 14px; border-radius: 14px;
+      border: 1px solid var(--line);
+      background: linear-gradient(180deg, var(--panel-2), var(--panel));
+    }
+    .panel h2 { margin: 0 0 4px; font-size: 1rem; }
+    .panel .hint { margin: 0 0 14px; color: var(--muted); font-size: .84rem; }
+    .empty-state {
+      display: grid; place-items: center; align-content: center; gap: 8px;
+      min-height: 150px; color: var(--muted); text-align: center;
+      border: 1px dashed var(--line); border-radius: 10px; padding: 18px;
+    }
+    .empty-state strong { color: var(--text); font-size: .95rem; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .btn {
+      min-height: 42px; padding: 0 14px; border-radius: 9px;
+      border: 1px solid var(--line); background: var(--panel); color: var(--text);
+      font: inherit;
+    }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #171b21; font-weight: 700; }
+    .cards { display: grid; gap: 8px; margin-top: 12px; }
+    .card {
+      padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+      background: #141a22;
+    }
+    .card .title { font-weight: 600; }
+    .card .meta { color: var(--muted); font-size: .8rem; margin-top: 3px; }
+    .knobs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+    aux-valueknob { width: 100%; height: 120px; }
+    @media (min-width: 420px) {
+      .knobs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body x-data="{ tab: 'parameters', messages: [
+        { id: 1, level: 'info', text: 'Connected to winthian.local:8090' },
+        { id: 2, level: 'ok', text: 'Rig “Home” applied' }
+      ] }">
+  <div class="shell">
+    <header>
+      <div>
+        <h1>spaph</h1>
+        <p class="sub">Simple Portable Audio Plugin Host</p>
+      </div>
+      <span class="version">v0.13.0</span>
+    </header>
+
+    <!-- Message zone -->
+    <section class="messages" aria-live="polite" aria-label="Messages">
+      <template x-for="m in messages" :key="m.id">
+        <div class="message" :class="m.level">
+          <span x-text="m.text"></span>
+          <button type="button" aria-label="Dismiss"
+                  @click="messages = messages.filter(x => x.id !== m.id)">×</button>
+        </div>
+      </template>
+      <template x-if="messages.length === 0">
+        <div class="message empty">No messages</div>
+      </template>
+    </section>
+
+    <!-- Tabs -->
+    <nav class="tabs" aria-label="Main sections">
+      <button class="tab" :class="{ active: tab === 'parameters' }"
+              @click="tab = 'parameters'">Parameters</button>
+      <button class="tab" :class="{ active: tab === 'session' }"
+              @click="tab = 'session'">Session</button>
+      <button class="tab" :class="{ active: tab === 'scene' }"
+              @click="tab = 'scene'">Scene</button>
+    </nav>
+
+    <!-- Working area -->
+    <main>
+      <section class="panel" x-show="tab === 'parameters'">
+        <h2>Parameters</h2>
+        <p class="hint">Controls for the selected plugin.</p>
+        <div class="empty-state">
+          <strong>No plugin selected</strong>
+          <span>Load a session or pick a plugin to show its parameters here.</span>
+        </div>
+        <div class="knobs" aria-hidden="true">
+          <aux-valueknob id="shell-gain" data-label="Gain" data-min="-60" data-max="12" data-value="-6"></aux-valueknob>
+          <aux-valueknob id="shell-mix" data-label="Mix" data-min="0" data-max="100" data-value="40"></aux-valueknob>
+        </div>
+      </section>
+
+      <section class="panel" x-show="tab === 'session'">
+        <h2>Session</h2>
+        <p class="hint">The loaded session and its plugins.</p>
+        <div class="empty-state">
+          <strong>No session loaded</strong>
+          <span>Sessions from the active scene, or any discovered session, appear here.</span>
+        </div>
+        <div class="row">
+          <button class="btn primary">Load session…</button>
+          <button class="btn">Save session</button>
+        </div>
+        <div class="cards">
+          <div class="card">
+            <div class="title">Warmup</div>
+            <div class="meta">Scene: The Spokes · 3 plugins · loadable</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" x-show="tab === 'scene'">
+        <h2>Scene</h2>
+        <p class="hint">A named set of sessions for a gig or rehearsal.</p>
+        <div class="empty-state">
+          <strong>No scene active</strong>
+          <span>Start a scene to preload its plugins and browse its sessions.</span>
+        </div>
+        <div class="cards">
+          <div class="card">
+            <div class="title">The Spokes</div>
+            <div class="meta">12 sessions · rehearsal</div>
+          </div>
+          <div class="card">
+            <div class="title">Les Notes Rebelles</div>
+            <div class="meta">8 sessions · concert</div>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn primary">Start scene</button>
+          <button class="btn">End scene</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/vendor/alpine.min.js" defer></script>
+  <script type="module">
+    import '/vendor/aux-widgets/src/index.sideeffects.js';
+    const setupKnob = id => {
+      const el = document.getElementById(id);
+      const w = el?.auxWidget;
+      if (!w) return;
+      w.set('min', Number(el.dataset.min));
+      w.set('max', Number(el.dataset.max));
+      w.set('value', Number(el.dataset.value));
+      w.set('label', el.dataset.label);
+    };
+    setupKnob('shell-gain');
+    setupKnob('shell-mix');
+  </script>
+</body>
+</html>
