@@ -1,7 +1,7 @@
 //! MIDI route use cases shared by the console, defaults and web API.
 
 use crate::{manager, midi_router};
-use spaph_midi_router::{ConnectError, Connected, RouteSpec};
+use spaph_midi_router::{ConnectError, Connected, RouteFilter, RouteSpec};
 use spaph_types::MidiEventFilter;
 
 /// Outcome of a `midi connect`: output lines plus at most one diagnostic.
@@ -72,6 +72,55 @@ pub fn connect_midi(
 /// Stop every route. Bindings are rig state and are kept.
 pub fn disconnect_all_midi() {
     midi_router().disconnect_all();
+}
+
+/// Stop one route, identified exactly by bus, plugin and channel.
+/// `channel: None` targets the all-channels route.
+pub fn disconnect_midi_route(bus: &str, plugin_id: u32, channel: Option<u8>) -> Result<(), String> {
+    midi_router().disconnect(&RouteFilter {
+        bus: Some(bus.to_string()),
+        plugin_id: Some(plugin_id),
+        channel,
+        channel_exact: true,
+    })
+}
+
+/// Replace the route matching `bus` + `channel`, restoring the old one if the
+/// new route cannot be created.
+pub fn replace_midi_route(
+    bus: String,
+    plugin_id: u32,
+    channel: Option<u8>,
+    note_range: Option<(u8, u8)>,
+    event_filter: MidiEventFilter,
+    transpose: Option<i8>,
+) -> MidiConnectReport {
+    let previous = midi_router()
+        .routes_for(plugin_id)
+        .into_iter()
+        .find(|c| c.port == bus && c.channel == channel);
+    if previous.is_some() {
+        let _ = midi_router().disconnect(&RouteFilter {
+            bus: Some(bus.clone()),
+            plugin_id: Some(plugin_id),
+            channel,
+            channel_exact: true,
+        });
+    }
+    let report = connect_midi(bus, plugin_id, channel, note_range, event_filter, transpose);
+    if report.error.is_some()
+        && let Some(old) = previous
+    {
+        let _ = connect_midi(
+            old.port,
+            plugin_id,
+            old.channel,
+            old.note_range,
+            old.event_filter,
+            old.transpose,
+        );
+    }
+    report
 }
 
 #[cfg(test)]

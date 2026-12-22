@@ -400,6 +400,33 @@ async fn audio_midi_and_rig_endpoints_contract() {
     assert!(text.contains("# spaph: kind=rig"));
     assert!(text.contains("# spaph: name=Gig"));
 
+    // A second rig with the same name (case-insensitive) is refused.
+    let v: Value = client
+        .post(format!("{}/rigs", base))
+        .json(&json!({"name": "gig"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], false);
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("already exists")
+    );
+    let v: Value = client
+        .get(format!("{}/rigs", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"].as_array().unwrap().len(), 2);
+
     let v: Value = client
         .post(format!("{}/sessions/save", base))
         .json(&json!({"name": "bad:name"}))
@@ -456,6 +483,175 @@ async fn preset_file_endpoints_contract() {
         .await
         .unwrap();
     assert_eq!(res.status(), reqwest::StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn audio_and_midi_routing_endpoints_contract() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("routing");
+    write_config(&dir);
+    write_index(&dir);
+    let _child = spawn_web(&dir, 18197).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18197/api/v1";
+
+    for (method, path) in [
+        ("PUT", format!("{}/plugins/999/audio/output", base)),
+        ("DELETE", format!("{}/plugins/999/audio/output", base)),
+        ("DELETE", format!("{}/audio/links/999", base)),
+    ] {
+        let req = match method {
+            "PUT" => client.put(path),
+            _ => client.delete(path),
+        };
+        let res = req.send().await.unwrap();
+        assert!(
+            res.status().is_client_error(),
+            "{} {}",
+            method,
+            res.status()
+        );
+    }
+
+    let res = client
+        .post(format!("{}/audio/links", base))
+        .json(&json!({"source": 999, "target": 998}))
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_client_error());
+
+    let res = client
+        .get(format!("{}/plugins/999/midi", base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::NOT_FOUND);
+
+    for body in [
+        json!({"channel": 17}),
+        json!({"note_min": 64, "note_max": 32}),
+        json!({"event_filter": "sysex"}),
+        json!({"channel": 1}),
+    ] {
+        let res = client
+            .put(format!("{}/plugins/999/midi/midi1", base))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            res.status().is_client_error(),
+            "{} should be rejected ({})",
+            body,
+            res.status()
+        );
+    }
+
+    let res = client
+        .delete(format!("{}/plugins/999/midi/midi1", base))
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_client_error());
+}
+
+#[tokio::test]
+async fn midi_route_note_range_is_applied() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = setup_temp("midi_range");
+    write_config(&dir);
+    let state_dir = dir.join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let idx = json!({
+        "version": 1,
+        "entries": [
+            {"web_id": "3333333333333333", "name": "amsynth", "format": "VST2", "path": plugin, "bundle_name": "amsynth"}
+        ]
+    });
+    fs::write(
+        state_dir.join("plugin-index.json"),
+        serde_json::to_string_pretty(&idx).unwrap(),
+    )
+    .unwrap();
+    let _child = spawn_web(&dir, 18198).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18198/api/v1";
+
+    let inputs: Value = client
+        .get(format!("{}/midi/inputs", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let Some(device) = inputs["data"]
+        .as_array()
+        .and_then(|ports| ports.first())
+        .and_then(|p| p.as_str())
+        .map(str::to_string)
+    else {
+        eprintln!("skipped: no MIDI input port");
+        return;
+    };
+
+    let v: Value = client
+        .put(format!("{}/midi/bindings/midi1", base))
+        .json(&json!({"device": device}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+
+    let v: Value = client
+        .post(format!("{}/plugins/load", base))
+        .json(&json!({"plugin_id": "3333333333333333"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    let id = v["data"]["plugin"]["id"].as_u64().unwrap();
+
+    let v: Value = client
+        .put(format!("{}/plugins/{}/midi/midi1", base, id))
+        .json(&json!({"note_min": 48, "note_max": 72}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+
+    let v: Value = client
+        .get(format!("{}/plugins/{}/midi", base, id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let route = &v["data"][0];
+    assert_eq!(route["bus"], "midi1");
+    assert_eq!(route["note_min"], 48);
+    assert_eq!(route["note_max"], 72);
+
+    let _ = client
+        .delete(format!("{}/plugins/{}", base, id))
+        .send()
+        .await;
 }
 
 #[tokio::test]

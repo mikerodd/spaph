@@ -40,21 +40,23 @@ where
     on_console_typed(f).await
 }
 
+fn midi_route_json(c: &spaph_app::MidiRouteView) -> Value {
+    json!({
+        "bus": c.port,
+        "device": c.device,
+        "channel": c.channel,
+        "note_min": c.note_range.map(|r| r.0),
+        "note_max": c.note_range.map(|r| r.1),
+        "transpose": c.transpose,
+        "event_filter": c.event_filter,
+    })
+}
+
 fn plugin_json(p: &spaph_app::PluginView) -> Value {
     let midi = p
         .midi_connections
         .iter()
-        .map(|c| {
-            json!({
-                "bus": c.port,
-                "device": c.device,
-                "channel": c.channel,
-                "note_min": c.note_range.map(|r| r.0),
-                "note_max": c.note_range.map(|r| r.1),
-                "transpose": c.transpose,
-                "event_filter": c.event_filter,
-            })
-        })
+        .map(midi_route_json)
         .collect::<Vec<_>>();
     json!({
         "id": p.id,
@@ -63,6 +65,7 @@ fn plugin_json(p: &spaph_app::PluginView) -> Value {
         "alias": p.alias,
         "format": p.format,
         "gain": p.gain,
+        "input_from": p.input_from,
         "audio_armed": p.audio_armed,
         "audio_output": p.audio_output,
         "midi_connections": midi,
@@ -268,6 +271,158 @@ async fn load_preset_file(Path(id): Path<u32>, Json(req): Json<LoadPresetReq>) -
     match on_console_typed(move || spaph_app::load_plugin_preset(id, &preset_id)).await {
         Ok(entry) => ok(json!({ "loaded": preset_json(&entry) })).into_response(),
         Err(e) => preset_error(e),
+    }
+}
+
+// ---- audio routing ---------------------------------------------------------
+
+async fn arm_audio(Path(id): Path<u32>) -> impl IntoResponse {
+    match on_console(move || {
+        spaph_app::connect_plugin_to_audio(id).map_err(|e| e.to_string())?;
+        Ok(status_json())
+    })
+    .await
+    {
+        Ok(status) => ok_status(status),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn disarm_audio(Path(id): Path<u32>) -> impl IntoResponse {
+    match on_console(move || {
+        spaph_app::disconnect_plugin_from_audio(id).map_err(|e| e.to_string())?;
+        Ok(status_json())
+    })
+    .await
+    {
+        Ok(status) => ok_status(status),
+        Err(e) => bad_request(e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AudioLinkReq {
+    source: u32,
+    target: u32,
+}
+
+async fn connect_audio_link(Json(req): Json<AudioLinkReq>) -> impl IntoResponse {
+    match on_console(move || {
+        spaph_app::connect_plugins(req.source, req.target).map_err(|e| e.to_string())?;
+        Ok(status_json())
+    })
+    .await
+    {
+        Ok(status) => ok_status(status),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn disconnect_audio_link(Path(target): Path<u32>) -> impl IntoResponse {
+    match on_console(move || {
+        spaph_app::disconnect_plugin(target).map_err(|e| e.to_string())?;
+        Ok(status_json())
+    })
+    .await
+    {
+        Ok(status) => ok_status(status),
+        Err(e) => bad_request(e),
+    }
+}
+
+// ---- MIDI routing ----------------------------------------------------------
+
+async fn list_plugin_midi(Path(id): Path<u32>) -> impl IntoResponse {
+    match spaph_app::plugin_view(id) {
+        Some(view) => ok(json!(
+            view.midi_connections
+                .iter()
+                .map(midi_route_json)
+                .collect::<Vec<_>>()
+        )),
+        None => not_found(format!("no plugin with id {}", id)),
+    }
+}
+
+fn parse_event_filter(value: Option<&str>) -> Result<spaph_types::MidiEventFilter, String> {
+    match value.unwrap_or("all").to_ascii_lowercase().as_str() {
+        "all" => Ok(spaph_types::MidiEventFilter::All),
+        "notes" | "nocc" => Ok(spaph_types::MidiEventFilter::NotesOnly),
+        "cc" => Ok(spaph_types::MidiEventFilter::CcOnly),
+        other => Err(format!("unknown event filter '{}' (all, notes, cc)", other)),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MidiRouteReq {
+    channel: Option<u8>,
+    note_min: Option<u8>,
+    note_max: Option<u8>,
+    event_filter: Option<String>,
+    transpose: Option<i8>,
+}
+
+async fn put_plugin_midi(
+    Path((id, bus)): Path<(u32, String)>,
+    Json(req): Json<MidiRouteReq>,
+) -> Response {
+    let note_range = match (req.note_min, req.note_max) {
+        (None, None) => None,
+        (Some(a), Some(b)) if a <= b && b <= 127 => Some((a, b)),
+        _ => {
+            return bad_request("note_min and note_max must both be 0..=127 with min <= max")
+                .into_response();
+        }
+    };
+    if let Some(ch) = req.channel
+        && !(1..=16).contains(&ch)
+    {
+        return bad_request("channel must be 1..=16").into_response();
+    }
+    let event_filter = match parse_event_filter(req.event_filter.as_deref()) {
+        Ok(f) => f,
+        Err(e) => return bad_request(e).into_response(),
+    };
+    let channel = req.channel;
+    let transpose = req.transpose;
+    match on_console(move || {
+        let report =
+            spaph_app::replace_midi_route(bus, id, channel, note_range, event_filter, transpose);
+        if let Some(error) = report.error {
+            return Err(error);
+        }
+        Ok((status_json(), report.warning))
+    })
+    .await
+    {
+        Ok((status, warning)) => {
+            emit_event("status.changed", status.clone());
+            ok(json!({ "status": status, "warning": warning })).into_response()
+        }
+        Err(e) => bad_request(e).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct MidiRouteQuery {
+    channel: Option<u8>,
+}
+
+async fn delete_plugin_midi(
+    Path((id, bus)): Path<(u32, String)>,
+    Query(query): Query<MidiRouteQuery>,
+) -> Response {
+    if let Some(ch) = query.channel
+        && !(1..=16).contains(&ch)
+    {
+        return bad_request("channel must be 1..=16").into_response();
+    }
+    let channel = query.channel;
+    match on_console(move || spaph_app::disconnect_midi_route(&bus, id, channel)).await {
+        Ok(()) => ok_status(status_json()).into_response(),
+        Err(e) => bad_request(e).into_response(),
     }
 }
 
@@ -785,6 +940,17 @@ pub(super) fn protected_routes() -> Router<WebState> {
             get(list_preset_files).post(capture_preset),
         )
         .route("/plugins/{id}/preset-files/load", post(load_preset_file))
+        .route(
+            "/plugins/{id}/audio/output",
+            put(arm_audio).delete(disarm_audio),
+        )
+        .route("/audio/links", post(connect_audio_link))
+        .route("/audio/links/{target}", delete(disconnect_audio_link))
+        .route("/plugins/{id}/midi", get(list_plugin_midi))
+        .route(
+            "/plugins/{id}/midi/{bus}",
+            put(put_plugin_midi).delete(delete_plugin_midi),
+        )
         .route("/favorites", get(get_favorites).post(add_favorite))
         .route("/favorites/{plugin_id}", delete(remove_favorite))
         .route("/midi/inputs", get(midi_inputs))

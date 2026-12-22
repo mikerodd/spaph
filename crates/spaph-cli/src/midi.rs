@@ -428,6 +428,7 @@ pub(crate) fn run_midi(parts: &[String]) -> CommandResult {
                     bus: Some(port.clone()),
                     plugin_id: Some(pid),
                     channel,
+                    ..Default::default()
                 });
             }
             Err(CommandError::failed(

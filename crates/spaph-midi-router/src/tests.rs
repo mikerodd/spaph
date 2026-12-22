@@ -275,6 +275,58 @@ fn specific_channels_coexist_and_all_channels_conflicts() {
 }
 
 #[test]
+fn exact_channel_filter_only_stops_that_route() {
+    let _serial = SERIAL.lock().unwrap();
+    let (src, router) = setup(&["devA"], 1);
+    router.bind("midi1", "devA").unwrap();
+    let q = queue();
+    let mut ch1 = spec("midi1", 1, &q);
+    ch1.channel = Some(1);
+    let mut ch2 = spec("midi1", 1, &q);
+    ch2.channel = Some(2);
+    router.connect(ch1).unwrap();
+    router.connect(ch2).unwrap();
+    assert_eq!(src.live(), 2);
+
+    router
+        .disconnect(&RouteFilter {
+            bus: Some("midi1".into()),
+            plugin_id: Some(1),
+            channel: Some(1),
+            channel_exact: true,
+        })
+        .unwrap();
+
+    assert_eq!(src.live(), 1);
+    let left = router.routes_for(1);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].channel, Some(2));
+
+    // The all-channels route is only matched by an exact `None`.
+    let q2 = queue();
+    router.connect(spec("midi1", 2, &q2)).unwrap();
+    assert!(
+        router
+            .disconnect(&RouteFilter {
+                bus: Some("midi1".into()),
+                plugin_id: Some(2),
+                channel: Some(1),
+                channel_exact: true,
+            })
+            .is_err()
+    );
+    router
+        .disconnect(&RouteFilter {
+            bus: Some("midi1".into()),
+            plugin_id: Some(2),
+            channel: None,
+            channel_exact: true,
+        })
+        .unwrap();
+    assert!(router.routes_for(2).is_empty());
+}
+
+#[test]
 fn rebind_moves_routes_to_new_device_keeping_their_settings() {
     let _serial = SERIAL.lock().unwrap();
     let (src, router) = setup(&["devA", "devB"], 1);

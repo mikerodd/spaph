@@ -229,6 +229,62 @@
     .form-error { color: var(--error); font-size: .82rem; margin: 8px 0 0; }
     .preset-row { width: 100%; text-align: left; font: inherit; color: var(--text); }
     .preset-row:disabled { opacity: .5; }
+    /* Plugin card: MIDI | name | audio | actions */
+    .plugin-labels,
+    .plugin-card {
+      display: grid;
+      grid-template-columns: minmax(80px, .9fr) minmax(130px, 1.4fr) minmax(100px, 1fr) 152px;
+      gap: 10px;
+    }
+    .plugin-labels {
+      padding: 2px 12px 0;
+      color: var(--muted);
+      font-size: .64rem; letter-spacing: .08em; text-transform: uppercase;
+    }
+    .plugin-card {
+      align-items: center;
+      padding: 6px 12px;
+      background: #141a22; border: 1px solid var(--line); border-radius: 10px;
+    }
+    .pc-part { min-width: 0; }
+    .pc-part + .pc-part { border-left: 1px solid var(--line); padding-left: 10px; }
+    .pc-zone {
+      align-self: stretch; display: flex; flex-direction: column; justify-content: center;
+      border: 0; border-radius: 8px; background: transparent; color: inherit;
+      font: inherit; text-align: left; padding: 6px 0;
+    }
+    .pc-zone:active { opacity: .65; }
+    .pc-in-lines, .pc-out-lines { display: grid; gap: 1px; min-width: 0; }
+    .pc-in-line {
+      display: flex; align-items: center; gap: 5px;
+      font-weight: 600; font-size: .84rem;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .pc-out-line {
+      font-weight: 600; font-size: .76rem;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .pc-out-line + .pc-out-line { padding-left: 14px; }
+    .pc-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pc-actions { display: flex; gap: 6px; flex: none; align-items: center; }
+    @media (min-width: 561px) {
+      .pc-actions { border-left: 1px solid var(--line); padding-left: 10px; }
+    }
+    @media (max-width: 560px) {
+      .plugin-labels { display: none; }
+      .plugin-card {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+          "name actions"
+          "midi audio";
+        row-gap: 8px;
+        padding: 8px 12px;
+      }
+      .pc-name { grid-area: name; }
+      .pc-in { grid-area: midi; border-left: 0; padding-left: 0; }
+      .pc-out { grid-area: audio; }
+      .pc-actions { grid-area: actions; border-left: 0; padding-left: 0; }
+    }
     @media (max-width: 520px) {
       .modal-backdrop { align-items: flex-end; padding: 0; }
       .modal {
@@ -243,7 +299,7 @@
   </style>
 </head>
 <body x-data="shellApp()" x-init="init()" x-cloak
-      :class="{ 'modal-open': presetModal.open }">
+      :class="{ 'modal-open': modalOpen() }">
   <div class="shell">
     <header>
       <div>
@@ -356,62 +412,62 @@
         </div>
         <div class="row">
           <button class="btn" @click="loadDevices()" :disabled="loading">Refresh devices</button>
-          <button class="btn" @click="saveRig()" :disabled="loading">Save as rig…</button>
+          <button class="btn" @click="openRigSave()" :disabled="loading">Save as rig…</button>
         </div>
       </section>
 
-      <!-- Plugins tab: plain-HTML proposal with sample data, not wired yet. -->
+      <!-- Plugins tab: armed plugins; the available list lives in a modal. -->
       <section class="panel" x-show="tab === 'plugins'">
-        <h3 class="section-title" style="margin-top:0">Loaded</h3>
-        <div class="list">
+        <div class="row" style="margin-top:0">
+          <button class="btn primary" type="button" @click="openAvailable()">Add plugin…</button>
+        </div>
+
+        <div class="plugin-labels" aria-hidden="true" x-show="loaded.length">
+          <span>In</span>
+          <span>Plugin</span>
+          <span>Out</span>
+          <span></span>
+        </div>
+        <div class="list" style="margin-top:8px">
           <template x-for="p in loaded" :key="p.id">
-            <div class="list-row">
-              <div class="grow">
-                <div class="title" x-text="p.alias || p.name"></div>
-                <div class="meta"
-                     x-text="p.format + (p.audio_armed ? ' · armed' : ' · not armed') + (p.midi_connections?.length ? ' · ' + p.midi_connections.map(c => c.bus).join(', ') : '')"></div>
+            <div class="plugin-card">
+              <button class="pc-part pc-in pc-zone" type="button"
+                      @click="openMidiModal(p)"
+                      :aria-label="'MIDI settings for ' + (p.alias || p.name)">
+                <span class="pc-in-lines">
+                  <span class="pc-in-line">
+                    <span class="dot" :class="p.midi_connections?.length ? 'ok' : ''"></span>
+                    <span x-show="p.midi_connections?.length"
+                          x-text="'midi in: ' + (p.midi_connections || []).map(c => c.bus).join(', ')"></span>
+                  </span>
+                  <span class="pc-in-line" x-show="p.input_from"
+                        x-text="'audio in: ' + pluginLabel(p.input_from)"></span>
+                </span>
+              </button>
+              <div class="pc-part pc-name">
+                <span class="pc-title" x-text="p.alias || p.name"></span>
               </div>
-              <button class="btn small" @click="openPresets(p)" :disabled="loading">Preset</button>
-              <button class="btn small" @click="unloadPlugin(p)" :disabled="loading">Unload</button>
+              <button class="pc-part pc-out pc-zone" type="button"
+                      @click="openAudioModal(p)"
+                      :aria-label="'Audio output settings for ' + (p.alias || p.name)">
+                <span class="pc-out-lines">
+                  <span class="pc-out-line">
+                    <span class="dot" :class="p.audio_armed ? 'ok' : ''"></span>
+                    <span x-text="'audio out: ' + (p.audio_output || status.audio_output || 'default')"></span>
+                  </span>
+                  <span class="pc-out-line" x-show="feedsOf(p.id).length"
+                        x-text="'audio out: ' + feedsOf(p.id).map(f => f.alias || f.name).join(', ')"></span>
+                </span>
+              </button>
+              <div class="pc-actions">
+                <button class="btn small" @click="openPresets(p)" :disabled="loading">Preset</button>
+                <button class="btn small" @click="unloadPlugin(p)" :disabled="loading">Unload</button>
+              </div>
             </div>
           </template>
           <div class="empty-state" x-show="loaded.length === 0">
             <strong>No plugins loaded</strong>
-            <span>Load one from the list below.</span>
-          </div>
-        </div>
-
-        <h3 class="section-title">Available</h3>
-        <input class="input" type="search" placeholder="Search plugins" x-model="q"
-               @input.debounce.300ms="loadAvailable()">
-        <div class="check-row">
-          <label class="check">
-            <input type="checkbox" x-model="favoritesOnly" @change="loadAvailable()"> Favorites only
-          </label>
-          <label class="check">
-            <input type="checkbox" x-model="autoConnect" @change="setAutoConnect(autoConnect)"
-                   :disabled="!midi1Bound()"> Auto-connect
-          </label>
-        </div>
-        <p class="note" x-show="!midi1Bound()" x-cloak>
-          Bind midi1 to a device in Parameters to enable auto-connect.
-        </p>
-        <div class="list plugin-scroll">
-          <template x-for="p in available" :key="p.plugin_id">
-            <div class="list-row">
-              <div class="grow">
-                <div class="title" x-text="p.name"></div>
-                <div class="meta" x-text="p.format + (p.bundle_name ? ' · ' + p.bundle_name : '')"></div>
-              </div>
-              <button class="btn small" @click="toggleFavorite(p)"
-                      :aria-label="p.favorite ? 'Remove favorite' : 'Add favorite'"
-                      x-text="p.favorite ? '★' : '☆'"></button>
-              <button class="btn small primary" @click="loadPlugin(p)" :disabled="loading">Load</button>
-            </div>
-          </template>
-          <div class="empty-state" x-show="available.length === 0">
-            <strong>No plugin found</strong>
-            <span>Run <code>plugin scan</code> in the console, or clear the search.</span>
+            <span>Use “Add plugin…” to load one.</span>
           </div>
         </div>
       </section>
@@ -491,6 +547,218 @@
             :title="connected ? 'live updates' : 'offline'"></span>
       <span class="version" x-text="version ? 'spaph v' + version : 'spaph'"></span>
     </footer>
+  </div>
+
+  <!-- Audio routing -->
+  <div class="modal-backdrop" x-show="audioModal.open" x-cloak
+       x-transition.opacity
+       @click.self="closeAudioModal()"
+       @keydown.escape.window="closeAudioModal()">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="audio-title">
+      <div class="modal-head">
+        <h2 id="audio-title"
+            x-text="(audioModal.plugin?.alias || audioModal.plugin?.name || 'Plugin') + ' · audio'"></h2>
+        <button class="icon-btn" type="button" @click="closeAudioModal()" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="form-error" x-show="audioModal.error" x-text="audioModal.error"></p>
+
+        <h3 class="section-title" style="margin-top:0">Output</h3>
+        <div class="list-row">
+          <div class="grow">
+            <div class="title">Audio device</div>
+            <div class="meta" x-text="audioModal.plugin?.audio_output || status.audio_output || 'default'"></div>
+          </div>
+          <button class="btn small" @click="setAudioOutput(!audioModal.plugin?.audio_armed)"
+                  :disabled="audioModal.busy"
+                  x-text="audioModal.plugin?.audio_armed ? 'Disconnect' : 'Connect'"></button>
+        </div>
+
+        <h3 class="section-title">Feeds</h3>
+        <div class="list" style="margin-top:0">
+          <template x-for="f in feedsOf(audioModal.plugin?.id)" :key="f.id">
+            <div class="list-row">
+              <div class="grow">
+                <div class="title" x-text="f.alias || f.name"></div>
+                <div class="meta" x-text="'#' + f.id"></div>
+              </div>
+              <button class="btn small" @click="disconnectAudioLink(f.id)"
+                      :disabled="audioModal.busy">Disconnect</button>
+            </div>
+          </template>
+          <div class="empty-state" x-show="feedsOf(audioModal.plugin?.id).length === 0">
+            <strong>No output links</strong>
+            <span>This plugin does not feed another plugin.</span>
+          </div>
+        </div>
+
+        <h3 class="section-title">Connect to plugin</h3>
+        <div class="row" style="margin-top:0">
+          <select class="input" style="flex:1;min-width:160px" x-model="audioModal.connectTo">
+            <option value="">(choose a plugin)</option>
+            <template x-for="p in otherPlugins()" :key="p.id">
+              <option :value="String(p.id)" x-text="(p.alias || p.name) + ' #' + p.id"></option>
+            </template>
+          </select>
+          <button class="btn" @click="connectAudioLink()"
+                  :disabled="audioModal.busy || !audioModal.connectTo">Connect</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MIDI routing -->
+  <div class="modal-backdrop" x-show="midiModal.open" x-cloak
+       x-transition.opacity
+       @click.self="closeMidiModal()"
+       @keydown.escape.window="closeMidiModal()">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="midi-title">
+      <div class="modal-head">
+        <h2 id="midi-title"
+            x-text="(midiModal.plugin?.alias || midiModal.plugin?.name || 'Plugin') + ' · MIDI'"></h2>
+        <button class="icon-btn" type="button" @click="closeMidiModal()" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="form-error" x-show="midiModal.error" x-text="midiModal.error"></p>
+
+        <h3 class="section-title" style="margin-top:0">Routes</h3>
+        <div class="list" style="margin-top:0">
+          <template x-for="r in midiModal.routes" :key="r.bus + ':' + (r.channel ?? 'all')">
+            <div class="list-row">
+              <div class="grow">
+                <div class="title" x-text="r.bus + (r.device ? ' · ' + r.device : '')"></div>
+                <div class="meta" x-text="midiSummary(r)"></div>
+              </div>
+              <button class="btn small" @click="removeMidiRoute(r)"
+                      :disabled="midiModal.busy">Remove</button>
+            </div>
+          </template>
+          <div class="empty-state" x-show="midiModal.routes.length === 0">
+            <strong>No MIDI route</strong>
+            <span>Connect this plugin to a virtual device below.</span>
+          </div>
+        </div>
+
+        <h3 class="section-title">Add route</h3>
+        <form @submit.prevent="addMidiRoute()">
+          <div class="settings">
+            <label class="field">Virtual device
+              <select x-model="midiModal.form.bus">
+                <template x-for="b in status.midi_bindings" :key="b.bus">
+                  <option :value="b.bus" :disabled="!b.device"
+                          x-text="b.bus + (b.device ? ' · ' + b.device : ' (no device)')"></option>
+                </template>
+              </select>
+            </label>
+            <label class="field">Channel
+              <select x-model="midiModal.form.channel">
+                <option value="">All channels</option>
+                <template x-for="ch in midiChannels" :key="ch">
+                  <option :value="String(ch)" x-text="'Channel ' + ch"></option>
+                </template>
+              </select>
+            </label>
+            <label class="field">Note min
+              <input type="text" x-model="midiModal.form.noteMin" placeholder="e.g. C3" autocomplete="off">
+            </label>
+            <label class="field">Note max
+              <input type="text" x-model="midiModal.form.noteMax" placeholder="e.g. C5" autocomplete="off">
+            </label>
+            <label class="field">Event filter
+              <select x-model="midiModal.form.filter">
+                <option value="all">ALL</option>
+                <option value="notes">NOCC (notes only)</option>
+                <option value="cc">CC only</option>
+              </select>
+            </label>
+            <label class="field">Transpose
+              <input type="number" min="-48" max="48" x-model="midiModal.form.transpose" placeholder="0">
+            </label>
+          </div>
+          <div class="row">
+            <button class="btn primary" type="submit"
+                    :disabled="midiModal.busy || !midiModal.form.bus">Connect</button>
+          </div>
+        </form>
+        <p class="note">Bind hardware devices to virtual MIDI buses in the Parameters tab.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Save rig -->
+  <div class="modal-backdrop" x-show="rigModal.open" x-cloak
+       x-transition.opacity
+       @click.self="closeRigSave()"
+       @keydown.escape.window="closeRigSave()">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="rig-save-title">
+      <div class="modal-head">
+        <h2 id="rig-save-title">Save rig</h2>
+        <button class="icon-btn" type="button" @click="closeRigSave()" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <form class="capture" @submit.prevent="saveRig()">
+          <input class="input" id="rig-name" x-model="rigModal.name"
+                 placeholder="Rig name" maxlength="80" autocomplete="off">
+          <p class="form-error" x-show="rigModal.error" x-text="rigModal.error"></p>
+          <div class="row" style="margin-top:0">
+            <button class="btn primary" type="submit"
+                    :disabled="rigModal.busy || !rigModal.name.trim()">Save</button>
+            <button class="btn" type="button" @click="closeRigSave()">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Available plugins -->
+  <div class="modal-backdrop" x-show="pluginsModal.open" x-cloak
+       x-transition.opacity
+       @click.self="closeAvailable()"
+       @keydown.escape.window="closeAvailable()">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="available-title">
+      <div class="modal-head">
+        <h2 id="available-title">Available plugins</h2>
+        <button class="icon-btn" type="button" @click="closeAvailable()" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <input class="input" type="search" placeholder="Search plugins" x-model="q"
+               @input.debounce.300ms="loadAvailable()">
+        <div class="check-row">
+          <label class="check">
+            <input type="checkbox" x-model="favoritesOnly" @change="loadAvailable()"> Favorites only
+          </label>
+          <label class="check">
+            <input type="checkbox" x-model="autoConnect" @change="setAutoConnect(autoConnect)"
+                   :disabled="!midi1Bound()"> Auto-connect
+          </label>
+        </div>
+        <p class="note" x-show="!midi1Bound()" x-cloak>
+          Bind midi1 to a device in Parameters to enable auto-connect.
+        </p>
+        <p class="form-error" x-show="pluginsModal.error" x-text="pluginsModal.error"></p>
+        <div class="list plugin-scroll" style="margin-top:12px;max-height:50vh">
+          <template x-for="p in available" :key="p.plugin_id">
+            <div class="list-row">
+              <div class="grow">
+                <div class="title" x-text="p.name"></div>
+                <div class="meta">
+                  <span x-text="p.format + (p.bundle_name ? ' · ' + p.bundle_name : '')"></span>
+                  <span class="badge ok" x-show="isLoaded(p)">loaded</span>
+                </div>
+              </div>
+              <button class="btn small" @click="toggleFavorite(p)"
+                      :aria-label="p.favorite ? 'Remove favorite' : 'Add favorite'"
+                      x-text="p.favorite ? '★' : '☆'"></button>
+              <button class="btn small primary" @click="loadPlugin(p)" :disabled="loading">Load</button>
+            </div>
+          </template>
+          <div class="empty-state" x-show="available.length === 0">
+            <strong>No plugin found</strong>
+            <span>Run <code>plugin scan</code> in the console, or clear the search.</span>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Preset sheet -->

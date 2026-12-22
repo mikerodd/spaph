@@ -72,6 +72,17 @@ pub fn audio_output_name() -> String {
     }
 }
 
+/// Stop mixing a plugin to the audio output (`audio disconnect <id>`).
+pub fn disconnect_plugin_from_audio(id: u32) -> spaph_types::Result<()> {
+    if !spaph_audio::active_ids().contains(&id) {
+        return Err(spaph_types::SpaphError::NotFound(format!(
+            "plugin {} is not connected to audio",
+            id
+        )));
+    }
+    spaph_audio::disarm(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

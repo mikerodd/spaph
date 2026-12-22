@@ -16,7 +16,10 @@ mod session;
 mod sessions;
 mod state;
 
-pub use audio::{audio_output_name, connect_plugin_to_audio, match_device, resolve_device_arg};
+pub use audio::{
+    audio_output_name, connect_plugin_to_audio, disconnect_plugin_from_audio, match_device,
+    resolve_device_arg,
+};
 pub use catalog::{
     ScanReport, ensure_web_ids, fav_add, fav_file_path, fav_list, fav_remove,
     find_index_entry_by_web_id, list_available, load_favorites, opaque_id, read_plugin_index,
@@ -27,7 +30,8 @@ pub use defaults::{Defaults, defaults, set_defaults};
 pub use editor::EditorAction;
 pub use midi::{
     MidiBindingView, MidiConnectReport, MidiSnapshot, bind_midi_bus, connect_midi,
-    disconnect_all_midi, midi_bindings, restore_bindings, snapshot_bindings, unbind_midi_bus,
+    disconnect_all_midi, disconnect_midi_route, midi_bindings, replace_midi_route,
+    restore_bindings, snapshot_bindings, unbind_midi_bus,
 };
 pub use plugin::{
     DefaultConnections, LoadedPluginInfo, MidiRouteView, ParamView, PluginView, all_ids,

@@ -89,8 +89,7 @@ Scripts come from `script_dirs`; scenes come from `scene_dirs` and match
 | POST | `/api/v1/scenes/{id}/start` | - | updated status |
 | POST | `/api/v1/scenes/end` | - | updated status |
 
-A session outside the active scene is listed with `loadable:false` and loading it returns `409`.
-A rig script runs normally; if it fails, the rig snapshot (MIDI bindings, audio output,
+A session outside the active scene is listed with `loadable:false` and loading it returns `409`.A rig script runs normally; if it fails, the rig snapshot (MIDI bindings, audio output,
 master gain, transpose) is restored before the error is returned.
 `POST /rigs` writes a `kind=rig` script with the current `midi device` bindings (and the
 selected audio output, when one is set) into the first `script_dirs` entry, anchored to the
@@ -118,6 +117,30 @@ Audio backend, sample rate and buffer size are startup settings and are read-onl
 API: they are reported by `/audio/backends` but cannot be changed while the stream runs.
 `audio_output` (the output device) is the one audio setting that can change live.
 MIDI bus binding changes run on the console thread and emit `status.changed`.
+
+### Audio routing
+
+| Method | Path | Request | `data` |
+|---|---|---|---|
+| PUT | `/api/v1/plugins/{id}/audio/output` | - | updated status |
+| DELETE | `/api/v1/plugins/{id}/audio/output` | - | updated status |
+| POST | `/api/v1/audio/links` | `{ "source": 1, "target": 2 }` | updated status |
+| DELETE | `/api/v1/audio/links/{target}` | - | updated status |
+
+A plugin has at most one audio input, but it can feed several targets and can be
+connected to the audio output at the same time. Links run on the console thread.
+
+### MIDI routing
+
+| Method | Path | Request | `data` |
+|---|---|---|---|
+| GET | `/api/v1/plugins/{id}/midi` | - | `[{ "bus": "midi1", "device": "...", "channel": null, "note_min": null, "note_max": null, "transpose": null, "event_filter": "All" }]` |
+| PUT | `/api/v1/plugins/{id}/midi/{bus}` | `{ "channel": 1, "note_min": 36, "note_max": 84, "event_filter": "all", "transpose": 0 }` (all optional) | `{ "status": ..., "warning": null }` |
+| DELETE | `/api/v1/plugins/{id}/midi/{bus}?channel=` | - | updated status |
+
+`event_filter` is `all`, `notes` (NOCC) or `cc`. Channels are 1..=16 and notes
+0..=127. A `PUT` replaces the route with the same bus and channel. Omitting
+`channel` on `DELETE` removes the all-channels route, not every route on the bus.
 
 ### Plugins
 
@@ -151,6 +174,7 @@ Loaded plugin item:
   "alias": null,
   "format": "VST3",
   "gain": 1.0,
+  "input_from": null,
   "audio_armed": true,
   "audio_output": "Audio device name",
   "midi_connections": [{

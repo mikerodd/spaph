@@ -20,6 +20,12 @@ pub fn save_rig(name: &str) -> Result<PathBuf, String> {
     if name.is_empty() {
         return Err("rig name is required".to_string());
     }
+    if rig_catalog()
+        .iter()
+        .any(|r| r.name.eq_ignore_ascii_case(name))
+    {
+        return Err(format!("a rig named '{}' already exists", name));
+    }
     let dir = crate::config()
         .read()
         .ok()

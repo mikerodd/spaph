@@ -38,6 +38,14 @@ function shellApp() {
       open: false, plugin: null, items: [], captureOpen: false,
       captureName: '', busy: false, error: '',
     },
+    pluginsModal: { open: false, error: '' },
+    rigModal: { open: false, name: '', busy: false, error: '' },
+    audioModal: { open: false, plugin: null, connectTo: '', busy: false, error: '' },
+    midiModal: {
+      open: false, plugin: null, routes: [], busy: false, error: '',
+      form: { bus: '', channel: '', noteMin: '', noteMax: '', filter: 'all', transpose: '' },
+    },
+    midiChannels: Array.from({ length: 16 }, (_, i) => i + 1),
 
     async init() {
       const wanted = new URLSearchParams(location.search).get('tab');
@@ -184,15 +192,28 @@ function shellApp() {
         this.loading = false;
       }
     },
+    openRigSave() {
+      this.closeModals('rigModal');
+      this.rigModal = { open: true, name: '', busy: false, error: '' };
+      Alpine.nextTick(() => document.getElementById('rig-name')?.focus());
+    },
+    closeRigSave() {
+      this.rigModal.open = false;
+    },
     async saveRig() {
-      const name = (prompt('Rig name') || '').trim();
+      const name = this.rigModal.name.trim();
       if (!name) return;
+      this.rigModal.busy = true;
+      this.rigModal.error = '';
       try {
         const r = await shellApi('/api/v1/rigs', { method: 'POST', body: JSON.stringify({ name }) });
         this.notify('ok', `Rig “${r.rig?.name || name}” saved`);
+        this.rigModal.open = false;
         await this.loadRigs();
       } catch (e) {
-        this.notify('error', e.message);
+        this.rigModal.error = e.message;
+      } finally {
+        this.rigModal.busy = false;
       }
     },
 
@@ -261,6 +282,37 @@ function shellApp() {
     },
 
     // ---- plugins ----------------------------------------------------------
+    closeModals(keep) {
+      for (const key of ['presetModal', 'pluginsModal', 'rigModal', 'audioModal', 'midiModal']) {
+        if (key !== keep) this[key].open = false;
+      }
+    },
+    modalOpen() {
+      return [this.presetModal, this.pluginsModal, this.rigModal, this.audioModal, this.midiModal]
+        .some(m => m.open);
+    },
+    pluginLabel(id) {
+      const p = this.loaded.find(x => x.id === id);
+      return p ? (p.alias || p.name) : '#' + id;
+    },
+    otherPlugins() {
+      return this.loaded.filter(p => p.id !== this.audioModal.plugin?.id);
+    },
+    feedsOf(id) {
+      return id == null ? [] : this.loaded.filter(p => p.input_from === id);
+    },
+    openAvailable() {
+      this.closeModals('pluginsModal');
+      this.pluginsModal = { open: true, error: '' };
+      this.loadAvailable();
+      this.loadLoaded().catch(e => this.notify('error', e.message));
+    },
+    closeAvailable() {
+      this.pluginsModal.open = false;
+    },
+    isLoaded(p) {
+      return this.loaded.some(x => x.plugin_id === p.plugin_id);
+    },
     async loadPlugins() {
       await Promise.all([this.loadLoaded(), this.loadAvailable()]);
     },
@@ -268,10 +320,15 @@ function shellApp() {
       this.loaded = await shellApi('/api/v1/plugins/loaded');
     },
     async loadAvailable() {
-      const params = new URLSearchParams();
-      if (this.q) params.set('q', this.q);
-      if (this.favoritesOnly) params.set('favorite', '1');
-      this.available = await shellApi('/api/v1/plugins/available' + (params.toString() ? '?' + params : ''));
+      try {
+        const params = new URLSearchParams();
+        if (this.q) params.set('q', this.q);
+        if (this.favoritesOnly) params.set('favorite', '1');
+        this.available = await shellApi('/api/v1/plugins/available' + (params.toString() ? '?' + params : ''));
+        this.pluginsModal.error = '';
+      } catch (e) {
+        this.pluginsModal.error = e.message;
+      }
     },
     async toggleFavorite(p) {
       try {
@@ -304,6 +361,7 @@ function shellApp() {
         }
         await this.loadLoaded();
       } catch (e) {
+        this.pluginsModal.error = e.message;
         this.notify('error', e.message);
       } finally {
         this.loading = false;
@@ -322,8 +380,162 @@ function shellApp() {
       }
     },
 
+    // ---- audio routing ----------------------------------------------------
+    openAudioModal(p) {
+      this.closeModals('audioModal');
+      this.audioModal = {
+        open: true, plugin: p, connectTo: '', busy: false, error: '',
+      };
+    },
+    closeAudioModal() {
+      this.audioModal.open = false;
+    },
+    syncAudioModal() {
+      const p = this.loaded.find(x => x.id === this.audioModal.plugin?.id);
+      if (!p) {
+        this.audioModal.open = false;
+        return;
+      }
+      this.audioModal.plugin = p;
+    },
+    async audioAction(action) {
+      this.audioModal.busy = true;
+      this.audioModal.error = '';
+      try {
+        await action();
+        await this.loadLoaded();
+        this.syncAudioModal();
+      } catch (e) {
+        this.audioModal.error = e.message;
+        this.syncAudioModal();
+      } finally {
+        this.audioModal.busy = false;
+      }
+    },
+    setAudioOutput(on) {
+      const id = this.audioModal.plugin?.id;
+      if (id == null) return;
+      return this.audioAction(() =>
+        shellApi(`/api/v1/plugins/${id}/audio/output`, { method: on ? 'PUT' : 'DELETE' }));
+    },
+    connectAudioLink() {
+      const source = this.audioModal.plugin?.id;
+      const target = Number(this.audioModal.connectTo);
+      if (source == null || !target) return;
+      return this.audioAction(async () => {
+        await shellApi('/api/v1/audio/links', {
+          method: 'POST',
+          body: JSON.stringify({ source, target }),
+        });
+        this.audioModal.connectTo = '';
+      });
+    },
+    disconnectAudioLink(target) {
+      return this.audioAction(() =>
+        shellApi('/api/v1/audio/links/' + target, { method: 'DELETE' }));
+    },
+
+    // ---- MIDI routing -----------------------------------------------------
+    openMidiModal(p) {
+      this.closeModals('midiModal');
+      const firstBound = this.status.midi_bindings.find(b => b.device)?.bus
+        || this.status.midi_bindings[0]?.bus || '';
+      this.midiModal = {
+        open: true, plugin: p, routes: [], busy: false, error: '',
+        form: { bus: firstBound, channel: '', noteMin: '', noteMax: '', filter: 'all', transpose: '' },
+      };
+      this.loadMidiRoutes();
+    },
+    closeMidiModal() {
+      this.midiModal.open = false;
+    },
+    async loadMidiRoutes() {
+      const id = this.midiModal.plugin?.id;
+      if (id == null) return;
+      try {
+        this.midiModal.routes = await shellApi(`/api/v1/plugins/${id}/midi`);
+      } catch (e) {
+        this.midiModal.error = e.message;
+      }
+    },
+    async addMidiRoute() {
+      const f = this.midiModal.form;
+      const id = this.midiModal.plugin?.id;
+      if (id == null || !f.bus) return;
+      const body = { event_filter: f.filter };
+      if (f.channel) body.channel = Number(f.channel);
+      if (f.noteMin !== '' || f.noteMax !== '') {
+        const lo = this.noteNumber(f.noteMin || 'C-1');
+        const hi = this.noteNumber(f.noteMax || 'G9');
+        if (lo == null || hi == null || lo > hi) {
+          this.midiModal.error = 'Invalid note range: use names like C3 and C5';
+          return;
+        }
+        body.note_min = lo;
+        body.note_max = hi;
+      }
+      if (f.transpose !== '') body.transpose = Number(f.transpose);
+      this.midiModal.busy = true;
+      this.midiModal.error = '';
+      try {
+        const result = await shellApi(`/api/v1/plugins/${id}/midi/${encodeURIComponent(f.bus)}`, {
+          method: 'PUT',
+          body: JSON.stringify(body),
+        });
+        await Promise.all([this.loadMidiRoutes(), this.loadLoaded()]);
+        if (result?.warning) this.notify('warn', result.warning);
+        else this.notify('ok', `MIDI route ${f.bus} applied`);
+        f.noteMin = ''; f.noteMax = ''; f.transpose = '';
+      } catch (e) {
+        this.midiModal.error = e.message;
+      } finally {
+        this.midiModal.busy = false;
+      }
+    },
+    async removeMidiRoute(r) {
+      const id = this.midiModal.plugin?.id;
+      if (id == null) return;
+      const query = r.channel == null ? '' : '?channel=' + r.channel;
+      this.midiModal.busy = true;
+      this.midiModal.error = '';
+      try {
+        await shellApi(`/api/v1/plugins/${id}/midi/${encodeURIComponent(r.bus)}${query}`, { method: 'DELETE' });
+        await Promise.all([this.loadMidiRoutes(), this.loadLoaded()]);
+      } catch (e) {
+        this.midiModal.error = e.message;
+      } finally {
+        this.midiModal.busy = false;
+      }
+    },
+    midiFilterLabel(f) {
+      return f === 'NotesOnly' ? 'NOCC' : f === 'CcOnly' ? 'CC' : 'ALL';
+    },
+    /// Note name (C4 = 60) to MIDI number, or null when invalid.
+    noteNumber(name) {
+      const m = /^([A-Ga-g])([#b]?)(-?\d+)$/.exec((name || '').trim());
+      if (!m) return null;
+      const base = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[m[1].toUpperCase()];
+      const acc = m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0;
+      const n = (Number(m[3]) + 1) * 12 + base + acc;
+      return n >= 0 && n <= 127 ? n : null;
+    },
+    noteName(n) {
+      if (n == null) return '';
+      const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+      return names[n % 12] + (Math.floor(n / 12) - 1);
+    },
+    midiSummary(r) {
+      return [
+        r.channel ? 'ch ' + r.channel : 'all ch',
+        r.note_min == null ? 'all notes' : this.noteName(r.note_min) + '–' + this.noteName(r.note_max),
+        this.midiFilterLabel(r.event_filter),
+        r.transpose != null ? 'transpose ' + r.transpose : null,
+      ].filter(Boolean).join(' · ');
+    },
+
     // ---- presets ----------------------------------------------------------
     openPresets(p) {
+      this.closeModals('presetModal');
       this.presetModal = {
         open: true, plugin: p, items: [], captureOpen: false,
         captureName: '', busy: false, error: '',
@@ -411,12 +623,15 @@ function shellApp() {
         if (msg.type === 'status.changed') {
           this.applyStatus(msg.data);
           this.reloadCatalogs();
+          this.loadLoaded().catch(err => this.notify('error', err.message));
         } else if (msg.type === 'defaults.changed') {
           this.defaults = { audio_output: msg.data.audio_output || '' };
         } else if (msg.type === 'plugin.loaded' || msg.type === 'plugin.unloaded') {
-          if (msg.type === 'plugin.unloaded' && this.presetModal.open
-              && this.presetModal.plugin?.id === msg.data?.id) {
-            this.closePresets();
+          const id = msg.data?.id;
+          if (msg.type === 'plugin.unloaded' && id != null) {
+            if (this.presetModal.plugin?.id === id) this.closePresets();
+            if (this.audioModal.plugin?.id === id) this.closeAudioModal();
+            if (this.midiModal.plugin?.id === id) this.closeMidiModal();
           }
           this.loadLoaded().catch(err => this.notify('error', err.message));
         }
