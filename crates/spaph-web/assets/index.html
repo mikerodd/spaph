@@ -53,46 +53,70 @@
       border: 1px solid var(--line); border-radius: 9px;
     }
     .footer {
-      display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+      position: relative;
+      display: flex; align-items: center; gap: 10px;
       padding: 12px 2px 0; color: var(--muted); font-size: .78rem;
     }
     .pair-panel { min-height: 0; }
 
-    /* Message zone: fixed height, the stack scrolls inside it. */
-    .messages {
-      height: 108px; display: flex; flex-direction: column; overflow: hidden;
-      margin-bottom: 10px; padding: 6px 8px 7px; border-radius: 12px;
-      border: 1px solid var(--line); background: var(--panel);
+    /* Compact footer message line, with an expandable stack above it. */
+    .footer-messages {
+      flex: 1; min-width: 0; display: flex; align-items: center;
+      min-height: 32px; padding: 3px 8px; overflow: hidden;
+      border: 1px solid var(--line); border-radius: 8px;
+      background: var(--panel); cursor: pointer;
     }
-    .messages-head {
-      display: flex; align-items: center; justify-content: space-between;
-      min-height: 24px; padding: 0 2px 4px; color: var(--muted);
-      font-size: .7rem; letter-spacing: .08em; text-transform: uppercase;
+    .footer-messages.empty { border-style: dashed; color: var(--muted); }
+    .msg-line { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+    .msg-dot {
+      width: 8px; height: 8px; flex: none; border-radius: 50%;
+      background: var(--accent);
     }
-    .messages-head button {
-      border: 0; background: transparent; color: var(--muted);
-      font: inherit; letter-spacing: normal; text-transform: none;
+    .msg-line.ok .msg-dot { background: var(--ok); }
+    .msg-line.warn .msg-dot { background: var(--warn); }
+    .msg-line.error .msg-dot { background: var(--error); }
+    .msg-text {
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+      white-space: nowrap; color: var(--text);
     }
-    .messages-stack {
-      flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-      display: grid; align-content: start; gap: 4px;
-      -webkit-overflow-scrolling: touch;
+    .msg-count {
+      flex: none; padding: 1px 6px; border-radius: 999px;
+      border: 1px solid var(--line); background: var(--panel-2);
+      font-size: .68rem;
+    }
+    .msg-dismiss {
+      width: 24px; height: 24px; flex: none; border: 0; border-radius: 6px;
+      background: transparent; color: var(--muted);
+      font: inherit; font-size: 1rem; line-height: 1;
+    }
+    .msg-empty { color: var(--muted); }
+    .footer-status { display: flex; align-items: center; gap: 8px; flex: none; }
+    .message-stack {
+      position: absolute; left: 2px; right: 2px; bottom: calc(100% + 6px);
+      max-height: 45vh; overflow-y: auto; overscroll-behavior: contain;
+      display: grid; gap: 4px; padding: 6px;
+      border: 1px solid var(--line); border-radius: 10px;
+      background: var(--panel-2); box-shadow: 0 12px 34px #0009;
+      z-index: 30; -webkit-overflow-scrolling: touch;
     }
     .message {
       display: flex; align-items: center; gap: 8px;
-      min-height: 34px; padding: 5px 7px; border-radius: 8px;
+      min-height: 30px; padding: 4px 6px; border-radius: 7px;
       border: 1px solid var(--line); background: #141a22;
-      font-size: .82rem; line-height: 1.2;
+      font-size: .8rem; line-height: 1.2;
     }
-    .message span { flex: 1; }
-    .message.info { border-left: 4px solid var(--accent); }
-    .message.ok { border-left: 4px solid var(--ok); }
-    .message.warn { border-left: 4px solid var(--warn); }
-    .message.error { border-left: 4px solid var(--error); }
-    .message.empty { color: var(--muted); border-style: dashed; }
+    .message span {
+      flex: 1; min-width: 0; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap;
+    }
+    .message.ok { border-left: 3px solid var(--ok); }
+    .message.info { border-left: 3px solid var(--accent); }
+    .message.warn { border-left: 3px solid var(--warn); }
+    .message.error { border-left: 3px solid var(--error); }
     .message button {
-      width: 30px; height: 30px; flex: none; border: 0; border-radius: 7px;
-      background: transparent; color: var(--muted); font-size: 1.05rem;
+      width: 24px; height: 24px; flex: none; border: 0; border-radius: 6px;
+      background: transparent; color: var(--muted);
+      font: inherit; font-size: 1rem; line-height: 1;
     }
 
     /* Tab bar. */
@@ -379,24 +403,6 @@
       </label>
     </header>
 
-    <!-- Message zone: one fixed-height area, messages stack and scroll inside. -->
-    <section class="messages" aria-live="polite" aria-label="Messages">
-      <div class="messages-head">
-        <span x-text="messages.length ? messages.length + (messages.length === 1 ? ' message' : ' messages') : 'Messages'"></span>
-        <button type="button" x-show="messages.length" @click="messages = []">Clear</button>
-      </div>
-      <div class="messages-stack">
-        <template x-for="m in messages" :key="m.id">
-          <div class="message" :class="m.level">
-            <span x-text="m.text"></span>
-            <button type="button" aria-label="Dismiss"
-                    @click="messages = messages.filter(x => x.id !== m.id)">×</button>
-          </div>
-        </template>
-        <div class="message empty" x-show="messages.length === 0">No messages</div>
-      </div>
-    </section>
-
     <!-- Pairing -->
     <section class="panel pair-panel" x-show="needsPairing">
       <h2>Pair this device</h2>
@@ -620,9 +626,37 @@
     </main>
 
     <footer class="footer">
-      <span class="dot" :class="connected ? 'ok' : ''"
-            :title="connected ? 'live updates' : 'offline'"></span>
-      <span class="version" x-text="version ? 'spaph v' + version : 'spaph'"></span>
+      <div class="footer-messages" :class="{ empty: !latestMessage() }"
+           role="button" tabindex="0" :aria-expanded="messagesOpen"
+           aria-label="Messages" aria-live="polite"
+           @click="messagesOpen = !messagesOpen"
+           @keydown.enter.prevent="messagesOpen = !messagesOpen">
+        <template x-if="latestMessage()">
+          <div class="msg-line" :class="latestMessage().level">
+            <span class="msg-dot"></span>
+            <span class="msg-text" x-text="latestMessage().text"></span>
+            <span class="msg-count" x-show="messages.length > 1"
+                  x-text="'+' + (messages.length - 1)"></span>
+            <button class="msg-dismiss" type="button" aria-label="Dismiss"
+                    @click.stop="dismissMessage(latestMessage().id)">×</button>
+          </div>
+        </template>
+        <span class="msg-empty" x-show="!latestMessage()">No messages</span>
+      </div>
+      <div class="footer-status">
+        <span class="dot" :class="connected ? 'ok' : ''"
+              :title="connected ? 'live updates' : 'offline'"></span>
+        <span class="version" x-text="version ? 'spaph v' + version : 'spaph'"></span>
+      </div>
+      <div class="message-stack" x-show="messagesOpen && messages.length" x-cloak>
+        <template x-for="m in messages" :key="m.id">
+          <div class="message" :class="m.level">
+            <span x-text="m.text"></span>
+            <button type="button" aria-label="Dismiss"
+                    @click="dismissMessage(m.id)">×</button>
+          </div>
+        </template>
+      </div>
     </footer>
   </div>
 

@@ -26,6 +26,7 @@ function shellApp() {
     ws: null,
     version: '',
     messages: [],
+    messagesOpen: false,
     nextMessageId: 1,
     status: { rig: null, scene: null, session: null, audio_output: null, midi_bindings: [] },
     rigs: [], sessions: [], scenes: [],
@@ -57,8 +58,21 @@ function shellApp() {
     },
 
     notify(level, text) {
-      this.messages.unshift({ id: this.nextMessageId++, level, text });
+      const id = this.nextMessageId++;
+      this.messages.unshift({ id, level, text });
       if (this.messages.length > 50) this.messages.pop();
+      // Informational/success messages fade after a few seconds; warnings and
+      // errors stay until dismissed.
+      if (level === 'ok' || level === 'info') {
+        setTimeout(() => this.dismissMessage(id), 4000);
+      }
+    },
+    latestMessage() {
+      return this.messages[0] || null;
+    },
+    dismissMessage(id) {
+      this.messages = this.messages.filter(m => m.id !== id);
+      if (!this.messages.length) this.messagesOpen = false;
     },
 
     async pair() {
