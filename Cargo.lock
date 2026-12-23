@@ -2745,7 +2745,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-app"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "serde_json",
  "spaph-audio",
@@ -2762,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-audio"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "cpal 0.18.2",
  "spaph-backing",
@@ -2774,7 +2774,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-backing"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "rubato",
  "spaph-types",
@@ -2784,7 +2784,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-cli"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2817,7 +2817,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-config"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2826,7 +2826,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-midi"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "midir",
  "spaph-types",
@@ -2836,7 +2836,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-midi-router"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "spaph-midi",
  "spaph-types",
@@ -2844,7 +2844,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-osc"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "rosc",
  "tracing",
@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-plugin"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2862,7 +2862,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-types"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2871,7 +2871,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-vst2"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "spaph-plugin",
  "spaph-types",
@@ -2884,7 +2884,7 @@ dependencies = [
 
 [[package]]
 name = "spaph-vst3"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "serde_json",
  "spaph-plugin",
@@ -4057,7 +4057,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.13.0"
+version = "0.14.0"
 
 [[package]]
 name = "xz2"
