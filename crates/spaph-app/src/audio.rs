@@ -38,7 +38,6 @@ pub fn resolve_device_arg(token: &str) -> std::result::Result<usize, String> {
     match_device(token, &names)
 }
 
-
 /// Mix a plugin to the current output device (`audio connect <id>`).
 /// Returns the device name shown to the user.
 pub fn connect_plugin_to_audio(id: u32) -> spaph_types::Result<String> {
@@ -63,6 +62,25 @@ pub fn connect_plugin_to_audio(id: u32) -> spaph_types::Result<String> {
         Some(i) => spaph_audio::device_name(Some(i)).unwrap_or_else(|| format!("device {}", i)),
         None => "default".to_string(),
     })
+}
+
+/// Name of the current audio output, as shown to the user.
+pub fn audio_output_name() -> String {
+    match spaph_audio::get_device_index() {
+        Some(i) => spaph_audio::device_name(Some(i)).unwrap_or_else(|| format!("device {}", i)),
+        None => "default".to_string(),
+    }
+}
+
+/// Stop mixing a plugin to the audio output (`audio disconnect <id>`).
+pub fn disconnect_plugin_from_audio(id: u32) -> spaph_types::Result<()> {
+    if !spaph_audio::active_ids().contains(&id) {
+        return Err(spaph_types::SpaphError::NotFound(format!(
+            "plugin {} is not connected to audio",
+            id
+        )));
+    }
+    spaph_audio::disarm(id)
 }
 
 #[cfg(test)]

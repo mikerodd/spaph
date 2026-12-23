@@ -20,9 +20,8 @@ function spaphApp() {
     loading: false,
     error: '',
     defaultsMsg: '',
-    midiInputs: [],
     audioOutputs: [],
-    defaults: { midi_input: null, audio_output: null },
+    defaults: { audio_output: null },
     available: [],
     loaded: [],
     q: '',
@@ -35,7 +34,7 @@ function spaphApp() {
     async pair() {
       this.loading = true; this.error = '';
       try {
-        await api('/api/pair', { method: 'POST', body: JSON.stringify({ code: this.pairCode }) });
+        await api('/api/v1/pair', { method: 'POST', body: JSON.stringify({ code: this.pairCode }) });
         this.needsPairing = false;
         this.pairCode = '';
         await this.refreshAll();
@@ -55,21 +54,19 @@ function spaphApp() {
     },
 
     async loadDevices() {
-      const [midi, audio] = await Promise.all([api('/api/midi/inputs'), api('/api/audio/outputs')]);
-      this.midiInputs = midi || []; this.audioOutputs = audio || [];
+      this.audioOutputs = await api('/api/v1/audio/outputs') || [];
     },
     async loadDefaults() {
-      const d = await api('/api/defaults');
-      this.defaults = { midi_input: d.midi_input || '', audio_output: d.audio_output || '' };
+      const d = await api('/api/v1/defaults');
+      this.defaults = { audio_output: d.audio_output || '' };
     },
     async saveDefaults() {
       this.loading = true; this.defaultsMsg = ''; this.error = '';
       try {
-        const d = await api('/api/defaults', { method: 'PUT', body: JSON.stringify({
-          midi_input: this.defaults.midi_input || null,
+        const d = await api('/api/v1/defaults', { method: 'PUT', body: JSON.stringify({
           audio_output: this.defaults.audio_output || null,
         })});
-        this.defaults = { midi_input: d.midi_input || '', audio_output: d.audio_output || '' };
+        this.defaults = { audio_output: d.audio_output || '' };
         this.defaultsMsg = 'Saved';
       } catch (e) { this.error = e.message; }
       finally { this.loading = false; }
@@ -80,16 +77,16 @@ function spaphApp() {
         const params = new URLSearchParams();
         if (this.q) params.set('q', this.q);
         if (this.favoritesOnly) params.set('favorite', '1');
-        this.available = await api('/api/plugins/available' + (params.toString() ? '?' + params : ''));
+        this.available = await api('/api/v1/plugins/available' + (params.toString() ? '?' + params : ''));
       } catch (e) { this.error = e.message; }
       finally { this.loading = false; }
     },
-    async loadLoaded() { this.loaded = await api('/api/plugins/loaded'); },
+    async loadLoaded() { this.loaded = await api('/api/v1/plugins/loaded'); },
     async toggleFavorite(p) {
       this.loading = true; this.error = '';
       try {
-        if (p.favorite) await api('/api/favorites/' + encodeURIComponent(p.plugin_id), { method: 'DELETE' });
-        else await api('/api/favorites', { method: 'POST', body: JSON.stringify({ plugin_id: p.plugin_id }) });
+        if (p.favorite) await api('/api/v1/favorites/' + encodeURIComponent(p.plugin_id), { method: 'DELETE' });
+        else await api('/api/v1/favorites', { method: 'POST', body: JSON.stringify({ plugin_id: p.plugin_id }) });
         await this.loadAvailable();
       } catch (e) { this.error = e.message; }
       finally { this.loading = false; }
@@ -97,7 +94,7 @@ function spaphApp() {
     async loadPlugin(p) {
       this.loading = true; this.error = '';
       try {
-        const data = await api('/api/plugins/load', { method: 'POST', body: JSON.stringify({ plugin_id: p.plugin_id }) });
+        const data = await api('/api/v1/plugins/load', { method: 'POST', body: JSON.stringify({ plugin_id: p.plugin_id }) });
         if (data?.plugin && !data.plugin.audio_armed) {
           this.error = `Loaded ${data.plugin.name}, but not armed. Check defaults/audio.`;
         }
@@ -108,7 +105,7 @@ function spaphApp() {
     async unloadPlugin(p) {
       this.loading = true; this.error = '';
       try {
-        await api('/api/plugins/' + encodeURIComponent(p.id), { method: 'DELETE' });
+        await api('/api/v1/plugins/' + encodeURIComponent(p.id), { method: 'DELETE' });
         await this.loadLoaded();
       } catch (e) { this.error = e.message; }
       finally { this.loading = false; }

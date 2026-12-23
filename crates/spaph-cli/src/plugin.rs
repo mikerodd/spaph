@@ -71,11 +71,11 @@ pub(crate) fn load_plugin(
     // Auto-connect defaults only when explicitly requested (`auto`), so scripts and
     // interactive loads are consistent: connections are opt-in.
     if auto {
-        let defaults = spaph_app::connect_defaults(id);
-        for line in defaults.lines {
+        let connections = spaph_app::connect_auto(id);
+        for line in connections.lines {
             out.line(line);
         }
-        for (message, failed) in defaults.diagnostics {
+        for (message, failed) in connections.diagnostics {
             if failed {
                 out.error(message);
             } else {
@@ -284,8 +284,7 @@ pub(crate) fn run_plugin_arm(parts: &[String]) -> CommandResult {
     } else {
         None
     };
-    spaph_app::arm_plugin(pid, alias)
-        .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    spaph_app::arm_plugin(pid, alias).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
     Ok(vec![format!("plugin {} armed", pid)].to_output())
 }
 
@@ -310,10 +309,7 @@ pub(crate) fn run_plugin_hide(parts: &[String]) -> CommandResult {
             pid
         )));
     }
-    Err(CommandError::failed(format!(
-        "plugin {} not found",
-        pid
-    )))
+    Err(CommandError::failed(format!("plugin {} not found", pid)))
 }
 
 /// `plugin show <plugin_id>`
@@ -332,7 +328,8 @@ pub(crate) fn run_plugin_show(parts: &[String]) -> CommandResult {
     Ok(vec![format!(
         "editor opened for plugin {} (plugin hide {} closes it)",
         pid, pid
-    )].to_output())
+    )]
+    .to_output())
 }
 
 /// `plugin unload <plugin_id|all>`
@@ -377,10 +374,8 @@ pub(crate) fn run_plugin_connect(parts: &[String]) -> CommandResult {
             "usage: plugin connect <source> <target>".to_string(),
         ));
     }
-    let (Some(src), Some(dst)) = (
-        resolve_plugin_arg(&parts[2]),
-        resolve_plugin_arg(&parts[3]),
-    ) else {
+    let (Some(src), Some(dst)) = (resolve_plugin_arg(&parts[2]), resolve_plugin_arg(&parts[3]))
+    else {
         return Err(CommandError::failed(
             "invalid plugin id or alias".to_string(),
         ));
@@ -443,8 +438,7 @@ pub(crate) fn run_plugin_param(parts: &[String]) -> CommandResult {
                     "usage: plugin param get <plugin_id> <index>".to_string(),
                 ));
             }
-            let (Some(pid), Ok(idx)) =
-                (resolve_plugin_arg(&parts[3]), parts[4].parse::<u32>())
+            let (Some(pid), Ok(idx)) = (resolve_plugin_arg(&parts[3]), parts[4].parse::<u32>())
             else {
                 return Err(CommandError::failed("invalid ids".to_string()));
             };
@@ -465,11 +459,7 @@ pub(crate) fn run_plugin_param(parts: &[String]) -> CommandResult {
                 return Err(CommandError::failed("invalid args".to_string()));
             };
             spaph_app::set_parameter(pid, idx, value as f64).map_err(command_error)?;
-            Ok(vec![format!(
-                "set param {} = {} for plugin {}",
-                idx, value, pid
-            )]
-            .to_output())
+            Ok(vec![format!("set param {} = {} for plugin {}", idx, value, pid)].to_output())
         }
         other => Err(CommandError::failed(format!(
             "unknown param action: {}",
@@ -517,8 +507,7 @@ pub(crate) fn run_plugin_preset(parts: &[String]) -> CommandResult {
                     "usage: plugin preset select <plugin_id> <preset_id>".to_string(),
                 ));
             }
-            let (Some(pid), Ok(preset)) =
-                (resolve_plugin_arg(&parts[3]), parts[4].parse::<u32>())
+            let (Some(pid), Ok(preset)) = (resolve_plugin_arg(&parts[3]), parts[4].parse::<u32>())
             else {
                 return Err(CommandError::failed("invalid ids".to_string()));
             };
@@ -594,7 +583,9 @@ pub(crate) fn run_plugin_fav(parts: &[String]) -> CommandResult {
                     "usage: plugin fav add <name-or-path>".to_string(),
                 ));
             }
-            fav_add(&parts[3]).map_err(|e| CommandError::failed(format!("error: {}", e))).to_output()
+            fav_add(&parts[3])
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))
+                .to_output()
         }
         "remove" => {
             if parts.len() < 4 {
@@ -602,7 +593,9 @@ pub(crate) fn run_plugin_fav(parts: &[String]) -> CommandResult {
                     "usage: plugin fav remove <name-or-path>".to_string(),
                 ));
             }
-            fav_remove(&parts[3]).map_err(|e| CommandError::failed(format!("error: {}", e))).to_output()
+            fav_remove(&parts[3])
+                .map_err(|e| CommandError::failed(format!("error: {}", e)))
+                .to_output()
         }
         "list" => fav_list()
             .map_err(|e| CommandError::failed(format!("error: {}", e)))
@@ -629,7 +622,9 @@ pub(crate) fn run_plugin_scan(_parts: &[String]) -> CommandResult {
 /// `plugin available [pattern]`
 pub(crate) fn run_plugin_available(parts: &[String]) -> CommandResult {
     let pattern = parts.get(2).map(|s| s.as_str());
-    list_available(pattern).map_err(|e| CommandError::failed(format!("error: {}", e))).to_output()
+    list_available(pattern)
+        .map_err(|e| CommandError::failed(format!("error: {}", e)))
+        .to_output()
 }
 
 /// `plugin classes <path>`
@@ -711,8 +706,12 @@ pub(crate) fn run_plugin_list(parts: &[String]) -> CommandResult {
                         } else {
                             s.push_str(" (all)");
                         }
-                        if let Some(range) = &c.note_range {
-                            s.push_str(&format!(" notes {}", range));
+                        if let Some((lo, hi)) = c.note_range {
+                            s.push_str(&format!(
+                                " notes {}-{}",
+                                spaph_midi_router::note_name(lo),
+                                spaph_midi_router::note_name(hi)
+                            ));
                         }
                         match c.event_filter.as_str() {
                             "NotesOnly" => s.push_str(" NOCC"),
@@ -736,18 +735,10 @@ pub(crate) fn run_plugin_list(parts: &[String]) -> CommandResult {
                 .unwrap_or_default();
             out.push(format!(
                 "  #{}{} {} ({}) - {} params{} | midi: {} | audio: {}",
-                p.id,
-                alias_str,
-                p.name,
-                p.format,
-                p.num_params,
-                input_str,
-                midi_str,
-                audio_str
+                p.id, alias_str, p.name, p.format, p.num_params, input_str, midi_str, audio_str
             ));
         }
         return Ok(out.to_output());
     }
     Ok(Vec::new().to_output())
 }
-

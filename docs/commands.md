@@ -9,7 +9,7 @@ prompt, in scripts (`*.spaph`), and over OSC (`/spaph/command`).
 - Arguments are split on whitespace; `"..."` and `'...'` quote arguments
   containing spaces. The opening and closing quote must be the same character.
 - Lines starting with `#` are comments in scripts.
-- Scripts may declare parameters with `# param name[=default]`; callers pass
+- Scripts may declare parameters with `# spaph: param name[=default]`; callers pass
   them as `name=value` after the script name in `exec`.
 - `quit` / `exit` end the current script (or the program at the top level).
 - There are no `--` flags. Options are expressed as keywords or positionals.
@@ -39,7 +39,7 @@ prompt, in scripts (`*.spaph`), and over OSC (`/spaph/command`).
 
 | Command | Description |
 |---|---|
-| `plugin load <path>[,<class>] [as <name>] [auto]` | Load a plugin. Optional class id after a comma, optional alias, optional auto-connect of defaults. |
+| `plugin load <path>[,<class>] [as <name>] [auto]` | Load a plugin. Optional class id after a comma, optional alias (defaults to the plugin name, with `-2`, `-3`… for duplicates), optional auto-connect to the current audio output and `midi1`. |
 | `plugin classes <path>` | List classes contained in a VST3 bundle. |
 | `plugin scan` | Scan `plugin_dirs` and rebuild `plugin-index.json`, stored in `state` subdirectory. |
 | `plugin list` | List loaded plugins. |
@@ -122,11 +122,17 @@ Notes:
 ## exec and session
 
 - `exec <script> [name=value...]` runs a script relative to the config file
-  folder. Parameters are declared in the script with `# param`.
-- `session save <name>` saves plugins, connections, and state. If `<name>`
-  ends in `.zip`, a zip archive is created; otherwise a directory.
+  folder. Parameters are declared in the script with `# spaph: param`.
+- `session save <name>` saves plugins, connections, and state. Relative names
+  are written under the first `script_dirs` entry (anchored to the working
+  directory); absolute paths are used as-is. It also embeds each loaded
+  plugin's state as a sidecar preset snapshot and records the last applied
+  preset name, without modifying the curated preset library. If `<name>` ends
+  in `.zip`, a zip archive is created; otherwise a directory.
 - `session overwrite <name>` replaces an existing saved session.
-- `session load <name>` restores a saved session.
+- `session load <name>` restores a saved session, including its embedded
+  snapshots. Relative names resolve against the working directory first (for
+  legacy sessions), then `script_dirs`.
 
 ## Examples
 

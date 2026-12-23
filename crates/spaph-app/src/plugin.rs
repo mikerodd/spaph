@@ -3,10 +3,10 @@
 //! These functions coordinate the plugin manager with the audio graph and MIDI
 //! router. Editor windows stay in `spaph-cli`.
 
-use crate::midi::connect_midi;
-use crate::{EditorAction, config, manager, midi_router, plugin_index_path};
+use crate::midi::{connect_midi, midi_bindings};
 use crate::plugins::PluginIdentity;
-use spaph_midi_router::{RouteFilter, note_name};
+use crate::{EditorAction, connect_plugin_to_audio, manager, midi_router, plugin_index_path};
+use spaph_midi_router::RouteFilter;
 use spaph_types::{MidiEventFilter, PluginFormat, Result, SpaphError};
 use std::path::{Path, PathBuf};
 
@@ -55,6 +55,7 @@ pub fn unload_plugin(id: u32) -> Result<()> {
     disconnect_plugin_routes(id);
     manager().lock().unwrap().unload(id)?;
     spaph_audio::detach(id);
+    crate::presets::clear_plugin_preset_state(id);
     Ok(())
 }
 
@@ -62,8 +63,11 @@ pub fn unload_plugin(id: u32) -> Result<()> {
 #[derive(Clone, Debug)]
 pub struct MidiRouteView {
     pub port: String,
+    /// Real device bound to this virtual bus, if any.
+    pub device: Option<String>,
     pub channel: Option<u8>,
-    pub note_range: Option<String>,
+    pub note_range: Option<(u8, u8)>,
+    pub transpose: Option<i8>,
     pub event_filter: String,
 }
 
@@ -77,6 +81,7 @@ pub struct PluginView {
     pub format: String,
     pub armed: bool,
     pub num_params: usize,
+    pub gain: f32,
     pub input_from: Option<u32>,
     pub audio_armed: bool,
     pub audio_output: Option<String>,
@@ -88,14 +93,15 @@ fn view_of(summary: &crate::plugins::PluginSummary) -> PluginView {
         .routes_for(summary.id)
         .into_iter()
         .map(|c| MidiRouteView {
+            device: crate::midi_router().binding(&c.port),
             port: c.port,
             channel: c.channel,
-            note_range: c
-                .note_range
-                .map(|(lo, hi)| format!("{}-{}", note_name(lo), note_name(hi))),
+            note_range: c.note_range,
+            transpose: c.transpose,
             event_filter: format!("{:?}", c.event_filter),
         })
         .collect();
+    let gain = summary.gain;
     let audio_armed = spaph_audio::active_ids().contains(&summary.id);
     let audio_output = audio_armed.then(|| {
         spaph_audio::device_name(spaph_audio::get_device_index())
@@ -115,6 +121,7 @@ fn view_of(summary: &crate::plugins::PluginSummary) -> PluginView {
         format: format!("{:?}", summary.format),
         armed: summary.armed,
         num_params: summary.num_params,
+        gain,
         input_from: summary.input_from,
         audio_armed,
         audio_output,
@@ -125,6 +132,12 @@ fn view_of(summary: &crate::plugins::PluginSummary) -> PluginView {
 /// Resolve a plugin id or alias.
 pub fn resolve_plugin(token: &str) -> Option<u32> {
     manager().lock().unwrap().resolve(token)
+}
+
+/// Replace legacy positional aliases (`p1`, `p2`, …) and fill missing ones with
+/// readable plugin names. Called after a session load.
+pub fn normalize_plugin_aliases() -> usize {
+    manager().lock().unwrap().normalize_aliases()
 }
 
 /// Whether a plugin with this id is loaded.
@@ -184,50 +197,50 @@ pub struct DefaultConnections {
     pub diagnostics: Vec<(String, bool)>,
 }
 
-/// Apply `defaults.midi_input` and `defaults.audio_output` to a freshly loaded plugin.
-pub fn connect_defaults(id: u32) -> DefaultConnections {
+/// Virtual MIDI bus used by auto-connect.
+pub const AUTO_MIDI_BUS: &str = "midi1";
+
+/// Connect a freshly loaded plugin to `midi1` (when it is bound to a device)
+/// and to the current audio output.
+pub fn connect_auto(id: u32) -> DefaultConnections {
     let mut out = DefaultConnections::default();
-    let Ok(cfg) = config().read() else {
-        return out;
-    };
-    if let Some(port) = &cfg.defaults.midi_input {
-        let report = connect_midi(
-            port.clone(),
-            id,
-            None,
-            None,
-            MidiEventFilter::All,
-            None,
-        );
-        out.lines.extend(report.lines);
-        if let Some(warning) = report.warning {
-            out.diagnostics.push((warning, false));
-        }
-        if let Some(error) = report.error {
-            out.diagnostics.push((error, true));
-        }
-        out.lines.push(format!("  midi: connected to {}", port));
-    }
-    if let Some(dev) = &cfg.defaults.audio_output {
-        let devs = spaph_audio::list_devices().unwrap_or_default();
-        let idx = devs.iter().position(|d| d == dev);
-        let mgr = manager().lock().unwrap();
-        let inst = mgr.get_instance(id);
-        let q = mgr.get_midi_queue(id);
-        let gain = mgr.get_gain_handle(id);
-        drop(mgr);
-        if let (Some(inst), Some(q), Some(gain)) = (inst, q, gain) {
-            let _ = spaph_audio::set_output_device(idx);
-            if spaph_audio::arm(id, inst, gain, q).is_ok() {
-                let name = spaph_audio::device_name(idx).unwrap_or_else(|| dev.clone());
-                out.lines.push(format!("  audio: connected to {}", name));
-            } else {
-                out.diagnostics.push((
-                    format!("warning: failed to arm audio for default device {}", dev),
-                    false,
-                ));
+    let bound = midi_bindings()
+        .into_iter()
+        .find(|b| b.bus == AUTO_MIDI_BUS)
+        .and_then(|b| b.device);
+    match bound {
+        Some(device) => {
+            let report = connect_midi(
+                AUTO_MIDI_BUS.to_string(),
+                id,
+                None,
+                None,
+                MidiEventFilter::All,
+                None,
+            );
+            out.lines.extend(report.lines);
+            if let Some(warning) = report.warning {
+                out.diagnostics.push((warning, false));
             }
+            if let Some(error) = report.error {
+                out.diagnostics.push((error, true));
+            }
+            out.lines
+                .push(format!("  midi: {} via {}", AUTO_MIDI_BUS, device));
         }
+        None => out.diagnostics.push((
+            format!(
+                "warning: {} is not bound to a MIDI device; MIDI not connected",
+                AUTO_MIDI_BUS
+            ),
+            false,
+        )),
+    }
+    match connect_plugin_to_audio(id) {
+        Ok(name) => out.lines.push(format!("  audio: connected to {}", name)),
+        Err(e) => out
+            .diagnostics
+            .push((format!("warning: audio not connected: {}", e), false)),
     }
     out
 }
@@ -312,10 +325,11 @@ pub fn load_plugin(
         };
 
     tracing::info!("load: calling plugin loader for {}", path.display());
-    let id = manager()
-        .lock()
-        .unwrap()
-        .load_as_with_class(&path, alias, class_id.as_deref(), true)?;
+    let id =
+        manager()
+            .lock()
+            .unwrap()
+            .load_as_with_class(&path, alias, class_id.as_deref(), true)?;
     tracing::info!("load: plugin registered as #{}", id);
     let summary = manager()
         .lock()
@@ -351,6 +365,7 @@ pub fn ready_plugin(id: u32, show_editor: bool) -> Result<EditorAction> {
     manager().lock().unwrap().ready(id)?;
     let _ = spaph_audio::disarm(id);
     disconnect_plugin_routes(id);
+    crate::presets::clear_plugin_preset_state(id);
     Ok(if show_editor {
         EditorAction::Open(id)
     } else {
@@ -388,6 +403,22 @@ mod tests {
         assert!(toggle_plugin(9999, "ready").is_err());
         assert!(toggle_plugin(9999, "armed").is_err());
     }
+
+    #[test]
+    fn connect_auto_without_midi1_binding_skips_midi() {
+        // Tests start with no real device bound to midi1.
+        let out = connect_auto(9999);
+        assert!(
+            out.lines.iter().all(|line| !line.contains("midi:")),
+            "no MIDI route without a bound device"
+        );
+        assert!(
+            out.diagnostics
+                .iter()
+                .any(|(message, failed)| message.contains("midi1") && !*failed),
+            "a non-fatal warning explains the skipped MIDI connection"
+        );
+    }
 }
 
 /// Ids of plugins currently armed (in service, not pooled).
@@ -404,7 +435,13 @@ pub fn armed_ids() -> Vec<u32> {
 
 /// Ids of every loaded plugin, armed or pooled.
 pub fn all_ids() -> Vec<u32> {
-    manager().lock().unwrap().list().iter().map(|p| p.id).collect()
+    manager()
+        .lock()
+        .unwrap()
+        .list()
+        .iter()
+        .map(|p| p.id)
+        .collect()
 }
 
 /// Reset the id counter when no plugins remain (after `plugin unload all`).
@@ -418,6 +455,9 @@ pub fn move_to_pool(id: u32) -> bool {
     disconnect_plugin_routes(id);
     let moved = manager().lock().unwrap().ready(id).is_ok();
     let _ = spaph_audio::disarm(id);
+    if moved {
+        crate::presets::clear_plugin_preset_state(id);
+    }
     moved
 }
 

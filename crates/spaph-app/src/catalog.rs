@@ -2,21 +2,21 @@
 
 use crate::{config, config_path, plugin_index_path, state_dir};
 use spaph_types::Result;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-pub fn web_plugin_id(path: &str, class_id: Option<&str>) -> String {
-    // Stable, deterministic, web-only opaque id. Not security.
+/// Stable, deterministic opaque id for a string. Not a security mechanism.
+pub fn opaque_id(seed: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in path
-        .as_bytes()
-        .iter()
-        .chain(std::iter::once(&0u8))
-        .chain(class_id.unwrap_or("").as_bytes())
-    {
+    for b in seed.as_bytes() {
         h ^= *b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
     format!("{:016x}", h)
+}
+
+/// Opaque id of a plugin identity (`path` + class id).
+pub fn web_plugin_id(path: &str, class_id: Option<&str>) -> String {
+    opaque_id(&format!("{}\0{}", path, class_id.unwrap_or("")))
 }
 
 pub fn ensure_web_ids(entries: &mut [serde_json::Value]) {
@@ -98,11 +98,88 @@ pub fn save_config_defaults() -> std::result::Result<(), String> {
     std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {}", path.display(), e))
 }
 
-
 /// Result of rescanning the plugin directories.
 pub struct ScanReport {
     pub lines: Vec<String>,
     pub warning: Option<String>,
+}
+
+/// Lowercased extension of a path (`""` when it has none).
+fn extension_lower(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase()
+}
+
+/// Index a VST3 module: a bundle directory or a legacy single-file module.
+///
+/// One entry per declared audio class, or a single entry named after the file
+/// stem when the module declares none (flat modules carry no `moduleinfo.json`).
+fn push_vst3_entries(path: &Path, entries: &mut Vec<serde_json::Value>) {
+    let bundle = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+    let path_str = path.display().to_string();
+    let classes = spaph_vst3::list_classes(path).unwrap_or_default();
+    if classes.is_empty() {
+        entries.push(serde_json::json!({"web_id": web_plugin_id(&path_str, None), "name": bundle, "format": "VST3", "path": path_str, "bundle_name": bundle}));
+    } else {
+        for (name, cid) in classes {
+            entries.push(serde_json::json!({"web_id": web_plugin_id(&path_str, Some(&cid)), "name": name, "format": "VST3", "path": path_str, "class_id": cid, "bundle_name": bundle}));
+        }
+    }
+}
+
+/// Walk a plugin root and index every VST2/VST3/LV2 module found.
+///
+/// VST3 modules are indexed whether they are bundle directories or flat files:
+/// the loader accepts both layouts (`spaph_vst3::Vst3Factory::can_load`), so the
+/// catalog must too. A bundle is indexed as a whole and not descended into.
+fn collect_plugin_entries(root: &Path) -> Vec<serde_json::Value> {
+    let mut entries = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                match extension_lower(&p).as_str() {
+                    "vst3" => push_vst3_entries(&p, &mut entries),
+                    "lv2" => {
+                        let name = p
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let path = p.display().to_string();
+                        entries.push(serde_json::json!({"web_id": web_plugin_id(&path, None), "name": name, "format": "LV2", "path": path}));
+                    }
+                    _ => stack.push(p),
+                }
+            } else {
+                match extension_lower(&p).as_str() {
+                    "vst3" => push_vst3_entries(&p, &mut entries),
+                    "so" | "dll" | "vst" => {
+                        let name = p
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let path = p.display().to_string();
+                        entries.push(serde_json::json!({"web_id": web_plugin_id(&path, None), "name": name, "format": "VST2", "path": path}));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    entries
 }
 
 pub fn scan_plugins() -> Result<ScanReport> {
@@ -122,62 +199,7 @@ pub fn scan_plugins() -> Result<ScanReport> {
         if !root.exists() {
             continue;
         }
-        let mut stack = vec![root];
-        while let Some(dir) = stack.pop() {
-            let rd = match std::fs::read_dir(&dir) {
-                Ok(r) => r,
-                Err(_) => continue,
-            };
-            for ent in rd.flatten() {
-                let p = ent.path();
-                if p.is_dir() {
-                    if p.extension().map(|e| e == "vst3").unwrap_or(false) {
-                        let bundle = p
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let classes = spaph_vst3::list_classes(&p).unwrap_or_default();
-                        if classes.is_empty() {
-                            let path = p.display().to_string();
-                            entries.push(serde_json::json!({"web_id": web_plugin_id(&path, None), "name": bundle, "format": "VST3", "path": path, "bundle_name": bundle}));
-                        } else {
-                            for (name, cid) in classes {
-                                let path = p.display().to_string();
-                                entries.push(serde_json::json!({"web_id": web_plugin_id(&path, Some(&cid)), "name": name, "format": "VST3", "path": path, "class_id": cid, "bundle_name": bundle}));
-                            }
-                        }
-                        continue;
-                    }
-                    if p.extension().map(|e| e == "lv2").unwrap_or(false) {
-                        let name = p
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let path = p.display().to_string();
-                        entries.push(serde_json::json!({"web_id": web_plugin_id(&path, None), "name": name, "format": "LV2", "path": path}));
-                        continue;
-                    }
-                    stack.push(p);
-                } else {
-                    let ext = p
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("")
-                        .to_lowercase();
-                    if ext == "so" || ext == "dll" || ext == "vst" {
-                        let name = p
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let path = p.display().to_string();
-                        entries.push(serde_json::json!({"web_id": web_plugin_id(&path, None), "name": name, "format": "VST2", "path": path}));
-                    }
-                }
-            }
-        }
+        entries.extend(collect_plugin_entries(&root));
     }
     let index = serde_json::json!({"version": 1, "entries": entries});
     std::fs::create_dir_all(state_dir()).map_err(|e| {
@@ -329,8 +351,6 @@ pub fn fav_list() -> Result<Vec<String>> {
     Ok(out)
 }
 
-
-
 pub fn scan_presets(dir: &PathBuf) -> Vec<String> {
     fn walk(dir: &PathBuf, out: &mut Vec<PathBuf>) {
         if let Ok(entries) = std::fs::read_dir(dir) {
@@ -357,3 +377,67 @@ pub fn scan_presets(dir: &PathBuf) -> Vec<String> {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("spaph_catalog_{}_{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn entry_names(entries: &[serde_json::Value]) -> Vec<String> {
+        let mut names: Vec<String> = entries
+            .iter()
+            .map(|e| {
+                e.get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn indexes_flat_vst3_files_and_bundle_directories() {
+        let root = tmp_dir("vst3_layouts");
+        // Legacy single-file modules: the loader accepts these, so the catalog must too.
+        std::fs::write(root.join("Flat.vst3"), b"").unwrap();
+        std::fs::write(root.join("UPPER.VST3"), b"").unwrap();
+        // A bundle directory, indexed as a whole.
+        let bundle = root.join("Bundle.vst3");
+        let inner = bundle.join("Contents").join("x86_64-win");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("Inner.vst3"), b"").unwrap();
+        // Nested below the root, with mixed extension case.
+        std::fs::create_dir_all(root.join("vendor")).unwrap();
+        std::fs::write(root.join("vendor").join("Nested.Vst3"), b"").unwrap();
+        // VST2 file for comparison.
+        std::fs::write(root.join("Legacy.dll"), b"").unwrap();
+
+        let names = entry_names(&collect_plugin_entries(&root));
+
+        assert!(names.contains(&"Flat".to_string()), "{names:?}");
+        assert!(names.contains(&"UPPER".to_string()), "{names:?}");
+        assert!(names.contains(&"Bundle".to_string()), "{names:?}");
+        assert!(names.contains(&"Nested".to_string()), "{names:?}");
+        assert!(names.contains(&"Legacy".to_string()), "{names:?}");
+        // A bundle is not descended into.
+        assert!(!names.contains(&"Inner".to_string()), "{names:?}");
+    }
+
+    #[test]
+    fn web_plugin_id_keeps_its_existing_hash() {
+        assert_eq!(web_plugin_id("a", Some("b")), "e5d29919042666b2");
+        assert_eq!(
+            web_plugin_id("/usr/lib/vst3/ZamComp.vst3", None),
+            "0af24a0ef98791b3"
+        );
+        assert_eq!(web_plugin_id("a", None), opaque_id("a\0"));
+    }
+}

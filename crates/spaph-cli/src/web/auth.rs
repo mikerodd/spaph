@@ -5,6 +5,13 @@
 //! that it sends on every API and WebSocket request. The code stays valid for the
 //! whole process, so pairing cannot expire during a gig.
 
+use super::ok;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -95,7 +102,11 @@ fn load_or_create_token() -> String {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Err(e) = std::fs::write(&path, &token) {
-        tracing::warn!("could not persist web session token to {}: {}", path.display(), e);
+        tracing::warn!(
+            "could not persist web session token to {}: {}",
+            path.display(),
+            e
+        );
     }
     #[cfg(unix)]
     {
@@ -188,6 +199,127 @@ pub fn announce(port: u16) {
     }
 }
 
+fn header_str<'a>(headers: &'a HeaderMap, name: header::HeaderName) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+/// The `Host` of an `Origin` header, or the whole value when it has no scheme.
+fn origin_host(origin: &str) -> &str {
+    origin
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(origin)
+}
+
+/// Whether the request's `Origin` (if any) is the same host as `Host`.
+fn origin_matches_host(headers: &HeaderMap) -> bool {
+    match (
+        header_str(headers, header::HOST),
+        header_str(headers, header::ORIGIN),
+    ) {
+        (_, None) => true,
+        (Some(host), Some(origin)) => origin_host(origin).eq_ignore_ascii_case(host),
+        (None, Some(_)) => false,
+    }
+}
+
+fn unauthorized(message: &str) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({"ok": false, "error": {"code": "UNAUTHORIZED", "message": message}})),
+    )
+        .into_response()
+}
+
+/// Reject requests whose browser origin is not the host they reached.
+pub(super) async fn origin_guard(req: axum::extract::Request, next: Next) -> Response {
+    if !origin_matches_host(req.headers()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok": false, "error": {"code": "FORBIDDEN", "message": "origin not allowed"}})),
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
+/// Require the session cookie (browser) or bearer token (scripts).
+pub(super) async fn require_auth(req: axum::extract::Request, next: Next) -> Response {
+    let auth = auth();
+    let allowed = auth.valid_cookie(header_str(req.headers(), header::COOKIE))
+        || auth.valid_bearer(header_str(req.headers(), header::AUTHORIZATION));
+    if allowed {
+        next.run(req).await
+    } else {
+        unauthorized("pairing required")
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct PairReq {
+    code: String,
+}
+
+/// Exchange the console pairing code for the session cookie.
+pub(super) async fn pair(Json(req): Json<PairReq>) -> Response {
+    match auth().check_pair_code(&req.code) {
+        Ok(()) => {
+            let mut res = ok(json!({"paired": true})).into_response();
+            if let Ok(value) = HeaderValue::from_str(&auth().cookie_header()) {
+                res.headers_mut().insert(header::SET_COOKIE, value);
+            }
+            res
+        }
+        Err(PairError::WrongCode) => unauthorized("invalid pairing code"),
+        Err(PairError::TooManyAttempts) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"ok": false, "error": {"code": "TOO_MANY_ATTEMPTS", "message": "too many pairing attempts; wait a minute"}})),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) fn cors_layer(app: Router) -> Router {
+    use axum::middleware::from_fn;
+    async fn cors(req: axum::extract::Request, next: Next) -> Response {
+        let origin = header_str(req.headers(), header::ORIGIN).map(str::to_string);
+        let allowed = origin.is_some() && origin_matches_host(req.headers());
+        if req.method() == Method::OPTIONS {
+            let mut res = StatusCode::NO_CONTENT.into_response();
+            if allowed {
+                let h = res.headers_mut();
+                h.insert(
+                    header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                    HeaderValue::from_str(origin.as_deref().unwrap_or("")).unwrap(),
+                );
+                h.insert(
+                    header::ACCESS_CONTROL_ALLOW_METHODS,
+                    HeaderValue::from_static("GET,POST,PUT,DELETE,OPTIONS"),
+                );
+                h.insert(
+                    header::ACCESS_CONTROL_ALLOW_HEADERS,
+                    HeaderValue::from_static("Content-Type, Authorization"),
+                );
+                h.insert(
+                    header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+                    HeaderValue::from_static("true"),
+                );
+            }
+            return res;
+        }
+        let mut res = next.run(req).await;
+        if allowed {
+            let h = res.headers_mut();
+            h.insert(header::VARY, HeaderValue::from_static("Origin"));
+            if let Ok(value) = HeaderValue::from_str(origin.as_deref().unwrap_or("")) {
+                h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+            }
+        }
+        res
+    }
+    app.layer(from_fn(cors))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,7 +373,10 @@ mod tests {
 
     #[test]
     fn cookie_header_is_parsed() {
-        assert_eq!(cookie_value("a=1; spaph_session=deadbeef; b=2"), Some("deadbeef"));
+        assert_eq!(
+            cookie_value("a=1; spaph_session=deadbeef; b=2"),
+            Some("deadbeef")
+        );
         assert_eq!(cookie_value("spaph_session=x"), Some("x"));
         assert_eq!(cookie_value("other=1"), None);
         assert_eq!(cookie_value(""), None);

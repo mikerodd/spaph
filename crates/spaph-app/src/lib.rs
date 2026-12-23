@@ -7,38 +7,61 @@ mod editor;
 mod midi;
 mod plugin;
 mod plugins;
+mod presets;
+mod rig;
 mod scene;
+mod scenes;
+mod scripts;
 mod session;
+mod sessions;
 mod state;
 
-pub use plugins::{
-    PluginIdentity, PluginManager, PluginSummary, run_with_timeout, validate_alias,
+pub use audio::{
+    audio_output_name, connect_plugin_to_audio, disconnect_plugin_from_audio, match_device,
+    resolve_device_arg,
 };
-pub use audio::{connect_plugin_to_audio, match_device, resolve_device_arg};
 pub use catalog::{
     ScanReport, ensure_web_ids, fav_add, fav_file_path, fav_list, fav_remove,
-    find_index_entry_by_web_id, list_available, load_favorites, read_plugin_index,
+    find_index_entry_by_web_id, list_available, load_favorites, opaque_id, read_plugin_index,
     resolve_plugin_ref, save_config_defaults, save_favorites, scan_plugins, scan_presets,
     web_plugin_id,
 };
 pub use defaults::{Defaults, defaults, set_defaults};
 pub use editor::EditorAction;
-pub use midi::{MidiConnectReport, connect_midi, disconnect_all_midi};
+pub use midi::{
+    MidiBindingView, MidiConnectReport, MidiSnapshot, bind_midi_bus, connect_midi,
+    disconnect_all_midi, disconnect_midi_route, midi_bindings, replace_midi_route,
+    restore_bindings, snapshot_bindings, unbind_midi_bus,
+};
 pub use plugin::{
-    DefaultConnections, LoadedPluginInfo, MidiRouteView, ParamView, PluginView, all_ids, arm_plugin, armed_ids, connect_defaults,
-    all_plugin_views, armed_plugin_views, get_parameter, has_plugin, list_parameters,
-    list_presets, load_plugin, load_preset, move_to_pool,
-    plugin_view, pool_plugin_views, ready_plugin, resolve_plugin, save_preset, select_preset,
-    set_parameter, set_plugin_gain,
-    reset_next_id, toggle_plugin,
-    connect_plugins, disconnect_plugin, unload_plugin,
+    DefaultConnections, LoadedPluginInfo, MidiRouteView, ParamView, PluginView, all_ids,
+    all_plugin_views, arm_plugin, armed_ids, armed_plugin_views, connect_auto, connect_plugins,
+    disconnect_plugin, get_parameter, has_plugin, list_parameters, list_presets, load_plugin,
+    load_preset, move_to_pool, normalize_plugin_aliases, plugin_view, pool_plugin_views,
+    ready_plugin, reset_next_id, resolve_plugin, save_preset, select_preset, set_parameter,
+    set_plugin_gain, toggle_plugin, unload_plugin,
+};
+pub use plugins::{PluginIdentity, PluginManager, PluginSummary, run_with_timeout, validate_alias};
+pub use presets::{
+    LoadedPreset, PresetEntry, PresetError, PresetSource, apply_session_presets,
+    capture_plugin_preset, list_plugin_presets, load_plugin_preset, plugin_preset_dir,
+    session_plugin_preset, validate_preset_name,
+};
+pub use rig::{
+    RigSnapshot, restore as restore_rig, rig_catalog, save_rig, snapshot as snapshot_rig,
 };
 pub use scene::{scene_end, scene_start};
-pub use session::{
-    SessionSaveReport, collect_plugins_from_session, load_session, save_session,
-    save_session_dir, validate_session_name, zip_directory,
+pub use scenes::{SceneInfo, SessionInfo, scan_scenes, scene_by_id, scene_catalog};
+pub use scripts::{
+    ScriptInfo, display_name, kind_label, scan_scripts, script_catalog, scripts_of_kind,
 };
+pub use session::{
+    SessionPresetEntry, SessionSaveReport, collect_plugins_from_session, load_session,
+    save_session, save_session_dir, session_preset_entries, validate_session_name, zip_directory,
+};
+pub use sessions::{SessionEntry, mark_session_loaded, session_by_id, session_catalog};
 pub use state::{
-    App, SceneState, app, config, config_dir, config_file, config_path, exe_dir, manager, midi_router,
-    plugin_index_path, scene, set_config, set_working_dir, state_dir, working_dir,
+    App, PerformanceState, SceneState, app, config, config_dir, config_file, config_path, exe_dir,
+    manager, midi_router, performance, plugin_index_path, scene, set_config, set_working_dir,
+    state_dir, working_dir,
 };

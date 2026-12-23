@@ -21,7 +21,10 @@ fn setup_temp(name: &str) -> PathBuf {
 fn write_config(dir: &PathBuf) {
     let cfg = json!({
         "plugin_dirs": [],
-        "defaults": {"midi_input": null, "audio_output": null}
+        "script_dirs": [dir.join("scripts").display().to_string()],
+        "scene_dirs": [dir.join("scenes").display().to_string()],
+        "preset_dirs": [dir.join("presets").display().to_string()],
+        "defaults": {"audio_output": null}
     });
     let config_dir = dir.join("config");
     fs::create_dir_all(&config_dir).unwrap();
@@ -128,9 +131,10 @@ async fn spawn_web_pairing(dir: &PathBuf, port: u16) -> (ChildGuard, String) {
             }
         }
     });
-    let code = tokio::task::spawn_blocking(move || code_rx.recv().expect("pairing code not printed"))
-        .await
-        .unwrap();
+    let code =
+        tokio::task::spawn_blocking(move || code_rx.recv().expect("pairing code not printed"))
+            .await
+            .unwrap();
     for _ in 0..100 {
         if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
             return (ChildGuard(child), code);
@@ -138,6 +142,787 @@ async fn spawn_web_pairing(dir: &PathBuf, port: u16) -> (ChildGuard, String) {
         std::thread::sleep(Duration::from_millis(50));
     }
     panic!("web server did not start on port {}", port);
+}
+
+#[tokio::test]
+async fn scripts_and_scenes_catalog_contract() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("catalog");
+    write_config(&dir);
+    write_index(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("scripts").join("home.spaph"),
+        "# spaph: kind=rig\n# spaph: name=Home\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("scenes").join("sessions")).unwrap();
+    std::fs::write(
+        dir.join("scenes").join("sessions").join("warmup.spaph"),
+        "# spaph: kind=session\n# spaph: name=Warmup\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scenes").join("rehearsal.scene.json"),
+        r#"{"name":"Rehearsal","sessions":["sessions/warmup.spaph"]}"#,
+    )
+    .unwrap();
+    let _child = spawn_web(&dir, 18194).await;
+    let client = authed_client(&dir);
+
+    let v: Value = client
+        .get("http://127.0.0.1:18194/api/v1/kinds")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    let rig = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == "rig")
+        .unwrap();
+    assert_eq!(rig["label"], "Rigs");
+    assert_eq!(rig["count"], 1);
+
+    let v: Value = client
+        .get("http://127.0.0.1:18194/api/v1/scripts?kind=rig")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"].as_array().unwrap().len(), 1);
+    assert_eq!(v["data"][0]["name"], "Home");
+    assert_eq!(v["data"][0]["kind"], "rig");
+    let rig_id = v["data"][0]["id"].as_str().unwrap().to_string();
+
+    let v: Value = client
+        .get("http://127.0.0.1:18194/api/v1/scenes")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"].as_array().unwrap().len(), 1);
+    assert_eq!(v["data"][0]["name"], "Rehearsal");
+    assert_eq!(v["data"][0]["sessions"][0]["name"], "Warmup");
+    assert_eq!(v["data"][0]["sessions"][0]["exists"], true);
+    let scene_id = v["data"][0]["id"].as_str().unwrap().to_string();
+
+    let v: Value = client
+        .get(format!("http://127.0.0.1:18194/api/v1/scenes/{}", scene_id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"]["name"], "Rehearsal");
+
+    let v: Value = client
+        .get("http://127.0.0.1:18194/api/v1/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let warmup = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "Warmup")
+        .unwrap();
+    assert_eq!(warmup["scenes"], json!(["Rehearsal"]));
+    assert_eq!(warmup["loadable"], true);
+    let session_id = warmup["id"].as_str().unwrap().to_string();
+
+    let v: Value = client
+        .post(format!(
+            "http://127.0.0.1:18194/api/v1/sessions/{}/load",
+            session_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["session"]["name"], "Warmup");
+
+    let v: Value = client
+        .post(format!(
+            "http://127.0.0.1:18194/api/v1/rigs/{}/apply",
+            rig_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["rig"]["name"], "Home");
+
+    let v: Value = client
+        .get("http://127.0.0.1:18194/api/v1/status")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"]["rig"]["name"], "Home");
+    assert_eq!(v["data"]["session"]["name"], "Warmup");
+    assert!(v["data"]["scene"].is_null());
+    assert!(v["data"]["midi_bindings"].as_array().unwrap().len() >= 1);
+
+    let v: Value = client
+        .post(format!(
+            "http://127.0.0.1:18194/api/v1/scenes/{}/start",
+            scene_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["scene"]["name"], "Rehearsal");
+    assert!(v["data"]["session"].is_null());
+
+    let v: Value = client
+        .post("http://127.0.0.1:18194/api/v1/scenes/end")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert!(v["data"]["scene"].is_null());
+}
+
+#[tokio::test]
+async fn audio_midi_and_rig_endpoints_contract() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("settings");
+    write_config(&dir);
+    write_index(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("scripts").join("home.spaph"),
+        "# spaph: kind=rig\n# spaph: name=Home\n",
+    )
+    .unwrap();
+    let _child = spawn_web(&dir, 18195).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18195/api/v1";
+
+    let v: Value = client
+        .get(format!("{}/audio/backends", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert!(!v["data"]["backends"].as_array().unwrap().is_empty());
+    assert!(v["data"]["sample_rate"].as_u64().unwrap() > 0);
+    assert!(v["data"]["buffer_size"].as_u64().unwrap() > 0);
+
+    let v: Value = client
+        .get(format!("{}/midi/bindings", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"][0]["bus"], "midi1");
+
+    let v: Value = client
+        .put(format!("{}/midi/bindings/midi99", base))
+        .json(&json!({"device": "nope"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], false, "unknown bus is rejected");
+
+    let v: Value = client
+        .delete(format!("{}/midi/bindings/midi1", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+
+    let v: Value = client
+        .get(format!("{}/rigs", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"].as_array().unwrap().len(), 1);
+    assert_eq!(v["data"][0]["name"], "Home");
+
+    let v: Value = client
+        .post(format!("{}/rigs", base))
+        .json(&json!({"name": "Gig"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["rig"]["name"], "Gig");
+    let saved = dir.join("scripts").join("gig.spaph");
+    let text = std::fs::read_to_string(saved).unwrap();
+    assert!(text.contains("# spaph: kind=rig"));
+    assert!(text.contains("# spaph: name=Gig"));
+
+    // A second rig with the same name (case-insensitive) is refused.
+    let v: Value = client
+        .post(format!("{}/rigs", base))
+        .json(&json!({"name": "gig"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], false);
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("already exists")
+    );
+    let v: Value = client
+        .get(format!("{}/rigs", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"].as_array().unwrap().len(), 2);
+
+    let v: Value = client
+        .post(format!("{}/sessions/save", base))
+        .json(&json!({"name": "bad:name"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], false, "invalid session name is rejected");
+}
+
+#[tokio::test]
+async fn preset_file_endpoints_contract() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("presets");
+    write_config(&dir);
+    write_index(&dir);
+    let _child = spawn_web(&dir, 18196).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18196/api/v1";
+
+    let res = client
+        .get(format!("{}/plugins/999/preset-files", base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let res = client
+        .post(format!("{}/plugins/999/preset-files", base))
+        .json(&json!({"name": "../bad"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "invalid names are rejected before the plugin lookup"
+    );
+
+    let res = client
+        .post(format!("{}/plugins/999/preset-files", base))
+        .json(&json!({"name": "Bass"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let res = client
+        .post(format!("{}/plugins/999/preset-files/load", base))
+        .json(&json!({"preset_id": "nope"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn audio_and_midi_routing_endpoints_contract() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("routing");
+    write_config(&dir);
+    write_index(&dir);
+    let _child = spawn_web(&dir, 18197).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18197/api/v1";
+
+    for (method, path) in [
+        ("PUT", format!("{}/plugins/999/audio/output", base)),
+        ("DELETE", format!("{}/plugins/999/audio/output", base)),
+        ("DELETE", format!("{}/audio/links/999", base)),
+    ] {
+        let req = match method {
+            "PUT" => client.put(path),
+            _ => client.delete(path),
+        };
+        let res = req.send().await.unwrap();
+        assert!(
+            res.status().is_client_error(),
+            "{} {}",
+            method,
+            res.status()
+        );
+    }
+
+    let res = client
+        .post(format!("{}/audio/links", base))
+        .json(&json!({"source": 999, "target": 998}))
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_client_error());
+
+    let res = client
+        .get(format!("{}/plugins/999/midi", base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::NOT_FOUND);
+
+    for body in [
+        json!({"channel": 17}),
+        json!({"note_min": 64, "note_max": 32}),
+        json!({"event_filter": "sysex"}),
+        json!({"channel": 1}),
+    ] {
+        let res = client
+            .put(format!("{}/plugins/999/midi/midi1", base))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            res.status().is_client_error(),
+            "{} should be rejected ({})",
+            body,
+            res.status()
+        );
+    }
+
+    let res = client
+        .delete(format!("{}/plugins/999/midi/midi1", base))
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_client_error());
+}
+
+#[tokio::test]
+async fn midi_route_note_range_is_applied() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = setup_temp("midi_range");
+    write_config(&dir);
+    let state_dir = dir.join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let idx = json!({
+        "version": 1,
+        "entries": [
+            {"web_id": "3333333333333333", "name": "amsynth", "format": "VST2", "path": plugin, "bundle_name": "amsynth"}
+        ]
+    });
+    fs::write(
+        state_dir.join("plugin-index.json"),
+        serde_json::to_string_pretty(&idx).unwrap(),
+    )
+    .unwrap();
+    let _child = spawn_web(&dir, 18198).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18198/api/v1";
+
+    let inputs: Value = client
+        .get(format!("{}/midi/inputs", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let Some(device) = inputs["data"]
+        .as_array()
+        .and_then(|ports| ports.first())
+        .and_then(|p| p.as_str())
+        .map(str::to_string)
+    else {
+        eprintln!("skipped: no MIDI input port");
+        return;
+    };
+
+    let v: Value = client
+        .put(format!("{}/midi/bindings/midi1", base))
+        .json(&json!({"device": device}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+
+    let v: Value = client
+        .post(format!("{}/plugins/load", base))
+        .json(&json!({"plugin_id": "3333333333333333"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    let id = v["data"]["plugin"]["id"].as_u64().unwrap();
+
+    let v: Value = client
+        .put(format!("{}/plugins/{}/midi/midi1", base, id))
+        .json(&json!({"note_min": 48, "note_max": 72}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+
+    let v: Value = client
+        .get(format!("{}/plugins/{}/midi", base, id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let route = &v["data"][0];
+    assert_eq!(route["bus"], "midi1");
+    assert_eq!(route["note_min"], 48);
+    assert_eq!(route["note_max"], 72);
+
+    let _ = client
+        .delete(format!("{}/plugins/{}", base, id))
+        .send()
+        .await;
+}
+
+#[tokio::test]
+async fn session_presets_embed_provenance_and_reload() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = setup_temp("session_presets");
+    write_config(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    let state_dir = dir.join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let idx = json!({
+        "version": 1,
+        "entries": [
+            {"web_id": "4444444444444444", "name": "amsynth", "format": "VST2", "path": plugin, "bundle_name": "amsynth"}
+        ]
+    });
+    fs::write(
+        state_dir.join("plugin-index.json"),
+        serde_json::to_string_pretty(&idx).unwrap(),
+    )
+    .unwrap();
+    let _child = spawn_web(&dir, 18199).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18199/api/v1";
+
+    let v: Value = client
+        .post(format!("{}/plugins/load", base))
+        .json(&json!({"plugin_id": "4444444444444444", "alias": "lead"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    let id = v["data"]["plugin"]["id"].as_u64().unwrap();
+
+    let v: Value = client
+        .put(format!("{}/plugins/{}/gain", base, id))
+        .json(&json!({"gain": 0.5}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(v["data"]["gain"], 0.5);
+
+    let v: Value = client
+        .put(format!("{}/plugins/{}/gain", base, id))
+        .json(&json!({"gain": -1.0}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], false, "negative gain is rejected");
+
+    let v: Value = client
+        .put(format!("{}/plugins/999999/gain", base))
+        .json(&json!({"gain": 0.5}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], false, "unknown plugin is rejected");
+
+    let v: Value = client
+        .post(format!("{}/plugins/{}/preset-files", base, id))
+        .json(&json!({"name": "Bass - Deep"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+
+    let v: Value = client
+        .get(format!("{}/plugins/{}/preset-files", base, id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert!(v["data"]["session"].is_null());
+    assert_eq!(v["data"]["library"].as_array().unwrap().len(), 1);
+    assert_eq!(v["data"]["library"][0]["name"], "Bass - Deep");
+    let library_id = v["data"]["library"][0]["id"].as_str().unwrap().to_string();
+
+    let v: Value = client
+        .post(format!("{}/plugins/{}/preset-files/load", base, id))
+        .json(&json!({"preset_id": library_id}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(v["data"]["source"], "library");
+    assert_eq!(v["data"]["loaded"]["name"], "Bass - Deep");
+
+    let session_dir = dir.join("scripts").join("gig-set");
+    let v: Value = client
+        .post(format!("{}/sessions/save", base))
+        .json(&json!({"name": "gig-set"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(v["data"]["saved"], session_dir.display().to_string());
+
+    let script_path = session_dir.join("session.spaph");
+    let script = fs::read_to_string(&script_path).unwrap();
+    assert!(script.contains("# spaph: kind=session"), "{script}");
+    assert!(script.contains("# spaph: name=gig-set"), "{script}");
+    assert!(
+        script.contains("plugin load \"") && script.contains(" as \"lead\""),
+        "{script}"
+    );
+    assert!(script.contains("# preset: Bass - Deep"), "{script}");
+    assert!(
+        script.contains("plugin preset load \"lead\" \"plugin_1.fxp\""),
+        "{script}"
+    );
+    assert!(!script.contains("plugin preset load \"p1\""), "{script}");
+
+    let v: Value = client
+        .get(format!("{}/sessions", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let session_id = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "gig-set")
+        .and_then(|s| s["id"].as_str())
+        .expect("saved session appears in the catalog with kind=session")
+        .to_string();
+
+    let v: Value = client
+        .post(format!("{}/sessions/{}/load", base, session_id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(v["data"]["session"]["name"], "gig-set");
+
+    let v: Value = client
+        .get(format!("{}/plugins/loaded", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let loaded = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["alias"] == "lead")
+        .expect("session restored the aliased plugin");
+    let id = loaded["id"].as_u64().unwrap();
+
+    let v: Value = client
+        .get(format!("{}/plugins/{}/preset-files", base, id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(v["data"]["session"]["name"], "Bass - Deep");
+    assert_eq!(v["data"]["library"][0]["name"], "Bass - Deep");
+    let session_preset_id = v["data"]["session"]["id"].as_str().unwrap().to_string();
+    let library_id = v["data"]["library"][0]["id"].as_str().unwrap().to_string();
+    assert_ne!(session_preset_id, library_id);
+
+    let v: Value = client
+        .post(format!("{}/plugins/{}/preset-files/load", base, id))
+        .json(&json!({"preset_id": library_id}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(v["data"]["source"], "library");
+
+    let v: Value = client
+        .post(format!("{}/plugins/{}/preset-files/load", base, id))
+        .json(&json!({"preset_id": session_preset_id}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(v["data"]["source"], "session");
+    assert_eq!(v["data"]["loaded"]["name"], "Bass - Deep");
+
+    // A session without the provenance comment displays the snapshot file stem.
+    let legacy = script.replace("# preset: Bass - Deep\n", "");
+    assert_ne!(legacy, script);
+    fs::write(&script_path, legacy).unwrap();
+
+    let v: Value = client
+        .post(format!("{}/sessions/{}/load", base, session_id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    let v: Value = client
+        .get(format!("{}/plugins/loaded", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["alias"] == "lead")
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+
+    let v: Value = client
+        .get(format!("{}/plugins/{}/preset-files", base, id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"]["session"]["name"], "plugin_1");
+
+    let _ = client
+        .delete(format!("{}/plugins/{}", base, id))
+        .send()
+        .await;
 }
 
 #[tokio::test]
@@ -150,7 +935,7 @@ async fn pairing_sets_a_working_session_cookie() {
     let client = reqwest::Client::new();
 
     let bad = client
-        .post("http://127.0.0.1:18193/api/pair")
+        .post("http://127.0.0.1:18193/api/v1/pair")
         .json(&json!({"code": "000000"}))
         .send()
         .await
@@ -158,7 +943,7 @@ async fn pairing_sets_a_working_session_cookie() {
     assert_eq!(bad.status(), reqwest::StatusCode::UNAUTHORIZED);
 
     let response = client
-        .post("http://127.0.0.1:18193/api/pair")
+        .post("http://127.0.0.1:18193/api/v1/pair")
         .json(&json!({"code": code}))
         .send()
         .await
@@ -177,7 +962,7 @@ async fn pairing_sets_a_working_session_cookie() {
     assert!(cookie.starts_with("spaph_session="));
 
     let v: Value = client
-        .get("http://127.0.0.1:18193/api/defaults")
+        .get("http://127.0.0.1:18193/api/v1/defaults")
         .header(reqwest::header::COOKIE, cookie)
         .send()
         .await
@@ -197,7 +982,7 @@ async fn defaults_and_available_contract() {
     let _child = spawn_web(&dir, 18190).await;
     let anon = reqwest::Client::new();
     let response = anon
-        .get("http://127.0.0.1:18190/api/defaults")
+        .get("http://127.0.0.1:18190/api/v1/defaults")
         .send()
         .await
         .unwrap();
@@ -205,7 +990,7 @@ async fn defaults_and_available_contract() {
     let client = authed_client(&dir);
 
     let v: Value = client
-        .get("http://127.0.0.1:18190/api/defaults")
+        .get("http://127.0.0.1:18190/api/v1/defaults")
         .send()
         .await
         .unwrap()
@@ -213,24 +998,22 @@ async fn defaults_and_available_contract() {
         .await
         .unwrap();
     assert_eq!(v["ok"], true);
-    assert!(v["data"]["midi_input"].is_null());
+    assert!(v["data"].get("midi_input").is_none());
     assert!(v["data"]["audio_output"].is_null());
 
-    let v: Value = client
-        .put("http://127.0.0.1:18190/api/defaults")
-        .json(&json!({"midi_input":"M1","audio_output":null}))
+    let res = client
+        .put("http://127.0.0.1:18190/api/v1/defaults")
+        .json(&json!({"midi_input":"M1"}))
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert_eq!(v["ok"], true);
-    assert_eq!(v["data"]["midi_input"], "M1");
-    assert!(v["data"]["audio_output"].is_null());
+    assert!(
+        res.status().is_client_error(),
+        "midi_input was removed from the API"
+    );
 
     let v: Value = client
-        .get("http://127.0.0.1:18190/api/plugins/available")
+        .get("http://127.0.0.1:18190/api/v1/plugins/available")
         .send()
         .await
         .unwrap()
@@ -255,7 +1038,7 @@ async fn favorites_by_plugin_id_contract() {
     let client = authed_client(&dir);
 
     let v: Value = client
-        .post("http://127.0.0.1:18191/api/favorites")
+        .post("http://127.0.0.1:18191/api/v1/favorites")
         .json(&json!({"plugin_id":"1111111111111111"}))
         .send()
         .await
@@ -267,7 +1050,7 @@ async fn favorites_by_plugin_id_contract() {
     assert_eq!(v["data"]["favorite"]["plugin_id"], "1111111111111111");
 
     let v: Value = client
-        .get("http://127.0.0.1:18191/api/plugins/available?favorite=1")
+        .get("http://127.0.0.1:18191/api/v1/plugins/available?favorite=1")
         .send()
         .await
         .unwrap()
@@ -280,7 +1063,7 @@ async fn favorites_by_plugin_id_contract() {
     assert_eq!(arr[0]["favorite"], true);
 
     let v: Value = client
-        .delete("http://127.0.0.1:18191/api/favorites/1111111111111111")
+        .delete("http://127.0.0.1:18191/api/v1/favorites/1111111111111111")
         .send()
         .await
         .unwrap()
@@ -330,4 +1113,40 @@ async fn serves_web_client_static_files() {
         .await
         .unwrap();
     assert!(css.contains(".panel"));
+
+    let demo = client
+        .get("http://127.0.0.1:18192/aux-demo.html")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(demo.contains("aux-valueknob"));
+    assert!(demo.contains("aux-levelmeter"));
+
+    let aux = client
+        .get("http://127.0.0.1:18192/vendor/aux-widgets/src/index.sideeffects.js")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(aux.contains("components.registration"));
+
+    let shell = client
+        .get("http://127.0.0.1:18192/shell.js")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(shell.contains("function shellApp"));
+    assert!(shell.contains("/api/v1/status"));
+    assert!(html.contains(">Parameters<"));
+    assert!(html.contains(">Session<"));
+    assert!(html.contains(">Scene<"));
+    assert!(html.contains("aria-label=\"Messages\""));
 }

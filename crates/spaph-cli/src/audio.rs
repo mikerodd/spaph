@@ -58,14 +58,17 @@ pub(crate) fn run_audio(parts: &[String]) -> CommandResult {
                 ));
             }
             let Some(pid) = resolve_plugin_arg(&parts[2]) else {
-                return Err(CommandError::failed("invalid plugin id or alias".to_string()));
+                return Err(CommandError::failed(
+                    "invalid plugin id or alias".to_string(),
+                ));
             };
             let dev_name = spaph_app::connect_plugin_to_audio(pid).map_err(command_error)?;
             // Armed state is tracked by spaph_audio (active_ids); no manager update needed.
             Ok(vec![format!(
                 "audio connected for plugin {} on '{}'",
                 pid, dev_name
-            )].to_output())
+            )]
+            .to_output())
         }
         "device" => {
             if parts.len() < 3 {
@@ -77,8 +80,8 @@ pub(crate) fn run_audio(parts: &[String]) -> CommandResult {
             let idx = resolve_device_arg(&token).map_err(CommandError::failed)?;
             spaph_audio::set_output_device(Some(idx))
                 .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-            let name = spaph_audio::device_name(Some(idx))
-                .unwrap_or_else(|| format!("device {}", idx));
+            let name =
+                spaph_audio::device_name(Some(idx)).unwrap_or_else(|| format!("device {}", idx));
             Ok(vec![format!("audio output device set to '{}'", name)].to_output())
         }
         "master" => {
@@ -99,21 +102,18 @@ pub(crate) fn run_audio(parts: &[String]) -> CommandResult {
                 ));
             }
             let pid = if parts.len() >= 3 {
-                Some(
-                    resolve_plugin_arg(&parts[2])
-                        .ok_or_else(|| CommandError::failed("invalid plugin id or alias".to_string()))?,
-                )
+                Some(resolve_plugin_arg(&parts[2]).ok_or_else(|| {
+                    CommandError::failed("invalid plugin id or alias".to_string())
+                })?)
             } else {
                 None
             };
             disconnect_audio(pid).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
             Ok(vec!["audio disconnected".to_string()].to_output())
         }
-        other => Err(CommandError::failed(format!("unknown audio action: {}", other))),
+        other => Err(CommandError::failed(format!(
+            "unknown audio action: {}",
+            other
+        ))),
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 }

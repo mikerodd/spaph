@@ -15,14 +15,27 @@ per line. They are the normal way to store and recall setups.
 
 Scripts can be nested up to `MAX_LOAD_DEPTH` (8) levels.
 
-## Comments and parameters
+## Comments and metadata
 
-Lines starting with `#` are comments. A special comment declares a parameter:
+Lines starting with `#` are comments. Metadata uses a `# spaph:` prefix:
 
 ```
-# param name          # required parameter
-# param name=         # optional parameter, empty when not given
-# param name=default  # optional parameter with a default value
+# spaph: kind=rig          # rig, session, startup, or another kind
+# spaph: name=Home         # display name in the catalog and UI
+# spaph: description=Studio keyboards
+```
+
+`kind` groups scripts for discovery and the UI. Unknown kinds are kept as
+`Other`, and a script without metadata is a generic script.
+
+## Parameters
+
+A `# spaph: param` header declares a parameter:
+
+```
+# spaph: param name          # required parameter
+# spaph: param name=         # optional parameter, empty when not given
+# spaph: param name=default  # optional parameter with a default value
 ```
 
 Parameters are passed by the caller as `name=value` tokens after the script name:
@@ -34,9 +47,9 @@ exec scripts/multiple/strum.spaph alias=strum2 midi=2 device="Scarlett"
 Inside the script, use `$name`. It is replaced before the script runs:
 
 ```
-# param alias
-# param device
-# param midi=
+# spaph: param alias
+# spaph: param device
+# spaph: param midi=
 plugin load "c:\program files\vstplugins\strum GS-2.dll" as $alias
 midi connect midi1 $alias $midi
 audio connect $alias $device
@@ -45,8 +58,8 @@ audio connect $alias $device
 Rules:
 
 - Every parameter is `key=value`. No positional arguments.
-- A parameter without a default (`# param alias`) is required.
-- A parameter with `=` (`# param midi=`) is optional. When it is not given, the
+- A parameter without a default (`# spaph: param alias`) is required.
+- A parameter with `=` (`# spaph: param midi=`) is optional. When it is not given, the
   `$midi` token disappears from the command, so the command behaves as if that
   argument had been omitted.
 - A parameter the script does not declare is an error.
@@ -72,22 +85,35 @@ Rules:
 
 ## Generated sessions
 
-`session save <name>` writes a `session.spaph` plus sidecar preset files. The
-generated script uses the current command grammar, for example:
+`session save <name>` writes a `session.spaph` plus sidecar preset files. A
+relative `<name>` is written under the first `script_dirs` entry (anchored to
+the working directory); an absolute path is used as-is. The header records
+`kind=session` and the session name. The script uses the current command
+grammar, for example:
 
 ```
+# spaph: kind=session
+# spaph: name=morning
 plugin unload all
 
-plugin load "/path/to/plugin.so" as "name"
-plugin preset load "1" "plugin_1.fxp"
+plugin load "/path/to/plugin.so" as "lead"
+# preset: Bass - Deep
+plugin preset load "lead" "plugin_1.fxp"
 
-plugin connect "1" "2"
-midi connect "midi1" "1" only C3-G4 1 NOCC
-audio connect "1"
-plugin gain "1" 0.8
+plugin connect "lead" "verb"
+midi connect "midi1" "lead" only C3-G4 1 NOCC
+audio connect "lead"
+plugin gain "lead" 0.8
 ```
 
-`session load <name>` then runs that script.
+Every sidecar snapshot is embedded in the session, so it stays portable without
+the curated preset library. If a library preset was last applied to a plugin,
+the save records its name as a `# preset: <name>` comment before the matching
+`plugin preset load` line; loading the session shows that name as the session
+preset. Without the comment, the snapshot's file stem (`plugin_1`, …) is used.
+
+`session load <name>` then runs that script. Relative load names resolve
+against the working directory first, then the configured `script_dirs`.
 
 
 ## Examples
@@ -95,9 +121,9 @@ plugin gain "1" 0.8
 Parameterised script (`scripts/multiple/strum.spaph`):
 
 ```
-# param alias
-# param device
-# param midi=
+# spaph: param alias
+# spaph: param device
+# spaph: param midi=
 plugin load "c:\program files\vstplugins\strum GS-2.dll" as $alias
 midi connect midi1 $alias $midi
 audio connect $alias $device

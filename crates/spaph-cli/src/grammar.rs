@@ -22,75 +22,341 @@ pub(crate) struct HelpTopic {
 
 /// Every distinct help line, shared between topics.
 pub(crate) const LINES: &[HelpLine] = &[
-    HelpLine { usage: "help", summary: "Show this help", column: 30 },
-    HelpLine { usage: "plugin load <path>[,<class>] [as <name>] [auto]", summary: "Load a plugin; optional class, alias, auto-connect", column: 49 },
-    HelpLine { usage: "plugin fav add <name-or-path>", summary: "Add a plugin to favorites", column: 32 },
-    HelpLine { usage: "plugin fav remove <name-or-path>", summary: "Remove a plugin from favorites", column: 33 },
-    HelpLine { usage: "plugin scan", summary: "Scan plugin_dirs and build plugin-index.json", column: 31 },
-    HelpLine { usage: "plugin classes <path>", summary: "List the plugin classes contained in a VST3 bundle", column: 31 },
-    HelpLine { usage: "plugin list", summary: "List loaded plugins", column: 30 },
-    HelpLine { usage: "plugin list avail [pattern]", summary: "List available plugins from the index", column: 31 },
-    HelpLine { usage: "plugin list fav [pattern]", summary: "List favorite plugins", column: 31 },
-    HelpLine { usage: "plugin unload <id|all>", summary: "Unload a plugin by id or alias, or all plugins (also disconnects MIDI and audio)", column: 30 },
-    HelpLine { usage: "plugin show <id>", summary: "Open plugin editor window (VST2 and VST3); prompt stays usable", column: 30 },
-    HelpLine { usage: "plugin hide <id>", summary: "Close plugin editor window", column: 30 },
-    HelpLine { usage: "plugin connect <src> <dst>", summary: "Feed plugin <src>'s output into plugin <dst>'s audio input", column: 30 },
-    HelpLine { usage: "plugin disconnect <dst>", summary: "Remove the audio input link of plugin <dst>", column: 30 },
-    HelpLine { usage: "plugin preset list <id>", summary: "List presets of a plugin", column: 30 },
-    HelpLine { usage: "plugin preset select <id> <n>", summary: "Select a preset (1-based)", column: 30 },
-    HelpLine { usage: "plugin preset scan <dir>", summary: "Scan a directory for preset files", column: 30 },
-    HelpLine { usage: "plugin preset load <id> <file>", summary: "Load a preset file into a plugin", column: 31 },
-    HelpLine { usage: "plugin preset save <id> <file>", summary: "Save current state as preset file", column: 31 },
-    HelpLine { usage: "plugin param list <id>", summary: "List plugin parameters", column: 31 },
-    HelpLine { usage: "plugin param get <id> <idx>", summary: "Get a parameter value", column: 30 },
-    HelpLine { usage: "plugin param set <id> <idx> <value>", summary: "Set a parameter value", column: 37 },
-    HelpLine { usage: "plugin gain <id> <level>", summary: "Set host-side output gain for a plugin", column: 30 },
-    HelpLine { usage: "midi list", summary: "List virtual devices and MIDI input ports", column: 30 },
-    HelpLine { usage: "midi listen <virtual> [ch]", summary: "Capture MIDI input, optional channel filter 1..=16", column: 30 },
-    HelpLine { usage: "midi connect <virtual> <id> [only <range>] [ch] [NOCC|CC|ALL] [transpose <offset>]", summary: "Connect MIDI", column: 84 },
-    HelpLine { usage: "midi device", summary: "Show virtual MIDI devices (midi1..midiN) and bindings", column: 30 },
-    HelpLine { usage: "midi device <virtual> <name|index>", summary: "Bind virtual device to a real MIDI input (rest of line)", column: 36 },
-    HelpLine { usage: "midi device <virtual>", summary: "Disconnect virtual device from its real input", column: 30 },
-    HelpLine { usage: "midi disconnect", summary: "Stop all MIDI connections", column: 30 },
-    HelpLine { usage: "midi stats [reset]", summary: "Show or reset MIDI event counters", column: 30 },
-    HelpLine { usage: "midi transpose [<offset>]", summary: "Set or show global MIDI transpose in semitones", column: 30 },
-    HelpLine { usage: "midi disconnect <virtual> <id> [ch]", summary: "Disconnect one MIDI connection", column: 37 },
-    HelpLine { usage: "audio list", summary: "List audio output devices", column: 30 },
-    HelpLine { usage: "backend list", summary: "List available audio backends", column: 30 },
-    HelpLine { usage: "audio connect <id>", summary: "Connect plugin output to the current audio device", column: 30 },
-    HelpLine { usage: "audio device <name|index>", summary: "Set the current audio output device (restarts stream)", column: 30 },
-    HelpLine { usage: "audio disconnect [id]", summary: "Disconnect audio (one or all)", column: 30 },
-    HelpLine { usage: "audio master <level>", summary: "Set master output gain", column: 30 },
-    HelpLine { usage: "backing", summary: "Show backing track status", column: 29 },
-    HelpLine { usage: "backing load <name>", summary: "Load a backing track (name may contain spaces)", column: 30 },
-    HelpLine { usage: "backing unload", summary: "Unload the backing track", column: 30 },
-    HelpLine { usage: "backing play", summary: "Start playback", column: 30 },
-    HelpLine { usage: "backing pause", summary: "Pause playback", column: 30 },
-    HelpLine { usage: "backing stop", summary: "Stop playback", column: 30 },
-    HelpLine { usage: "backing begin", summary: "Seek to the beginning", column: 30 },
-    HelpLine { usage: "backing seek <seconds>", summary: "Seek by a relative number of seconds", column: 30 },
-    HelpLine { usage: "backing gain <level>", summary: "Set backing track volume (absolute dB)", column: 30 },
-    HelpLine { usage: "disconnect all", summary: "Stop all audio and MIDI connections", column: 30 },
-    HelpLine { usage: "disconnect audio", summary: "Stop all audio connections", column: 30 },
-    HelpLine { usage: "disconnect midi", summary: "Stop all MIDI connections", column: 30 },
-    HelpLine { usage: "exec <script> [name=value...]", summary: "Run a script file (relative to the config file folder), passing its parameters", column: 30 },
-    HelpLine { usage: "session save <name>", summary: "Save current session (directory, or .zip if name ends in .zip)", column: 30 },
-    HelpLine { usage: "session overwrite <name>", summary: "Replace an existing saved session (force)", column: 30 },
-    HelpLine { usage: "session load <name>", summary: "Load a saved session (directory or .zip)", column: 30 },
-    HelpLine { usage: "quit | exit", summary: "Exit the shell", column: 30 },
-    HelpLine { usage: "plugin preset save <id> <file>", summary: "Save current state as a preset file", column: 31 },
+    HelpLine {
+        usage: "help",
+        summary: "Show this help",
+        column: 30,
+    },
+    HelpLine {
+        usage: "plugin load <path>[,<class>] [as <name>] [auto]",
+        summary: "Load a plugin; optional class, alias, auto-connect",
+        column: 49,
+    },
+    HelpLine {
+        usage: "plugin fav add <name-or-path>",
+        summary: "Add a plugin to favorites",
+        column: 32,
+    },
+    HelpLine {
+        usage: "plugin fav remove <name-or-path>",
+        summary: "Remove a plugin from favorites",
+        column: 33,
+    },
+    HelpLine {
+        usage: "plugin scan",
+        summary: "Scan plugin_dirs and build plugin-index.json",
+        column: 31,
+    },
+    HelpLine {
+        usage: "plugin classes <path>",
+        summary: "List the plugin classes contained in a VST3 bundle",
+        column: 31,
+    },
+    HelpLine {
+        usage: "plugin list",
+        summary: "List loaded plugins",
+        column: 30,
+    },
+    HelpLine {
+        usage: "plugin list avail [pattern]",
+        summary: "List available plugins from the index",
+        column: 31,
+    },
+    HelpLine {
+        usage: "plugin list fav [pattern]",
+        summary: "List favorite plugins",
+        column: 31,
+    },
+    HelpLine {
+        usage: "plugin unload <id|all>",
+        summary: "Unload a plugin by id or alias, or all plugins (also disconnects MIDI and audio)",
+        column: 30,
+    },
+    HelpLine {
+        usage: "plugin show <id>",
+        summary: "Open plugin editor window (VST2 and VST3); prompt stays usable",
+        column: 30,
+    },
+    HelpLine {
+        usage: "plugin hide <id>",
+        summary: "Close plugin editor window",
+        column: 30,
+    },
+    HelpLine {
+        usage: "plugin connect <src> <dst>",
+        summary: "Feed plugin <src>'s output into plugin <dst>'s audio input",
+        column: 30,
+    },
+    HelpLine {
+        usage: "plugin disconnect <dst>",
+        summary: "Remove the audio input link of plugin <dst>",
+        column: 30,
+    },
+    HelpLine {
+        usage: "plugin preset list <id>",
+        summary: "List presets of a plugin",
+        column: 30,
+    },
+    HelpLine {
+        usage: "plugin preset select <id> <n>",
+        summary: "Select a preset (1-based)",
+        column: 30,
+    },
+    HelpLine {
+        usage: "plugin preset scan <dir>",
+        summary: "Scan a directory for preset files",
+        column: 30,
+    },
+    HelpLine {
+        usage: "plugin preset load <id> <file>",
+        summary: "Load a preset file into a plugin",
+        column: 31,
+    },
+    HelpLine {
+        usage: "plugin preset save <id> <file>",
+        summary: "Save current state as preset file",
+        column: 31,
+    },
+    HelpLine {
+        usage: "plugin param list <id>",
+        summary: "List plugin parameters",
+        column: 31,
+    },
+    HelpLine {
+        usage: "plugin param get <id> <idx>",
+        summary: "Get a parameter value",
+        column: 30,
+    },
+    HelpLine {
+        usage: "plugin param set <id> <idx> <value>",
+        summary: "Set a parameter value",
+        column: 37,
+    },
+    HelpLine {
+        usage: "plugin gain <id> <level>",
+        summary: "Set host-side output gain for a plugin",
+        column: 30,
+    },
+    HelpLine {
+        usage: "midi list",
+        summary: "List virtual devices and MIDI input ports",
+        column: 30,
+    },
+    HelpLine {
+        usage: "midi listen <virtual> [ch]",
+        summary: "Capture MIDI input, optional channel filter 1..=16",
+        column: 30,
+    },
+    HelpLine {
+        usage: "midi connect <virtual> <id> [only <range>] [ch] [NOCC|CC|ALL] [transpose <offset>]",
+        summary: "Connect MIDI",
+        column: 84,
+    },
+    HelpLine {
+        usage: "midi device",
+        summary: "Show virtual MIDI devices (midi1..midiN) and bindings",
+        column: 30,
+    },
+    HelpLine {
+        usage: "midi device <virtual> <name|index>",
+        summary: "Bind virtual device to a real MIDI input (rest of line)",
+        column: 36,
+    },
+    HelpLine {
+        usage: "midi device <virtual>",
+        summary: "Disconnect virtual device from its real input",
+        column: 30,
+    },
+    HelpLine {
+        usage: "midi disconnect",
+        summary: "Stop all MIDI connections",
+        column: 30,
+    },
+    HelpLine {
+        usage: "midi stats [reset]",
+        summary: "Show or reset MIDI event counters",
+        column: 30,
+    },
+    HelpLine {
+        usage: "midi transpose [<offset>]",
+        summary: "Set or show global MIDI transpose in semitones",
+        column: 30,
+    },
+    HelpLine {
+        usage: "midi disconnect <virtual> <id> [ch]",
+        summary: "Disconnect one MIDI connection",
+        column: 37,
+    },
+    HelpLine {
+        usage: "audio list",
+        summary: "List audio output devices",
+        column: 30,
+    },
+    HelpLine {
+        usage: "backend list",
+        summary: "List available audio backends",
+        column: 30,
+    },
+    HelpLine {
+        usage: "audio connect <id>",
+        summary: "Connect plugin output to the current audio device",
+        column: 30,
+    },
+    HelpLine {
+        usage: "audio device <name|index>",
+        summary: "Set the current audio output device (restarts stream)",
+        column: 30,
+    },
+    HelpLine {
+        usage: "audio disconnect [id]",
+        summary: "Disconnect audio (one or all)",
+        column: 30,
+    },
+    HelpLine {
+        usage: "audio master <level>",
+        summary: "Set master output gain",
+        column: 30,
+    },
+    HelpLine {
+        usage: "backing",
+        summary: "Show backing track status",
+        column: 29,
+    },
+    HelpLine {
+        usage: "backing load <name>",
+        summary: "Load a backing track (name may contain spaces)",
+        column: 30,
+    },
+    HelpLine {
+        usage: "backing unload",
+        summary: "Unload the backing track",
+        column: 30,
+    },
+    HelpLine {
+        usage: "backing play",
+        summary: "Start playback",
+        column: 30,
+    },
+    HelpLine {
+        usage: "backing pause",
+        summary: "Pause playback",
+        column: 30,
+    },
+    HelpLine {
+        usage: "backing stop",
+        summary: "Stop playback",
+        column: 30,
+    },
+    HelpLine {
+        usage: "backing begin",
+        summary: "Seek to the beginning",
+        column: 30,
+    },
+    HelpLine {
+        usage: "backing seek <seconds>",
+        summary: "Seek by a relative number of seconds",
+        column: 30,
+    },
+    HelpLine {
+        usage: "backing gain <level>",
+        summary: "Set backing track volume (absolute dB)",
+        column: 30,
+    },
+    HelpLine {
+        usage: "disconnect all",
+        summary: "Stop all audio and MIDI connections",
+        column: 30,
+    },
+    HelpLine {
+        usage: "disconnect audio",
+        summary: "Stop all audio connections",
+        column: 30,
+    },
+    HelpLine {
+        usage: "disconnect midi",
+        summary: "Stop all MIDI connections",
+        column: 30,
+    },
+    HelpLine {
+        usage: "exec <script> [name=value...]",
+        summary: "Run a script file (relative to the config file folder), passing its parameters",
+        column: 30,
+    },
+    HelpLine {
+        usage: "session save <name>",
+        summary: "Save current session (directory, or .zip if name ends in .zip)",
+        column: 30,
+    },
+    HelpLine {
+        usage: "session overwrite <name>",
+        summary: "Replace an existing saved session (force)",
+        column: 30,
+    },
+    HelpLine {
+        usage: "session load <name>",
+        summary: "Load a saved session (directory or .zip)",
+        column: 30,
+    },
+    HelpLine {
+        usage: "quit | exit",
+        summary: "Exit the shell",
+        column: 30,
+    },
+    HelpLine {
+        usage: "plugin preset save <id> <file>",
+        summary: "Save current state as a preset file",
+        column: 31,
+    },
 ];
 
 /// Topics in display order. `all` lists every command; the rest are `help <topic>`.
 pub(crate) const TOPICS: &[HelpTopic] = &[
-    HelpTopic { name: "all", header: &["spaph - Simple Portable Audio Plugins Host", "Commands:"], lines: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55] },
-    HelpTopic { name: "plugin", header: &["spaph - plugin commands:"], lines: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 56, 19, 20, 21, 22] },
-    HelpTopic { name: "midi", header: &["spaph - midi commands:"], lines: &[23, 24, 25, 26, 27, 28, 29, 30, 31, 32] },
-    HelpTopic { name: "audio", header: &["spaph - audio commands:"], lines: &[33, 34, 35, 36, 37, 38] },
-    HelpTopic { name: "backing", header: &["spaph - backing commands:"], lines: &[39, 40, 41, 42, 43, 44, 45, 46, 47] },
-    HelpTopic { name: "session", header: &["spaph - session commands:"], lines: &[52, 53, 54] },
-    HelpTopic { name: "disconnect", header: &["spaph - disconnect commands:"], lines: &[48, 49, 50] },
-    HelpTopic { name: "exec", header: &["spaph - exec:"], lines: &[51] },
+    HelpTopic {
+        name: "all",
+        header: &["spaph - Simple Portable Audio Plugins Host", "Commands:"],
+        lines: &[
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+            24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
+            46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
+        ],
+    },
+    HelpTopic {
+        name: "plugin",
+        header: &["spaph - plugin commands:"],
+        lines: &[
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 56, 19, 20, 21, 22,
+        ],
+    },
+    HelpTopic {
+        name: "midi",
+        header: &["spaph - midi commands:"],
+        lines: &[23, 24, 25, 26, 27, 28, 29, 30, 31, 32],
+    },
+    HelpTopic {
+        name: "audio",
+        header: &["spaph - audio commands:"],
+        lines: &[33, 34, 35, 36, 37, 38],
+    },
+    HelpTopic {
+        name: "backing",
+        header: &["spaph - backing commands:"],
+        lines: &[39, 40, 41, 42, 43, 44, 45, 46, 47],
+    },
+    HelpTopic {
+        name: "session",
+        header: &["spaph - session commands:"],
+        lines: &[52, 53, 54],
+    },
+    HelpTopic {
+        name: "disconnect",
+        header: &["spaph - disconnect commands:"],
+        lines: &[48, 49, 50],
+    },
+    HelpTopic {
+        name: "exec",
+        header: &["spaph - exec:"],
+        lines: &[51],
+    },
 ];
 
 /// The topic names as shown in help, ending with `all` (for example
@@ -187,7 +453,10 @@ mod tests {
                 line.usage
             );
         }
-        let shown: BTreeSet<usize> = TOPICS.iter().flat_map(|t| t.lines.iter().copied()).collect();
+        let shown: BTreeSet<usize> = TOPICS
+            .iter()
+            .flat_map(|t| t.lines.iter().copied())
+            .collect();
         assert_eq!(shown.len(), LINES.len(), "every line belongs to a topic");
     }
 
@@ -206,8 +475,8 @@ mod tests {
                 for &i in topic.lines {
                     let group = first_word(LINES[i].usage);
                     // `backend list` is documented with the audio commands.
-                    let grouped = group == topic.name
-                        || (topic.name == "audio" && group == "backend");
+                    let grouped =
+                        group == topic.name || (topic.name == "audio" && group == "backend");
                     assert!(
                         grouped,
                         "line '{}' is not in topic {}",
@@ -261,8 +530,7 @@ mod tests {
 
     #[test]
     fn every_documented_top_level_command_dispatches() {
-        let documented: BTreeSet<&str> =
-            LINES.iter().map(|l| first_word(l.usage)).collect();
+        let documented: BTreeSet<&str> = LINES.iter().map(|l| first_word(l.usage)).collect();
         for name in &documented {
             if *name == "quit" {
                 continue;

@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>spaph shell proposal</title>
+  <link rel="stylesheet" href="/vendor/aux-widgets/styles/default.css">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1319;
+      --panel: #181f29;
+      --panel-2: #202936;
+      --text: #e8edf4;
+      --muted: #94a2b5;
+      --accent: #f0a33a;
+      --ok: #5fd18c;
+      --warn: #f0c04a;
+      --error: #ef6b6b;
+      --line: #2d3847;
+    }
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at 50% 0%, #1c2633 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      padding: calc(10px + env(safe-area-inset-top)) 10px
+               calc(12px + env(safe-area-inset-bottom));
+    }
+    .shell { max-width: 920px; margin: 0 auto; }
+    header {
+      display: flex; align-items: flex-start; justify-content: space-between;
+      gap: 12px; margin: 2px 2px 10px;
+    }
+    h1 { margin: 0; font-size: 1.2rem; letter-spacing: .02em; }
+    .sub { margin: 2px 0 0; color: var(--muted); font-size: .82rem; }
+    .version {
+      color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
+      padding: 3px 9px; font-size: .72rem; white-space: nowrap;
+    }
+    .rig-picker {
+      display: flex; align-items: center; gap: 6px; flex: none;
+      color: var(--muted); font-size: .78rem;
+    }
+    .rig-picker select {
+      min-height: 40px; max-width: 150px; padding: 0 8px; font: inherit;
+      color: var(--text); background: var(--panel);
+      border: 1px solid var(--line); border-radius: 9px;
+    }
+    .footer { display: flex; justify-content: flex-end; padding: 12px 2px 0; }
+
+    /* Message zone: fixed height, the stack scrolls inside it. */
+    .messages {
+      height: 108px; display: flex; flex-direction: column; overflow: hidden;
+      margin-bottom: 10px; padding: 6px 8px 7px; border-radius: 12px;
+      border: 1px solid var(--line); background: var(--panel);
+    }
+    .messages-head {
+      display: flex; align-items: center; justify-content: space-between;
+      min-height: 24px; padding: 0 2px 4px; color: var(--muted);
+      font-size: .7rem; letter-spacing: .08em; text-transform: uppercase;
+    }
+    .messages-head button {
+      border: 0; background: transparent; color: var(--muted);
+      font: inherit; letter-spacing: normal; text-transform: none;
+    }
+    .messages-stack {
+      flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+      display: grid; align-content: start; gap: 4px;
+      -webkit-overflow-scrolling: touch;
+    }
+    .message {
+      display: flex; align-items: center; gap: 8px;
+      min-height: 34px; padding: 5px 7px; border-radius: 8px;
+      border: 1px solid var(--line); background: #141a22;
+      font-size: .82rem; line-height: 1.2;
+    }
+    .message span { flex: 1; }
+    .message.info { border-left: 4px solid var(--accent); }
+    .message.ok { border-left: 4px solid var(--ok); }
+    .message.warn { border-left: 4px solid var(--warn); }
+    .message.error { border-left: 4px solid var(--error); }
+    .message.empty { color: var(--muted); border-style: dashed; }
+    .message button {
+      width: 30px; height: 30px; flex: none; border: 0; border-radius: 7px;
+      background: transparent; color: var(--muted); font-size: 1.05rem;
+    }
+
+    /* Tab bar. */
+    nav.tabs {
+      display: flex; gap: 6px; padding: 4px; margin-bottom: 10px;
+      background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    }
+    .tab {
+      flex: 1 1 0; min-height: 44px; padding: 0 6px; border: 0; border-radius: 9px;
+      background: transparent; color: var(--muted); font: inherit; font-weight: 600;
+    }
+    .tab.active { background: var(--accent); color: #171b21; }
+
+    /* Working area. */
+    .panel {
+      min-height: 330px; padding: 14px; border-radius: 14px;
+      border: 1px solid var(--line);
+      background: linear-gradient(180deg, var(--panel-2), var(--panel));
+    }
+    .panel h2 { margin: 0 0 4px; font-size: 1rem; }
+    .panel .hint { margin: 0 0 14px; color: var(--muted); font-size: .84rem; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .btn {
+      min-height: 42px; padding: 0 14px; border-radius: 9px;
+      border: 1px solid var(--line); background: var(--panel); color: var(--text);
+      font: inherit;
+    }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #171b21; font-weight: 700; }
+    .cards { display: grid; gap: 8px; margin-top: 12px; }
+    .card {
+      padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+      background: #141a22;
+    }
+    .card .title { font-weight: 600; }
+    .card .meta { color: var(--muted); font-size: .8rem; margin-top: 3px; }
+    .section-title {
+      margin: 20px 0 8px; font-size: .78rem; text-transform: uppercase;
+      letter-spacing: .09em; color: var(--muted);
+    }
+    .settings { display: grid; gap: 10px; }
+    .field { display: grid; gap: 5px; color: var(--muted); font-size: .82rem; }
+    .field select, .field input {
+      width: 100%; min-height: 44px; padding: 0 10px; font: inherit;
+      color: var(--text); background: #141a22;
+      border: 1px solid var(--line); border-radius: 9px;
+    }
+    .midi-list { display: grid; gap: 8px; }
+    .midi-row {
+      display: grid; grid-template-columns: 62px minmax(0, 1fr) 10px;
+      align-items: center; gap: 8px; padding: 6px 8px;
+      background: #141a22; border: 1px solid var(--line); border-radius: 10px;
+    }
+    .midi-row .bus { color: var(--accent); font-weight: 700; font-size: .86rem; }
+    .midi-row select {
+      width: 100%; min-height: 40px; padding: 0 8px; font: inherit;
+      color: var(--text); background: var(--panel);
+      border: 1px solid var(--line); border-radius: 8px;
+    }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    @media (min-width: 520px) {
+      .settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body x-data="{ tab: 'parameters', messages: [
+        { id: 1, level: 'info', text: 'Connected to winthian.local:8090' },
+        { id: 2, level: 'ok', text: 'Rig “Home” applied' }
+      ] }">
+  <div class="shell">
+    <header>
+      <div>
+        <h1>spaph</h1>
+        <p class="sub">Simple Portable Audio Plugin Host</p>
+      </div>
+      <label class="rig-picker">Rig
+        <select aria-label="Current rig">
+          <option>Home</option>
+          <option>Gig</option>
+          <option>(no rig)</option>
+        </select>
+      </label>
+    </header>
+
+    <!-- Message zone: one fixed-height area, messages stack and scroll inside. -->
+    <section class="messages" aria-live="polite" aria-label="Messages">
+      <div class="messages-head">
+        <span x-text="messages.length ? messages.length + (messages.length === 1 ? ' message' : ' messages') : 'Messages'"></span>
+        <button type="button" x-show="messages.length" @click="messages = []">Clear</button>
+      </div>
+      <div class="messages-stack">
+        <template x-for="m in messages" :key="m.id">
+          <div class="message" :class="m.level">
+            <span x-text="m.text"></span>
+            <button type="button" aria-label="Dismiss"
+                    @click="messages = messages.filter(x => x.id !== m.id)">×</button>
+          </div>
+        </template>
+        <div class="message empty" x-show="messages.length === 0">No messages</div>
+      </div>
+    </section>
+
+    <!-- Tabs -->
+    <nav class="tabs" aria-label="Main sections">
+      <button class="tab" :class="{ active: tab === 'parameters' }"
+              @click="tab = 'parameters'">Parameters</button>
+      <button class="tab" :class="{ active: tab === 'session' }"
+              @click="tab = 'session'">Session</button>
+      <button class="tab" :class="{ active: tab === 'scene' }"
+              @click="tab = 'scene'">Scene</button>
+    </nav>
+
+    <!-- Working area -->
+    <main>
+      <section class="panel" x-show="tab === 'parameters'">
+        <h2>Parameters</h2>
+        <h3 class="section-title">Audio</h3>
+        <div class="settings">
+          <label class="field">Audio backend
+            <select>
+              <option>Auto</option>
+              <option>PipeWire</option>
+              <option>PulseAudio</option>
+              <option>ALSA</option>
+              <option>JACK</option>
+              <option>WASAPI</option>
+              <option>ASIO</option>
+            </select>
+          </label>
+          <label class="field">Audio device
+            <select>
+              <option>Default output</option>
+              <option>Scarlett Solo</option>
+              <option>Audio interne Stéréo analogique</option>
+            </select>
+          </label>
+        </div>
+
+        <h3 class="section-title">MIDI routing</h3>
+        <div class="midi-list">
+          <div class="midi-row">
+            <span class="bus">midi1</span>
+            <select aria-label="Device for midi1">
+              <option>Arturia MK II</option>
+              <option>Minilab 3</option>
+              <option>M-Audio</option>
+              <option>(not connected)</option>
+            </select>
+            <span class="dot ok" title="bound"></span>
+          </div>
+          <div class="midi-row">
+            <span class="bus">midi2</span>
+            <select aria-label="Device for midi2">
+              <option>Minilab 3</option>
+              <option>Arturia MK II</option>
+              <option>M-Audio</option>
+              <option>(not connected)</option>
+            </select>
+            <span class="dot ok" title="bound"></span>
+          </div>
+          <div class="midi-row">
+            <span class="bus">midi3</span>
+            <select aria-label="Device for midi3">
+              <option>(not connected)</option>
+              <option>Arturia MK II</option>
+              <option>Minilab 3</option>
+              <option>M-Audio</option>
+            </select>
+            <span class="dot" title="not connected"></span>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn">Refresh devices</button>
+          <button class="btn">Save as rig…</button>
+        </div>
+      </section>
+
+      <section class="panel" x-show="tab === 'session'">
+        <h2>Session</h2>
+        <p class="hint">The loaded session and its plugins.</p>
+        <div class="empty-state">
+          <strong>No session loaded</strong>
+          <span>Sessions from the active scene, or any discovered session, appear here.</span>
+        </div>
+        <div class="row">
+          <button class="btn primary">Load session…</button>
+          <button class="btn">Save session</button>
+        </div>
+        <div class="cards">
+          <div class="card">
+            <div class="title">Warmup</div>
+            <div class="meta">Scene: The Spokes · 3 plugins · loadable</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" x-show="tab === 'scene'">
+        <h2>Scene</h2>
+        <p class="hint">A named set of sessions for a gig or rehearsal.</p>
+        <div class="empty-state">
+          <strong>No scene active</strong>
+          <span>Start a scene to preload its plugins and browse its sessions.</span>
+        </div>
+        <div class="cards">
+          <div class="card">
+            <div class="title">The Spokes</div>
+            <div class="meta">12 sessions · rehearsal</div>
+          </div>
+          <div class="card">
+            <div class="title">Les Notes Rebelles</div>
+            <div class="meta">8 sessions · concert</div>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn primary">Start scene</button>
+          <button class="btn">End scene</button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span class="version">spaph v0.13.0</span>
+    </footer>
+  </div>
+
+  <script src="/vendor/alpine.min.js" defer></script>
+</body>
+</html>

@@ -1,8 +1,10 @@
 //! The plugin audio graph: active nodes, links, arming, and block routing helpers.
 
 use crate::device::{get_buffer_size, get_sample_rate};
+use crate::meter::{Meter, MeterReading};
 use spaph_plugin::PluginInstance;
 use spaph_types::{MidiEvent, Result};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// A plugin in the audio graph.
@@ -19,9 +21,47 @@ pub struct ActivePlugin {
     pub num_outputs: usize,
     /// Mixed to the output device.
     pub to_output: bool,
+    /// Level meter fed by the audio thread.
+    pub meter: Arc<Meter>,
 }
 
 static ACTIVE: OnceLock<Arc<Mutex<Vec<ActivePlugin>>>> = OnceLock::new();
+
+/// Meters by plugin id. Kept apart from `ACTIVE` so reading levels never
+/// contends with the audio thread's `try_lock` on the graph.
+static METERS: OnceLock<Mutex<HashMap<u32, Arc<Meter>>>> = OnceLock::new();
+
+fn meters_map() -> &'static Mutex<HashMap<u32, Arc<Meter>>> {
+    METERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_meter(id: u32, meter: Arc<Meter>) {
+    meters_map().lock().unwrap().insert(id, meter);
+}
+
+fn unregister_meter(id: u32) {
+    meters_map().lock().unwrap().remove(&id);
+}
+
+/// Level readings for every plugin currently in the audio graph, sorted by id.
+pub fn meters() -> Vec<(u32, MeterReading)> {
+    let map = meters_map().lock().unwrap();
+    let mut out: Vec<(u32, MeterReading)> = map
+        .iter()
+        .map(|(id, meter)| (*id, meter.reading()))
+        .collect();
+    out.sort_by_key(|(id, _)| *id);
+    out
+}
+
+/// Level reading for one plugin, if it is in the audio graph.
+pub fn meter(id: u32) -> Option<MeterReading> {
+    meters_map()
+        .lock()
+        .unwrap()
+        .get(&id)
+        .map(|meter| meter.reading())
+}
 
 /// Explicit audio links as `(target, source)`, replaced by `set_links`.
 pub(crate) static LINKS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
@@ -72,6 +112,7 @@ fn prune(links: &[(u32, u32)]) {
         removed
     };
     for ap in removed {
+        unregister_meter(ap.id);
         if let Ok(mut inst) = ap.instance.lock() {
             inst.deactivate();
         }
@@ -103,6 +144,8 @@ pub fn attach(
         let info = inst.info();
         (info.num_inputs as usize, info.num_outputs as usize)
     };
+    let meter = Arc::new(Meter::new());
+    register_meter(id, meter.clone());
     guard.push(ActivePlugin {
         id,
         instance,
@@ -111,6 +154,7 @@ pub fn attach(
         num_inputs,
         num_outputs,
         to_output,
+        meter,
     });
     Ok(())
 }
@@ -167,6 +211,7 @@ pub fn detach(id: u32) {
             .map(|pos| guard.remove(pos))
     };
     if let Some(ap) = removed {
+        unregister_meter(ap.id);
         if let Ok(mut inst) = ap.instance.lock() {
             inst.deactivate();
         }
@@ -177,6 +222,7 @@ pub fn detach(id: u32) {
 pub fn disarm_all() {
     let active = active_list();
     let all: Vec<ActivePlugin> = active.lock().unwrap().drain(..).collect();
+    meters_map().lock().unwrap().clear();
     for ap in all {
         if let Ok(mut inst) = ap.instance.lock() {
             inst.deactivate();

@@ -7,41 +7,39 @@ mod console;
 mod dispatch;
 mod grammar;
 mod help;
-mod plugin;
 mod midi;
-mod session;
+mod plugin;
+#[cfg(feature = "web")]
+mod rig;
 mod scene;
+mod session;
 mod state;
 #[cfg(feature = "web")]
 mod web;
-#[cfg(feature = "web")]
-mod web_auth;
 
-use clap::{Parser, ValueEnum};
+pub(crate) use app::*;
 use audio::*;
 use backing::*;
-use plugin::*;
 use catalog::*;
+use clap::{Parser, ValueEnum};
 use command::*;
 use console::*;
 use dispatch::*;
-pub(crate) use app::*;
 pub(crate) use midi::*;
-pub(crate) use session::*;
-pub(crate) use scene::*;
+use plugin::*;
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
+pub(crate) use scene::*;
+pub(crate) use session::*;
 use spaph_config::{Config, Overrides, ScriptLine};
 use spaph_midi::{self, MidiEvent};
-use spaph_midi_router::{
-    MidiRouter, RouteFilter, midi_matches,
-};
+use spaph_midi_router::{MidiRouter, RouteFilter, midi_matches};
 use spaph_types::MidiEventFilter;
 use spaph_types::Result;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Binary entry point: delegates to the CLI application.

@@ -641,8 +641,11 @@ fn run_load_with_params(name: &str, child: &str, call: &str) -> (Option<i32>, St
 
 #[test]
 fn load_passes_parameter_to_script() {
-    let (code, text, err) =
-        run_load_with_params("parampass", "# param level\naudio master $level\n", "level=0.4");
+    let (code, text, err) = run_load_with_params(
+        "parampass",
+        "# spaph: param level\naudio master $level\n",
+        "level=0.4",
+    );
     assert_eq!(code, Some(0), "{err}");
     assert!(text.contains("master volume set to 0.4"), "{text}");
 }
@@ -652,7 +655,7 @@ fn load_quoted_parameter_stays_one_argument() {
     // split_args removes the quotes; the value keeps its space, so the alias check sees it whole.
     let (code, _, err) = run_load_with_params(
         "paramquote",
-        "# param name\nplugin load /no/such.so as $name\n",
+        "# spaph: param name\nplugin load /no/such.so as $name\n",
         "name='a b'",
     );
     assert_eq!(code, Some(1));
@@ -663,7 +666,7 @@ fn load_quoted_parameter_stays_one_argument() {
 fn load_missing_required_parameter_stops_before_running() {
     let (code, text, err) = run_load_with_params(
         "parammiss",
-        "audio master 0.9\n# param level\naudio master $level\n",
+        "audio master 0.9\n# spaph: param level\naudio master $level\n",
         "",
     );
     assert_eq!(code, Some(1));
@@ -678,7 +681,7 @@ fn load_missing_required_parameter_stops_before_running() {
 fn load_undeclared_parameter_is_rejected() {
     let (code, _, err) = run_load_with_params(
         "paramtypo",
-        "# param level\naudio master $level\n",
+        "# spaph: param level\naudio master $level\n",
         "level=0.4 lvl=1",
     );
     assert_eq!(code, Some(1));
@@ -689,7 +692,7 @@ fn load_undeclared_parameter_is_rejected() {
 fn load_undeclared_reference_in_script_is_rejected_at_load() {
     let (code, text, err) = run_load_with_params(
         "paramref",
-        "# param level\naudio master $level\naudio master $lvl\n",
+        "# spaph: param level\naudio master $level\naudio master $lvl\n",
         "level=0.4",
     );
     assert_eq!(code, Some(1));
@@ -714,7 +717,7 @@ fn load_parameters_to_script_without_headers_is_rejected() {
 fn load_duplicate_parameter_is_rejected() {
     let (code, _, err) = run_load_with_params(
         "paramdup",
-        "# param level\naudio master $level\n",
+        "# spaph: param level\naudio master $level\n",
         "level=0.1 level=0.2",
     );
     assert_eq!(code, Some(1));
@@ -723,8 +726,11 @@ fn load_duplicate_parameter_is_rejected() {
 
 #[test]
 fn load_optional_parameter_takes_its_default() {
-    let (code, text, err) =
-        run_load_with_params("paramdef", "# param level=0.3\naudio master $level\n", "");
+    let (code, text, err) = run_load_with_params(
+        "paramdef",
+        "# spaph: param level=0.3\naudio master $level\n",
+        "",
+    );
     assert_eq!(code, Some(0), "{err}");
     assert!(text.contains("master volume set to 0.3"), "{text}");
 }
@@ -739,7 +745,7 @@ fn two_instances_of_one_script_get_their_own_alias() {
     let dir = scratch("twoinst");
     std::fs::write(
         dir.join("synth.spaph"),
-        format!("# param alias\n# param midi=\nplugin load {plugin} as $alias\nplugin list\n"),
+        format!("# spaph: param alias\n# spaph: param midi=\nplugin load {plugin} as $alias\nplugin list\n"),
     )
     .unwrap();
     std::fs::write(
@@ -803,9 +809,136 @@ fn session_save_creates_directory_and_script() {
     let text = std::fs::read_to_string(outdir.join("session.spaph")).unwrap();
     assert!(text.contains("plugin unload all"), "{text}");
     assert!(
-        text.contains("plugin preset load \"p1\" \"plugin_1.fxp\""),
+        text.contains("plugin preset load \"amsynth\" \"plugin_1.fxp\""),
         "{text}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_save_relative_name_uses_first_script_dir() {
+    let dir = scratch("sessscriptdir");
+    std::fs::write(
+        dir.join("s.spaph"),
+        "session save relative\nsession load relative\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("c.json"),
+        r#"{ "script_dirs": ["scripts"], "script": "s.spaph" }"#,
+    )
+    .unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let saved = dir.join("scripts").join("relative").join("session.spaph");
+    assert!(saved.is_file(), "session not saved under script_dirs[0]");
+    assert!(
+        !dir.join("relative").exists(),
+        "session must not be saved directly in working_dir"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_save_suffixes_duplicate_plugin_names() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = scratch("sessdupalias");
+    let outdir = dir.join("outsession");
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!(
+            "plugin load {plugin}\nplugin load {plugin}\nsession save {}\n",
+            outdir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+
+    let text = std::fs::read_to_string(outdir.join("session.spaph")).unwrap();
+    assert!(text.contains("as \"amsynth\""), "{text}");
+    assert!(text.contains("as \"amsynth-2\""), "{text}");
+    assert!(
+        text.contains("plugin preset load \"amsynth\" \"plugin_1.fxp\"")
+            && text.contains("plugin preset load \"amsynth-2\" \"plugin_2.fxp\""),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_load_replaces_legacy_positional_aliases() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = scratch("sesslegacy");
+    let old = dir.join("old-session");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(
+        old.join("session.spaph"),
+        format!(
+            "# spaph: kind=session\n# spaph: name=old\nplugin unload all\n\nplugin load \"{plugin}\" as \"p1\"\nplugin load \"{plugin}\" as \"p2\"\n"
+        ),
+    )
+    .unwrap();
+    let new = dir.join("new-session");
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!(
+            "session load {}\nsession save {}\n",
+            old.display(),
+            new.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+
+    let text = std::fs::read_to_string(new.join("session.spaph")).unwrap();
+    assert!(text.contains("as \"amsynth\""), "{text}");
+    assert!(text.contains("as \"amsynth-2\""), "{text}");
+    assert!(!text.contains("\"p1\""), "{text}");
+    assert!(!text.contains("\"p2\""), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -842,7 +975,7 @@ fn session_save_emits_plugin_gain_not_volume() {
 
     let text = std::fs::read_to_string(outdir.join("session.spaph")).unwrap();
     assert!(
-        text.contains("plugin gain \"p1\" 0.5"),
+        text.contains("plugin gain \"amsynth\" 0.5"),
         "expected plugin gain command, got:\n{text}"
     );
     assert!(
@@ -909,7 +1042,11 @@ fn session_round_trip_restores_plugin() {
 #[test]
 fn midi_transpose_command_updates_and_resets() {
     let dir = scratch("transpose");
-    std::fs::write(dir.join("s.spaph"), "midi transpose +2\nmidi transpose\nmidi transpose 0\nmidi transpose\n").unwrap();
+    std::fs::write(
+        dir.join("s.spaph"),
+        "midi transpose +2\nmidi transpose\nmidi transpose 0\nmidi transpose\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
 
     let out = spaph()
@@ -1343,7 +1480,10 @@ fn midi_connect_transpose_accepts_new_syntax() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!err.contains("panicked"), "must not panic: {err}");
-    assert!(!err.contains("usage: midi connect"), "must accept transpose syntax: {err}");
+    assert!(
+        !err.contains("usage: midi connect"),
+        "must accept transpose syntax: {err}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1522,11 +1662,17 @@ fn backing_usage_error_wording_is_unchanged() {
 fn backing_seek_and_gain_reject_non_numbers() {
     let (code, _, err) = run_script_text("backingnumbers", "backing seek nope\n");
     assert_eq!(code, Some(1));
-    assert!(err.contains("backing: audio error: seek: not a number: nope"), "{err}");
+    assert!(
+        err.contains("backing: audio error: seek: not a number: nope"),
+        "{err}"
+    );
 
     let (code, _, err) = run_script_text("backinggain", "backing gain nope\n");
     assert_eq!(code, Some(1));
-    assert!(err.contains("backing: audio error: gain: not a number: nope"), "{err}");
+    assert!(
+        err.contains("backing: audio error: gain: not a number: nope"),
+        "{err}"
+    );
 }
 
 fn run_script_text(name: &str, text: &str) -> (Option<i32>, String, String) {

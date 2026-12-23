@@ -83,7 +83,16 @@ pub struct Config {
     /// Directories scanned for plugins (VST2/VST3/LV2).
     #[serde(default)]
     pub plugin_dirs: Vec<PathBuf>,
-    /// Default MIDI input / audio output applied on plugin load.
+    /// Directories scanned for script files (`*.spaph`), grouped by `# spaph: kind`.
+    #[serde(default)]
+    pub script_dirs: Vec<PathBuf>,
+    /// Directories scanned for scene manifests (`*.scene.json`).
+    #[serde(default)]
+    pub scene_dirs: Vec<PathBuf>,
+    /// Directories holding saved preset files (`.fxp`, `.fxb`, `.vstpreset`).
+    #[serde(default)]
+    pub preset_dirs: Vec<PathBuf>,
+    /// Default audio output applied on plugin load.
     #[serde(default)]
     pub defaults: Defaults,
 }
@@ -91,7 +100,6 @@ pub struct Config {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Defaults {
-    pub midi_input: Option<String>,
     pub audio_output: Option<String>,
 }
 
@@ -290,12 +298,50 @@ pub fn parse_script(text: &str) -> Vec<ScriptLine> {
         .collect()
 }
 
-/// A parameter declared by a script with a `# param` header.
+/// A parameter declared by a script with a `# spaph: param` header.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParamDecl {
     pub name: String,
     /// `None` for a required parameter; `Some(value)` for an optional one (empty when `name=`).
     pub default: Option<String>,
+}
+
+/// How a script is meant to be used. The set is open: unknown kinds are kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptKind {
+    Rig,
+    Session,
+    Startup,
+    Other(String),
+}
+
+impl ScriptKind {
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "rig" => Self::Rig,
+            "session" => Self::Session,
+            "startup" => Self::Startup,
+            other => Self::Other(other.to_string()),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Rig => "rig",
+            Self::Session => "session",
+            Self::Startup => "startup",
+            Self::Other(name) => name,
+        }
+    }
+}
+
+/// Metadata declared by a script with `# spaph:` headers.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScriptMeta {
+    pub kind: Option<ScriptKind>,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub params: Vec<ParamDecl>,
 }
 
 /// Parameter values, by name. Used both for the values a caller passes and the bound values.
@@ -307,39 +353,80 @@ fn is_param_name(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Read the `# param` headers of a script:
-/// `# param name` (required), `# param name=` (optional, empty when not given) or
-/// `# param name=value` (optional, `value` when not given).
-pub fn parse_param_headers(text: &str) -> Result<Vec<ParamDecl>, String> {
-    let mut decls: Vec<ParamDecl> = Vec::new();
+/// Read the `# spaph:` metadata of a script.
+///
+/// Parameters use `# spaph: param name` (required), `# spaph: param name=`
+/// (optional, empty when not given) or `# spaph: param name=value` (optional,
+/// `value` when not given). `kind`, `name` and `description` are single-valued.
+pub fn parse_script_meta(text: &str) -> Result<ScriptMeta, String> {
+    let mut meta = ScriptMeta::default();
     for (i, raw) in text.lines().enumerate() {
         let Some(rest) = raw.trim().strip_prefix('#') else {
             continue;
         };
-        let spec = match rest.trim_start().strip_prefix("param") {
-            Some(s) if s.is_empty() || s.starts_with(char::is_whitespace) => s.trim(),
-            _ => continue,
+        let Some(spec) = rest.trim_start().strip_prefix("spaph:") else {
+            continue;
         };
+        let spec = spec.trim();
         let err = |msg: String| format!("line {}: {}", i + 1, msg);
         if spec.is_empty() {
-            return Err(err("'# param' needs a name".into()));
+            return Err(err("'# spaph:' needs a key".into()));
         }
-        let (name, default) = match spec.split_once('=') {
-            Some((name, default)) => (name.trim(), Some(default.trim().to_string())),
+        // The key ends at the first `=` or whitespace; the rest is the value.
+        let (key, value) = match spec.find(|c: char| c == '=' || c.is_whitespace()) {
+            Some(i) => {
+                let key = spec[..i].trim();
+                let rest = spec[i..].trim_start();
+                let rest = rest.strip_prefix('=').map(str::trim_start).unwrap_or(rest);
+                (key, (!rest.is_empty()).then_some(rest))
+            }
             None => (spec, None),
         };
-        if !is_param_name(name) {
-            return Err(err(format!("invalid parameter name '{}'", name)));
+        match key {
+            "kind" => {
+                let value = value.ok_or_else(|| err("'# spaph: kind' needs a value".into()))?;
+                if value.is_empty() {
+                    return Err(err("'# spaph: kind' needs a value".into()));
+                }
+                if meta.kind.is_some() {
+                    return Err(err("script kind declared twice".into()));
+                }
+                meta.kind = Some(ScriptKind::parse(value));
+            }
+            "name" => {
+                let value = value.ok_or_else(|| err("'# spaph: name' needs a value".into()))?;
+                if meta.name.replace(value.to_string()).is_some() {
+                    return Err(err("script name declared twice".into()));
+                }
+            }
+            "description" => {
+                let value =
+                    value.ok_or_else(|| err("'# spaph: description' needs a value".into()))?;
+                if meta.description.replace(value.to_string()).is_some() {
+                    return Err(err("script description declared twice".into()));
+                }
+            }
+            "param" => {
+                let spec = value.ok_or_else(|| err("'# spaph: param' needs a name".into()))?;
+                let (name, default) = match spec.split_once('=') {
+                    Some((name, default)) => (name.trim(), Some(default.trim().to_string())),
+                    None => (spec, None),
+                };
+                if !is_param_name(name) {
+                    return Err(err(format!("invalid parameter name '{}'", name)));
+                }
+                if meta.params.iter().any(|d| d.name == name) {
+                    return Err(err(format!("parameter '{}' declared twice", name)));
+                }
+                meta.params.push(ParamDecl {
+                    name: name.to_string(),
+                    default,
+                });
+            }
+            other => return Err(err(format!("unknown script metadata '{}'", other))),
         }
-        if decls.iter().any(|d| d.name == name) {
-            return Err(err(format!("parameter '{}' declared twice", name)));
-        }
-        decls.push(ParamDecl {
-            name: name.to_string(),
-            default,
-        });
     }
-    Ok(decls)
+    Ok(meta)
 }
 
 /// Read the `name=value` arguments of a `load` call (already split into tokens).
@@ -423,11 +510,11 @@ pub fn substitute_params(line: &str, values: &ParamValues) -> Result<String, Str
     Ok(out)
 }
 
-/// Commands of a script with its parameters bound. A script without `# param` headers is
+/// Commands of a script with its parameters bound. A script without `# spaph: param` headers is
 /// returned unchanged, and takes no parameters. All `$name` references are checked before
 /// any command is returned, so a bad call fails before the script runs.
 pub fn bind_script(text: &str, given: &ParamValues) -> Result<Vec<ScriptLine>, String> {
-    let decls = parse_param_headers(text)?;
+    let decls = parse_script_meta(text)?.params;
     let mut lines = parse_script(text);
     if decls.is_empty() {
         bind_params(&decls, given)?;
@@ -745,6 +832,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn params_of(text: &str) -> Result<Vec<ParamDecl>, String> {
+        parse_script_meta(text).map(|meta| meta.params)
+    }
+
     fn params(pairs: &[(&str, &str)]) -> ParamValues {
         pairs
             .iter()
@@ -754,8 +845,8 @@ mod tests {
 
     #[test]
     fn param_headers_read_required_and_optional() {
-        let text = "# param alias\n# param device=\n# param midi=3\nplugin load x as $alias\n";
-        let decls = parse_param_headers(text).unwrap();
+        let text = "# spaph: param alias\n# spaph: param device=\n# spaph: param midi=3\nplugin load x as $alias\n";
+        let decls = params_of(text).unwrap();
         assert_eq!(
             decls,
             vec![
@@ -778,7 +869,7 @@ mod tests {
     #[test]
     fn param_header_ignores_spaces_around_equals() {
         let decls =
-            parse_param_headers("# param plugin_name= amsynth\n# param midi =  2\n").unwrap();
+            params_of("# spaph: param plugin_name= amsynth\n# spaph: param midi =  2\n").unwrap();
         assert_eq!(
             decls,
             vec![
@@ -797,17 +888,17 @@ mod tests {
     #[test]
     fn param_header_needs_a_name() {
         assert!(
-            parse_param_headers("# param\n")
+            params_of("# spaph: param\n")
                 .unwrap_err()
                 .contains("needs a name")
         );
         assert!(
-            parse_param_headers("# param 1x\n")
+            params_of("# spaph: param 1x\n")
                 .unwrap_err()
                 .contains("invalid parameter name")
         );
         assert!(
-            parse_param_headers("# param a b\n")
+            params_of("# spaph: param a b\n")
                 .unwrap_err()
                 .contains("invalid parameter name")
         );
@@ -815,14 +906,14 @@ mod tests {
 
     #[test]
     fn param_header_declared_twice_is_rejected() {
-        let err = parse_param_headers("# param a\n# param a=\n").unwrap_err();
+        let err = params_of("# spaph: param a\n# spaph: param a=\n").unwrap_err();
         assert!(err.contains("declared twice"), "{err}");
     }
 
     #[test]
-    fn plain_comments_are_not_param_headers() {
+    fn plain_comments_are_not_metadata() {
         assert_eq!(
-            parse_param_headers("# parameters are cool\n# note\n").unwrap(),
+            params_of("# parameters are cool\n# note\n").unwrap(),
             vec![]
         );
     }
@@ -864,21 +955,21 @@ mod tests {
 
     #[test]
     fn bind_requires_required_params() {
-        let decls = parse_param_headers("# param alias\n").unwrap();
+        let decls = params_of("# spaph: param alias\n").unwrap();
         let err = bind_params(&decls, &ParamValues::new()).unwrap_err();
         assert!(err.contains("missing required parameter 'alias'"), "{err}");
     }
 
     #[test]
     fn bind_fills_defaults() {
-        let decls = parse_param_headers("# param a\n# param b=\n# param c=7\n").unwrap();
+        let decls = params_of("# spaph: param a\n# spaph: param b=\n# spaph: param c=7\n").unwrap();
         let bound = bind_params(&decls, &params(&[("a", "1")])).unwrap();
         assert_eq!(bound, params(&[("a", "1"), ("b", ""), ("c", "7")]));
     }
 
     #[test]
     fn bind_rejects_undeclared_param() {
-        let decls = parse_param_headers("# param a\n").unwrap();
+        let decls = params_of("# spaph: param a\n").unwrap();
         let err = bind_params(&decls, &params(&[("a", "1"), ("typo", "2")])).unwrap_err();
         assert!(err.contains("unknown parameter 'typo'"), "{err}");
     }
@@ -959,7 +1050,7 @@ mod tests {
 
     #[test]
     fn bind_script_substitutes_each_line() {
-        let text = "# param level\n\nmaster $level\n";
+        let text = "# spaph: param level\n\nmaster $level\n";
         let lines = bind_script(text, &params(&[("level", "0.5")])).unwrap();
         assert_eq!(
             lines,
@@ -972,7 +1063,7 @@ mod tests {
 
     #[test]
     fn bind_script_reports_undeclared_reference_with_line() {
-        let text = "# param a\nmaster $a\nmaster $b\n";
+        let text = "# spaph: param a\nmaster $a\nmaster $b\n";
         let err = bind_script(text, &params(&[("a", "1")])).unwrap_err();
         assert!(err.starts_with("line 3:"), "{err}");
         assert!(err.contains("unknown parameter '$b'"), "{err}");
@@ -990,6 +1081,24 @@ mod tests {
         std::fs::write(&path, r#"{ "osc": { "port": 9200 } }"#).unwrap();
         assert_eq!(load_config(&path).unwrap().osc.port, Some(9200));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn script_and_scene_dirs_roundtrip() {
+        let dir = tmp_dir("content_dirs");
+        let path = dir.join("c.json");
+        std::fs::write(
+            &path,
+            r#"{ "script_dirs": ["scripts", "scenes"], "scene_dirs": ["scenes"], "preset_dirs": ["presets"] }"#,
+        )
+        .unwrap();
+        let cfg = load_config(&path).unwrap();
+        assert_eq!(
+            cfg.script_dirs,
+            vec![PathBuf::from("scripts"), PathBuf::from("scenes")]
+        );
+        assert_eq!(cfg.scene_dirs, vec![PathBuf::from("scenes")]);
+        assert_eq!(cfg.preset_dirs, vec![PathBuf::from("presets")]);
     }
 
     #[test]
@@ -1064,4 +1173,60 @@ mod tests {
         assert!(split_args("   ").is_empty());
     }
 
+    #[test]
+    fn metadata_reads_kind_name_and_description() {
+        let meta = parse_script_meta(
+            "# spaph: kind=rig\n# spaph: name=Home\n# spaph: description=Studio keyboards\n",
+        )
+        .unwrap();
+        assert_eq!(meta.kind, Some(ScriptKind::Rig));
+        assert_eq!(meta.name.as_deref(), Some("Home"));
+        assert_eq!(meta.description.as_deref(), Some("Studio keyboards"));
+        assert!(meta.params.is_empty());
+    }
+
+    #[test]
+    fn metadata_kind_is_open_ended() {
+        let meta = parse_script_meta("# spaph: kind=lighting\n").unwrap();
+        assert_eq!(meta.kind, Some(ScriptKind::Other("lighting".into())));
+        assert_eq!(meta.kind.unwrap().as_str(), "lighting");
+    }
+
+    #[test]
+    fn metadata_unknown_key_is_rejected() {
+        let err = parse_script_meta("# spaph: colour=red\n").unwrap_err();
+        assert!(err.contains("unknown script metadata 'colour'"), "{err}");
+    }
+
+    #[test]
+    fn metadata_duplicate_keys_are_rejected() {
+        let err = parse_script_meta("# spaph: kind=rig\n# spaph: kind=session\n").unwrap_err();
+        assert!(err.contains("kind declared twice"), "{err}");
+        let err = parse_script_meta("# spaph: name=A\n# spaph: name=B\n").unwrap_err();
+        assert!(err.contains("name declared twice"), "{err}");
+    }
+
+    #[test]
+    fn metadata_needs_a_key_and_values() {
+        assert!(
+            parse_script_meta("# spaph:\n")
+                .unwrap_err()
+                .contains("needs a key")
+        );
+        assert!(
+            parse_script_meta("# spaph: kind\n")
+                .unwrap_err()
+                .contains("needs a value")
+        );
+        assert!(
+            parse_script_meta("# spaph: kind=\n")
+                .unwrap_err()
+                .contains("needs a value")
+        );
+    }
+
+    #[test]
+    fn old_param_header_is_ignored() {
+        assert!(parse_script_meta("# param a\n").unwrap().params.is_empty());
+    }
 }

@@ -95,8 +95,7 @@ pub(crate) fn midi_listen(port: &str, channel: Option<u8>) -> CommandOutput {
                 let res = listener.rx.recv_timeout(Duration::from_millis(100));
                 match res {
                     Ok(ev) => {
-                        if midi_matches(&ev.data, channel)
-                            && event_tx.send(midi_name(&ev)).is_err()
+                        if midi_matches(&ev.data, channel) && event_tx.send(midi_name(&ev)).is_err()
                         {
                             break;
                         }
@@ -144,14 +143,8 @@ pub(crate) fn midi_connect(
     event_filter: MidiEventFilter,
     transpose: Option<i8>,
 ) -> CommandResult {
-    let report = spaph_app::connect_midi(
-        bus,
-        plugin_id,
-        channel,
-        note_range,
-        event_filter,
-        transpose,
-    );
+    let report =
+        spaph_app::connect_midi(bus, plugin_id, channel, note_range, event_filter, transpose);
     if let Some(error) = report.error {
         return Err(CommandError::failed(error).with_output(report.lines));
     }
@@ -165,7 +158,11 @@ pub(crate) fn bind_virtual_midi_device(bus: &str, device: &str) -> CommandResult
     midi_router()
         .bind(bus, device)
         .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-    Ok(vec![format!("virtual midi device {} connected to '{}'", bus, device)].to_output())
+    Ok(vec![format!(
+        "virtual midi device {} connected to '{}'",
+        bus, device
+    )]
+    .to_output())
 }
 
 /// Stop every route. Bindings are rig state and are kept.
@@ -238,7 +235,9 @@ pub(crate) fn run_midi(parts: &[String]) -> CommandResult {
                 ));
             }
             let Some(pid) = resolve_plugin_arg(&parts[3]) else {
-                return Err(CommandError::failed("invalid plugin id or alias".to_string()));
+                return Err(CommandError::failed(
+                    "invalid plugin id or alias".to_string(),
+                ));
             };
             let mut channel: Option<u8> = None;
             let mut note_range: Option<(u8, u8)> = None;
@@ -320,7 +319,14 @@ pub(crate) fn run_midi(parts: &[String]) -> CommandResult {
                         .to_string(),
                 ));
             }
-            midi_connect(parts[2].clone(), pid, channel, note_range, event_filter, transpose)
+            midi_connect(
+                parts[2].clone(),
+                pid,
+                channel,
+                note_range,
+                event_filter,
+                transpose,
+            )
         }
         "stats" => {
             if parts.len() >= 3 && parts[2] == "reset" {
@@ -348,14 +354,16 @@ pub(crate) fn run_midi(parts: &[String]) -> CommandResult {
                     "  held      {:>10}  note-on minus note-off (0 when all keys are released)",
                     s.note_on as i64 - s.note_off as i64
                 ),
-            ].to_output())
+            ]
+            .to_output())
         }
         "transpose" => {
             if parts.len() == 2 {
                 Ok(vec![format!(
                     "midi transpose: {}",
                     midi_router().global_transpose()
-                )].to_output())
+                )]
+                .to_output())
             } else if parts.len() == 3 {
                 match parts[2].parse::<i8>() {
                     Ok(offset) => {
@@ -405,9 +413,12 @@ pub(crate) fn run_midi(parts: &[String]) -> CommandResult {
             if parts.len() == 4 || parts.len() == 5 {
                 // midi disconnect <virtual-device> <id> [channel]
                 let port = &parts[2];
-                midi_router().check_bus(port).map_err(CommandError::failed)?;
-                let pid = resolve_plugin_arg(&parts[3])
-                    .ok_or_else(|| CommandError::failed("invalid plugin id or alias".to_string()))?;
+                midi_router()
+                    .check_bus(port)
+                    .map_err(CommandError::failed)?;
+                let pid = resolve_plugin_arg(&parts[3]).ok_or_else(|| {
+                    CommandError::failed("invalid plugin id or alias".to_string())
+                })?;
                 let channel = if parts.len() == 5 {
                     Some(parse_midi_channel(&parts[4]).map_err(CommandError::failed)?)
                 } else {
@@ -417,19 +428,22 @@ pub(crate) fn run_midi(parts: &[String]) -> CommandResult {
                     bus: Some(port.clone()),
                     plugin_id: Some(pid),
                     channel,
+                    ..Default::default()
                 });
             }
             Err(CommandError::failed(
                 "usage: midi disconnect [<virtual-device> <plugin_id> [channel]]".to_string(),
             ))
         }
-        other => Err(CommandError::failed(format!("unknown midi action: {}", other))),
+        other => Err(CommandError::failed(format!(
+            "unknown midi action: {}",
+            other
+        ))),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use spaph_midi_router::is_virtual_midi_device;
     #[test]
     fn virtual_midi_device_names_within_count() {

@@ -1,7 +1,7 @@
 //! MIDI route use cases shared by the console, defaults and web API.
 
 use crate::{manager, midi_router};
-use spaph_midi_router::{ConnectError, Connected, RouteSpec};
+use spaph_midi_router::{ConnectError, Connected, RouteFilter, RouteSpec};
 use spaph_types::MidiEventFilter;
 
 /// Outcome of a `midi connect`: output lines plus at most one diagnostic.
@@ -74,6 +74,55 @@ pub fn disconnect_all_midi() {
     midi_router().disconnect_all();
 }
 
+/// Stop one route, identified exactly by bus, plugin and channel.
+/// `channel: None` targets the all-channels route.
+pub fn disconnect_midi_route(bus: &str, plugin_id: u32, channel: Option<u8>) -> Result<(), String> {
+    midi_router().disconnect(&RouteFilter {
+        bus: Some(bus.to_string()),
+        plugin_id: Some(plugin_id),
+        channel,
+        channel_exact: true,
+    })
+}
+
+/// Replace the route matching `bus` + `channel`, restoring the old one if the
+/// new route cannot be created.
+pub fn replace_midi_route(
+    bus: String,
+    plugin_id: u32,
+    channel: Option<u8>,
+    note_range: Option<(u8, u8)>,
+    event_filter: MidiEventFilter,
+    transpose: Option<i8>,
+) -> MidiConnectReport {
+    let previous = midi_router()
+        .routes_for(plugin_id)
+        .into_iter()
+        .find(|c| c.port == bus && c.channel == channel);
+    if previous.is_some() {
+        let _ = midi_router().disconnect(&RouteFilter {
+            bus: Some(bus.clone()),
+            plugin_id: Some(plugin_id),
+            channel,
+            channel_exact: true,
+        });
+    }
+    let report = connect_midi(bus, plugin_id, channel, note_range, event_filter, transpose);
+    if report.error.is_some()
+        && let Some(old) = previous
+    {
+        let _ = connect_midi(
+            old.port,
+            plugin_id,
+            old.channel,
+            old.note_range,
+            old.event_filter,
+            old.transpose,
+        );
+    }
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,4 +141,69 @@ mod tests {
         assert!(report.warning.is_none());
         assert!(report.lines.is_empty());
     }
+}
+
+/// One virtual bus and the real device it is bound to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MidiBindingView {
+    pub bus: String,
+    pub device: Option<String>,
+}
+
+/// Bind a virtual bus to a real MIDI input device.
+pub fn bind_midi_bus(bus: &str, device: &str) -> Result<(), String> {
+    midi_router().bind(bus, device)
+}
+
+/// Unbind a virtual bus from its real input device. Returns whether it was bound.
+pub fn unbind_midi_bus(bus: &str) -> bool {
+    midi_router().unbind(bus)
+}
+
+/// Current virtual-bus bindings, in bus order.
+pub fn midi_bindings() -> Vec<MidiBindingView> {
+    let router = midi_router();
+    (1..=router.bus_count())
+        .map(|i| {
+            let bus = format!("midi{}", i);
+            let device = router.binding(&bus);
+            MidiBindingView { bus, device }
+        })
+        .collect()
+}
+
+/// Saved bus bindings, used when a rig script must be rolled back.
+#[derive(Clone, Debug, Default)]
+pub struct MidiSnapshot(Vec<(String, Option<String>)>);
+
+/// Capture the current bus bindings.
+pub fn snapshot_bindings() -> MidiSnapshot {
+    MidiSnapshot(
+        midi_bindings()
+            .into_iter()
+            .map(|b| (b.bus, b.device))
+            .collect(),
+    )
+}
+
+/// Restore bus bindings. Returns one message per binding that could not be restored.
+pub fn restore_bindings(snapshot: &MidiSnapshot) -> Vec<String> {
+    let router = midi_router();
+    let mut errors = Vec::new();
+    for (bus, wanted) in &snapshot.0 {
+        if router.binding(bus) == *wanted {
+            continue;
+        }
+        match wanted {
+            Some(device) => {
+                if let Err(e) = router.bind(bus, device) {
+                    errors.push(format!("midi {}: {}", bus, e));
+                }
+            }
+            None => {
+                router.unbind(bus);
+            }
+        }
+    }
+    errors
 }

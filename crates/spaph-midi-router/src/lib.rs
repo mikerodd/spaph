@@ -81,6 +81,8 @@ pub struct RouteFilter {
     pub bus: Option<String>,
     pub plugin_id: Option<u32>,
     pub channel: Option<u8>,
+    /// When true, `channel` is compared exactly, including `None` (the all-channels route).
+    pub channel_exact: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,9 +151,13 @@ impl Route {
     fn matches(&self, filter: &RouteFilter) -> bool {
         filter.bus.as_ref().is_none_or(|b| self.spec.bus == *b)
             && filter.plugin_id.is_none_or(|id| self.spec.plugin_id == id)
-            && filter
-                .channel
-                .is_none_or(|ch| self.spec.channel == Some(ch))
+            && if filter.channel_exact {
+                self.spec.channel == filter.channel
+            } else {
+                filter
+                    .channel
+                    .is_none_or(|ch| self.spec.channel == Some(ch))
+            }
     }
 }
 
