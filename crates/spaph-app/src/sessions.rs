@@ -61,11 +61,11 @@ fn build(
         if !entry.exists {
             entry.loadable = false;
             entry.reason = Some("session file not found".to_string());
-        } else if let Some(active) = active_sessions {
-            if !active.contains(&entry.path) {
-                entry.loadable = false;
-                entry.reason = Some("session is not part of the active scene".to_string());
-            }
+        } else if let Some(active) = active_sessions
+            && !active.contains(&entry.path)
+        {
+            entry.loadable = false;
+            entry.reason = Some("session is not part of the active scene".to_string());
         }
     }
     let mut out: Vec<SessionEntry> = entries.into_values().collect();

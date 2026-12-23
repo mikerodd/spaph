@@ -23,11 +23,11 @@ pub(crate) fn apply_editor_action(action: spaph_app::EditorAction) {
 }
 
 pub(crate) fn load_plugin(
-    path: &PathBuf,
+    path: &Path,
     class_id: Option<&str>,
     alias: Option<&str>,
     auto: bool,
-) -> Result<LoadedPlugin> {
+) -> std::result::Result<LoadedPlugin, CommandError> {
     let mut out = OutputBuffer::default();
     let info = spaph_app::load_plugin(path, class_id, alias)?;
     let id = info.id;
@@ -224,8 +224,7 @@ pub(crate) fn run_plugin_load(parts: &[String]) -> CommandResult {
             "usage: plugin load <path>[,<class>] [as <name>] [auto]".to_string(),
         ));
     }
-    let loaded = load_plugin(&path, class_id.as_deref(), alias.as_deref(), auto)
-        .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
+    let loaded = load_plugin(&path, class_id.as_deref(), alias.as_deref(), auto)?;
     loaded.into_command_result()
 }
 
@@ -420,7 +419,7 @@ pub(crate) fn run_plugin_param(parts: &[String]) -> CommandResult {
                     "invalid plugin id or alias".to_string(),
                 ));
             };
-            let params = spaph_app::list_parameters(pid).map_err(command_error)?;
+            let params = spaph_app::list_parameters(pid).map_err(CommandError::from)?;
             let out = params
                 .iter()
                 .map(|p| {
@@ -442,7 +441,7 @@ pub(crate) fn run_plugin_param(parts: &[String]) -> CommandResult {
             else {
                 return Err(CommandError::failed("invalid ids".to_string()));
             };
-            let value = spaph_app::get_parameter(pid, idx).map_err(command_error)?;
+            let value = spaph_app::get_parameter(pid, idx).map_err(CommandError::from)?;
             Ok(vec![format!("{}", value)].to_output())
         }
         "set" => {
@@ -458,7 +457,7 @@ pub(crate) fn run_plugin_param(parts: &[String]) -> CommandResult {
             ) else {
                 return Err(CommandError::failed("invalid args".to_string()));
             };
-            spaph_app::set_parameter(pid, idx, value as f64).map_err(command_error)?;
+            spaph_app::set_parameter(pid, idx, value as f64).map_err(CommandError::from)?;
             Ok(vec![format!("set param {} = {} for plugin {}", idx, value, pid)].to_output())
         }
         other => Err(CommandError::failed(format!(
@@ -544,7 +543,7 @@ pub(crate) fn run_plugin_preset(parts: &[String]) -> CommandResult {
             };
             let file = resolve_relative_to_script(&PathBuf::from(&parts[4]));
             let file = resolve_against_working_dir(&file);
-            spaph_app::load_preset(pid, &file).map_err(command_error)?;
+            spaph_app::load_preset(pid, &file).map_err(CommandError::from)?;
             Ok(vec![format!("loaded preset {}", file.display())].to_output())
         }
         "save" => {
@@ -559,7 +558,7 @@ pub(crate) fn run_plugin_preset(parts: &[String]) -> CommandResult {
                 ));
             };
             let file = resolve_against_working_dir(Path::new(&parts[4]));
-            spaph_app::save_preset(pid, &file).map_err(command_error)?;
+            spaph_app::save_preset(pid, &file).map_err(CommandError::from)?;
             Ok(vec![format!("saved preset {}", file.display())].to_output())
         }
         other => Err(CommandError::failed(format!(

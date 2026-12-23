@@ -62,7 +62,7 @@ pub(crate) fn run_audio(parts: &[String]) -> CommandResult {
                     "invalid plugin id or alias".to_string(),
                 ));
             };
-            let dev_name = spaph_app::connect_plugin_to_audio(pid).map_err(command_error)?;
+            let dev_name = spaph_app::connect_plugin_to_audio(pid).map_err(CommandError::from)?;
             // Armed state is tracked by spaph_audio (active_ids); no manager update needed.
             Ok(vec![format!(
                 "audio connected for plugin {} on '{}'",
@@ -77,7 +77,7 @@ pub(crate) fn run_audio(parts: &[String]) -> CommandResult {
                 ));
             }
             let token = parts[2..].join(" ");
-            let idx = resolve_device_arg(&token).map_err(CommandError::failed)?;
+            let idx = resolve_device_arg(&token).map_err(CommandError::from)?;
             spaph_audio::set_output_device(Some(idx))
                 .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
             let name =
@@ -85,11 +85,11 @@ pub(crate) fn run_audio(parts: &[String]) -> CommandResult {
             Ok(vec![format!("audio output device set to '{}'", name)].to_output())
         }
         "master" => {
-            if parts.len() == 3 {
-                if let Ok(level) = parts[2].parse::<f32>() {
-                    spaph_audio::set_master_gain(level);
-                    return Ok(vec![format!("master volume set to {}", level)].to_output());
-                }
+            if parts.len() == 3
+                && let Ok(level) = parts[2].parse::<f32>()
+            {
+                spaph_audio::set_master_gain(level);
+                return Ok(vec![format!("master volume set to {}", level)].to_output());
             }
             Err(CommandError::failed(
                 "usage: audio master <level>".to_string(),

@@ -1,7 +1,6 @@
 //! Persisted default audio output.
 
-use crate::{config, save_config_defaults};
-use spaph_types::{Result, SpaphError};
+use crate::{AppResult, config, save_config_defaults};
 
 /// The defaults shown by the console and the web API.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -19,11 +18,11 @@ pub fn defaults() -> Defaults {
 
 /// Update and persist the defaults. The caller applies any live audio-device
 /// change first; this only records the new values.
-pub fn set_defaults(audio_output: Option<String>) -> Result<Defaults> {
+pub fn set_defaults(audio_output: Option<String>) -> AppResult<Defaults> {
     {
         let mut cfg = config().write().unwrap();
         cfg.defaults.audio_output = audio_output;
     }
-    save_config_defaults().map_err(SpaphError::Config)?;
+    save_config_defaults()?;
     Ok(defaults())
 }

@@ -72,7 +72,7 @@ where
 {
     let mut scratch: Vec<f32> = Vec::new();
     device.build_output_stream::<T, _, _>(
-        config.clone(),
+        *config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
             scratch.resize(data.len(), 0.0);
             render(&mut scratch);
@@ -166,11 +166,7 @@ pub fn start_stream() -> Result<()> {
     // Only armed nodes are mixed to the device.
     let render = move |data: &mut [f32]| {
         data.fill(0.0);
-        let frames = if channels_c > 0 {
-            data.len() / channels_c
-        } else {
-            0
-        };
+        let frames = data.len().checked_div(channels_c).unwrap_or(0);
         if frames == 0 {
             return;
         }
@@ -314,12 +310,12 @@ pub fn start_stream() -> Result<()> {
     // Fall back to Default only if the device refuses the requested size.
     let fixed_config = cpal::StreamConfig {
         channels: channels as u16,
-        sample_rate: sample_rate,
+        sample_rate,
         buffer_size: cpal::BufferSize::Fixed(buffer_size as u32),
     };
     let default_config = cpal::StreamConfig {
         channels: channels as u16,
-        sample_rate: sample_rate,
+        sample_rate,
         buffer_size: cpal::BufferSize::Default,
     };
 

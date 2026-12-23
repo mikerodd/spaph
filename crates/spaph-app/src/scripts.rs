@@ -25,14 +25,13 @@ pub fn display_name(path: &Path) -> String {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("script");
-    if stem == "session" {
-        if let Some(dir) = path
+    if stem == "session"
+        && let Some(dir) = path
             .parent()
             .and_then(Path::file_name)
             .and_then(|s| s.to_str())
-        {
-            return dir.to_string();
-        }
+    {
+        return dir.to_string();
     }
     stem.to_string()
 }

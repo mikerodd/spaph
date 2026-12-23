@@ -224,7 +224,7 @@ mod tests {
         let dir = temp_dir("invalid");
         std::fs::write(dir.join("broken.scene.json"), "{not json").unwrap();
         std::fs::write(dir.join("nosessions.scene.json"), "{}").unwrap();
-        let scenes = scan_scenes(&[dir.clone()]);
+        let scenes = scan_scenes(std::slice::from_ref(&dir));
         assert_eq!(scenes.len(), 2);
         assert!(scenes.iter().all(|s| s.error.is_some()));
         let _ = std::fs::remove_dir_all(&dir);

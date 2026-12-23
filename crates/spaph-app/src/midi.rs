@@ -1,6 +1,6 @@
 //! MIDI route use cases shared by the console, defaults and web API.
 
-use crate::{manager, midi_router};
+use crate::{AppError, AppResult, manager, midi_router};
 use spaph_midi_router::{ConnectError, Connected, RouteFilter, RouteSpec};
 use spaph_types::MidiEventFilter;
 
@@ -11,7 +11,7 @@ pub struct MidiConnectReport {
     /// A non-fatal problem (route created with a conflict warning).
     pub warning: Option<String>,
     /// A fatal problem; the route was not created.
-    pub error: Option<String>,
+    pub error: Option<AppError>,
 }
 
 /// Connect a virtual MIDI bus to a plugin, optionally filtered.
@@ -26,7 +26,10 @@ pub fn connect_midi(
     let queue = manager().lock().unwrap().get_midi_queue(plugin_id);
     let Some(queue) = queue else {
         return MidiConnectReport {
-            error: Some(format!("plugin {} not found", plugin_id)),
+            error: Some(AppError::not_found(format!(
+                "plugin {} not found",
+                plugin_id
+            ))),
             ..Default::default()
         };
     };
@@ -55,11 +58,11 @@ pub fn connect_midi(
             ..Default::default()
         },
         Err(ConnectError::Bus(m)) => MidiConnectReport {
-            error: Some(m),
+            error: Some(AppError::invalid(m)),
             ..Default::default()
         },
         Err(ConnectError::Open(m)) => MidiConnectReport {
-            error: Some(format!("error: {}", m)),
+            error: Some(AppError::invalid(format!("error: {}", m))),
             ..Default::default()
         },
         Err(ConnectError::Conflict(m)) => MidiConnectReport {
@@ -76,13 +79,15 @@ pub fn disconnect_all_midi() {
 
 /// Stop one route, identified exactly by bus, plugin and channel.
 /// `channel: None` targets the all-channels route.
-pub fn disconnect_midi_route(bus: &str, plugin_id: u32, channel: Option<u8>) -> Result<(), String> {
-    midi_router().disconnect(&RouteFilter {
-        bus: Some(bus.to_string()),
-        plugin_id: Some(plugin_id),
-        channel,
-        channel_exact: true,
-    })
+pub fn disconnect_midi_route(bus: &str, plugin_id: u32, channel: Option<u8>) -> AppResult<()> {
+    midi_router()
+        .disconnect(&RouteFilter {
+            bus: Some(bus.to_string()),
+            plugin_id: Some(plugin_id),
+            channel,
+            channel_exact: true,
+        })
+        .map_err(AppError::invalid)
 }
 
 /// Replace the route matching `bus` + `channel`, restoring the old one if the
@@ -137,7 +142,10 @@ mod tests {
             MidiEventFilter::All,
             None,
         );
-        assert_eq!(report.error.as_deref(), Some("plugin 9999 not found"));
+        assert_eq!(
+            report.error.as_ref().map(|e| e.to_string()).as_deref(),
+            Some("plugin 9999 not found")
+        );
         assert!(report.warning.is_none());
         assert!(report.lines.is_empty());
     }
@@ -151,8 +159,13 @@ pub struct MidiBindingView {
 }
 
 /// Bind a virtual bus to a real MIDI input device.
-pub fn bind_midi_bus(bus: &str, device: &str) -> Result<(), String> {
-    midi_router().bind(bus, device)
+pub fn bind_midi_bus(bus: &str, device: &str) -> AppResult<()> {
+    midi_router().bind(bus, device).map_err(AppError::invalid)
+}
+
+/// Real MIDI input ports visible to the current backend.
+pub fn midi_input_ports() -> AppResult<Vec<String>> {
+    Ok(spaph_midi::list_input_ports()?)
 }
 
 /// Unbind a virtual bus from its real input device. Returns whether it was bound.

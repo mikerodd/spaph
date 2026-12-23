@@ -36,7 +36,7 @@ pub fn validate_alias(alias: &str) -> Result<()> {
     let first_ok = alias
         .chars()
         .next()
-        .map_or(false, |c| c.is_ascii_alphabetic() || c == '_');
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
     let rest_ok = alias
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
@@ -105,6 +105,8 @@ pub struct LoadedPlugin {
     pub armed: bool,
 }
 
+type LinkListener = std::sync::Arc<dyn Fn(&[(u32, u32)]) + Send + Sync>;
+
 pub struct PluginManager {
     plugins: Vec<LoadedPlugin>,
     next_id: AtomicU32,
@@ -112,7 +114,7 @@ pub struct PluginManager {
     pool: HashMap<PluginIdentity, Vec<u32>>,
     /// Notified with the current links after any mutation, so derived views (the audio
     /// graph snapshot) cannot drift from the manager's authoritative link state.
-    link_listener: Option<std::sync::Arc<dyn Fn(&[(u32, u32)]) + Send + Sync>>,
+    link_listener: Option<LinkListener>,
 }
 
 impl PluginManager {
@@ -207,7 +209,7 @@ impl PluginManager {
             .plugins
             .iter()
             .position(|p| p.id == id)
-            .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
+            .ok_or_else(|| SpaphError::NotFound(format!("no plugin with id {}", id)))?;
         self.plugins.remove(pos);
         // Remove from any pool stack.
         for stack in self.pool.values_mut() {
@@ -279,7 +281,7 @@ impl PluginManager {
             .plugins
             .iter_mut()
             .find(|p| p.id == id)
-            .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
+            .ok_or_else(|| SpaphError::NotFound(format!("no plugin with id {}", id)))?;
         if let Some(a) = alias {
             p.alias = Some(a.to_string());
         } else if p.alias.is_none() {
@@ -305,7 +307,7 @@ impl PluginManager {
                 .plugins
                 .iter_mut()
                 .find(|p| p.id == id)
-                .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
+                .ok_or_else(|| SpaphError::NotFound(format!("no plugin with id {}", id)))?;
             // A plugin moved to the pool keeps no audio links, armed or not.
             p.input_from = None;
         }
@@ -375,11 +377,14 @@ impl PluginManager {
     /// `target`. Fan-out (one source, several targets) is allowed. Nothing changes on error.
     pub fn connect(&mut self, source: u32, target: u32) -> Result<()> {
         if self.position_of(source).is_none() {
-            return Err(SpaphError::Plugin(format!("no plugin with id {}", source)));
+            return Err(SpaphError::NotFound(format!(
+                "no plugin with id {}",
+                source
+            )));
         }
         let dst = self
             .position_of(target)
-            .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", target)))?;
+            .ok_or_else(|| SpaphError::NotFound(format!("no plugin with id {}", target)))?;
         if source == target {
             return Err(SpaphError::Plugin(format!(
                 "plugin {} cannot feed itself",
@@ -418,7 +423,7 @@ impl PluginManager {
     pub fn disconnect(&mut self, target: u32) -> Result<()> {
         let dst = self
             .position_of(target)
-            .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", target)))?;
+            .ok_or_else(|| SpaphError::NotFound(format!("no plugin with id {}", target)))?;
         if self.plugins[dst].input_from.take().is_none() {
             return Err(SpaphError::Plugin(format!(
                 "plugin {} has no input connection",
@@ -547,7 +552,7 @@ impl PluginManager {
             .plugins
             .iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
+            .ok_or_else(|| SpaphError::NotFound(format!("no plugin with id {}", id)))?;
         Ok(p.info.presets.clone())
     }
 
@@ -556,7 +561,7 @@ impl PluginManager {
             .plugins
             .iter_mut()
             .find(|p| p.id == id)
-            .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
+            .ok_or_else(|| SpaphError::NotFound(format!("no plugin with id {}", id)))?;
         if index >= p.info.presets.len() {
             return Err(SpaphError::Plugin("preset index out of range".into()));
         }
@@ -568,7 +573,7 @@ impl PluginManager {
             .plugins
             .iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
+            .ok_or_else(|| SpaphError::NotFound(format!("no plugin with id {}", id)))?;
         Ok(*p.gain.lock().unwrap())
     }
 
@@ -577,7 +582,7 @@ impl PluginManager {
             .plugins
             .iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
+            .ok_or_else(|| SpaphError::NotFound(format!("no plugin with id {}", id)))?;
         *p.gain.lock().unwrap() = value;
         Ok(())
     }
@@ -1100,9 +1105,9 @@ mod tests {
 
     #[test]
     fn link_listener_sees_every_link_change() {
+        type SeenLinks = std::sync::Arc<std::sync::Mutex<Vec<Vec<(u32, u32)>>>>;
         let mut mgr = PluginManager::new();
-        let seen: std::sync::Arc<std::sync::Mutex<Vec<Vec<(u32, u32)>>>> =
-            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen: SeenLinks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen_clone = seen.clone();
         mgr.set_link_listener(move |links| seen_clone.lock().unwrap().push(links.to_vec()));
         let a = insert_mock(&mut mgr);

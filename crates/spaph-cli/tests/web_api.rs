@@ -1,8 +1,11 @@
 #![cfg(feature = "web")]
+// The serial test lock is intentionally held across awaits, and child processes are
+// reaped by ChildGuard on drop.
+#![allow(clippy::await_holding_lock, clippy::zombie_processes)]
 
 use serde_json::{Value, json};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -18,7 +21,7 @@ fn setup_temp(name: &str) -> PathBuf {
     dir
 }
 
-fn write_config(dir: &PathBuf) {
+fn write_config(dir: &Path) {
     let cfg = json!({
         "plugin_dirs": [],
         "script_dirs": [dir.join("scripts").display().to_string()],
@@ -35,7 +38,7 @@ fn write_config(dir: &PathBuf) {
     .unwrap();
 }
 
-fn write_index(dir: &PathBuf) {
+fn write_index(dir: &Path) {
     let idx = json!({
         "version": 1,
         "entries": [
@@ -60,7 +63,7 @@ impl Drop for ChildGuard {
     }
 }
 
-fn authed_client(dir: &PathBuf) -> reqwest::Client {
+fn authed_client(dir: &Path) -> reqwest::Client {
     let token = fs::read_to_string(dir.join("state").join("web-session-token")).unwrap();
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
@@ -74,7 +77,7 @@ fn authed_client(dir: &PathBuf) -> reqwest::Client {
 }
 
 fn web_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../spaph-web/assets")
 }
 
 async fn spawn_web(dir: &PathBuf, port: u16) -> ChildGuard {
@@ -282,7 +285,7 @@ async fn scripts_and_scenes_catalog_contract() {
     assert_eq!(v["data"]["rig"]["name"], "Home");
     assert_eq!(v["data"]["session"]["name"], "Warmup");
     assert!(v["data"]["scene"].is_null());
-    assert!(v["data"]["midi_bindings"].as_array().unwrap().len() >= 1);
+    assert!(!v["data"]["midi_bindings"].as_array().unwrap().is_empty());
 
     let v: Value = client
         .post(format!(

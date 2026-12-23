@@ -177,10 +177,8 @@ impl Vst3Instance {
         }
         let mut plugin = self.plugin.lock().unwrap();
         let was_processing = plugin.is_processing();
-        if was_processing {
-            if let Err(e) = plugin.stop_processing() {
-                tracing::warn!("VST3 stop before reconfigure failed: {e}");
-            }
+        if was_processing && let Err(e) = plugin.stop_processing() {
+            tracing::warn!("VST3 stop before reconfigure failed: {e}");
         }
         match plugin.reconfigure(wanted.0, wanted.1) {
             Ok(()) => {
@@ -193,10 +191,8 @@ impl Vst3Instance {
                 wanted.1
             ),
         }
-        if was_processing {
-            if let Err(e) = plugin.start_processing() {
-                tracing::error!("VST3 restart after reconfigure failed: {e}");
-            }
+        if was_processing && let Err(e) = plugin.start_processing() {
+            tracing::error!("VST3 restart after reconfigure failed: {e}");
         }
     }
 }
@@ -254,30 +250,29 @@ pub fn list_classes(path: &Path) -> Result<Vec<(String, String)>> {
         path.join("Contents/moduleinfo.json"),
     ];
     for p in candidates {
-        if let Ok(text) = std::fs::read_to_string(&p) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                if let Some(classes) = v.get("Classes").and_then(|x| x.as_array()) {
-                    let mut out = Vec::new();
-                    for c in classes {
-                        let cat = c.get("Category").and_then(|x| x.as_str()).unwrap_or("");
-                        if !cat.contains("Audio") {
-                            continue;
-                        }
-                        let name = c
-                            .get("Name")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let cid = c
-                            .get("CID")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        out.push((name, cid));
-                    }
-                    return Ok(out);
+        if let Ok(text) = std::fs::read_to_string(&p)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+            && let Some(classes) = v.get("Classes").and_then(|x| x.as_array())
+        {
+            let mut out = Vec::new();
+            for c in classes {
+                let cat = c.get("Category").and_then(|x| x.as_str()).unwrap_or("");
+                if !cat.contains("Audio") {
+                    continue;
                 }
+                let name = c
+                    .get("Name")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let cid = c
+                    .get("CID")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                out.push((name, cid));
             }
+            return Ok(out);
         }
     }
     Ok(vec![])
@@ -433,6 +428,7 @@ mod tests {
     use super::{SILENCE_FLOOR, keep_active, main_bus_channels};
 
     #[test]
+    #[allow(clippy::assertions_on_constants)]
     fn zero_input_sample_becomes_inaudible_floor() {
         // A bus of exact zeros is flagged silent by the VST3 host, and effects such as Calf
         // reverb then stop their tail. The floor is -180 dBFS: inaudible, but not zero.

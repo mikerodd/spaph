@@ -1,13 +1,14 @@
 //! Scene mode: preloading pool instances and resetting task state.
 
-use crate::{PluginIdentity, manager, midi_router, unload_plugin, working_dir};
-use spaph_types::{Result, SpaphError};
+use crate::{
+    AppError, AppResult, PluginIdentity, manager, midi_router, unload_plugin, working_dir,
+};
 use std::path::Path;
 
-pub fn scene_start(manifest: &Path, mut close_editor: impl FnMut(u32)) -> Result<()> {
+pub fn scene_start(manifest: &Path, mut close_editor: impl FnMut(u32)) -> AppResult<()> {
     if crate::scene().is_active() {
-        return Err(SpaphError::Plugin(
-            "scene already active (use 'scene end' first)".into(),
+        return Err(AppError::conflict(
+            "scene already active (use 'scene end' first)",
         ));
     }
     let manifest = if manifest.is_absolute() {
@@ -18,19 +19,19 @@ pub fn scene_start(manifest: &Path, mut close_editor: impl FnMut(u32)) -> Result
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
             .join(manifest)
     };
-    let text = std::fs::read_to_string(&manifest).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+    let text = std::fs::read_to_string(&manifest).map_err(|e| AppError::internal(e.to_string()))?;
     let v: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        serde_json::from_str(&text).map_err(|e| AppError::invalid(e.to_string()))?;
     let sessions_arr = v
         .get("sessions")
         .and_then(|x| x.as_array())
-        .ok_or_else(|| SpaphError::Plugin("scene manifest missing sessions".into()))?;
+        .ok_or_else(|| AppError::invalid("scene manifest missing sessions"))?;
     let manifest_dir = manifest.parent().unwrap_or(Path::new("."));
     let mut sessions = Vec::new();
     for s in sessions_arr {
         let s = s
             .as_str()
-            .ok_or_else(|| SpaphError::Plugin("invalid session path".into()))?;
+            .ok_or_else(|| AppError::invalid("invalid session path"))?;
         let p = manifest_dir.join(s);
         let p = if p.is_dir() {
             p.join("session.spaph")
@@ -38,7 +39,7 @@ pub fn scene_start(manifest: &Path, mut close_editor: impl FnMut(u32)) -> Result
             p
         };
         if !p.exists() {
-            return Err(SpaphError::Plugin(format!(
+            return Err(AppError::not_found(format!(
                 "session not found: {}",
                 p.display()
             )));
@@ -119,7 +120,7 @@ fn unload_all_instances(close_editor: &mut impl FnMut(u32)) {
             })
             .collect();
         if batch.is_empty() {
-            ordered.extend(remaining.drain(..));
+            ordered.append(&mut remaining);
             break;
         }
         for id in &batch {

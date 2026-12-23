@@ -146,7 +146,7 @@ pub(crate) fn midi_connect(
     let report =
         spaph_app::connect_midi(bus, plugin_id, channel, note_range, event_filter, transpose);
     if let Some(error) = report.error {
-        return Err(CommandError::failed(error).with_output(report.lines));
+        return Err(CommandError::failed(error.to_string()).with_output(report.lines));
     }
     if let Some(warning) = report.warning {
         return Err(CommandError::warning(warning).with_output(report.lines));
@@ -155,8 +155,7 @@ pub(crate) fn midi_connect(
 }
 
 pub(crate) fn bind_virtual_midi_device(bus: &str, device: &str) -> CommandResult {
-    midi_router()
-        .bind(bus, device)
+    spaph_app::bind_midi_bus(bus, device)
         .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
     Ok(vec![format!(
         "virtual midi device {} connected to '{}'",

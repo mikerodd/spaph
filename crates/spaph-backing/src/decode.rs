@@ -197,9 +197,12 @@ impl Source {
             frames = frames.min(left);
         }
         let mut interleaved = Vec::with_capacity((frames - start) * 2);
-        for f in start..frames {
-            interleaved.push(output[0][f]);
-            interleaved.push(output[1][f]);
+        for (&l, &r) in output[0][start..frames]
+            .iter()
+            .zip(&output[1][start..frames])
+        {
+            interleaved.push(l);
+            interleaved.push(r);
         }
         self.emitted += (frames - start) as u64;
         Ok(interleaved)

@@ -15,20 +15,25 @@ pub fn rig_catalog() -> Vec<ScriptInfo> {
 
 /// Write a rig script capturing the current MIDI bus bindings into the first
 /// configured `script_dirs` entry. Returns the created path.
-pub fn save_rig(name: &str) -> Result<PathBuf, String> {
+pub fn save_rig(name: &str) -> crate::AppResult<PathBuf> {
+    use crate::AppError;
     let name = name.trim();
     if name.is_empty() {
-        return Err("rig name is required".to_string());
+        return Err(AppError::invalid("rig name is required"));
     }
     if rig_catalog()
         .iter()
         .any(|r| r.name.eq_ignore_ascii_case(name))
     {
-        return Err(format!("a rig named '{}' already exists", name));
+        return Err(AppError::conflict(format!(
+            "a rig named '{}' already exists",
+            name
+        )));
     }
     let dir = crate::scripts::first_script_dir()
-        .ok_or_else(|| "no script directory configured".to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {}", dir.display(), e))?;
+        .ok_or_else(|| AppError::invalid("no script directory configured"))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| AppError::internal(format!("{}: {}", dir.display(), e)))?;
 
     let mut slug: String = name
         .chars()
@@ -72,7 +77,8 @@ pub fn save_rig(name: &str) -> Result<PathBuf, String> {
             ));
         }
     }
-    std::fs::write(&path, text).map_err(|e| format!("{}: {}", path.display(), e))?;
+    std::fs::write(&path, text)
+        .map_err(|e| crate::AppError::internal(format!("{}: {}", path.display(), e)))?;
     Ok(path)
 }
 

@@ -564,11 +564,11 @@ pub(crate) fn run_main() {
     spaph_backing::set_backing_dir(spaph_config::resolve_backing_dir(&cfg, config_dir));
 
     let script = spaph_config::resolve_script(&cfg, config_dir);
-    if let Some(script) = script {
-        if let Err(msg) = run_script(&script, &spaph_config::ParamValues::new()) {
-            eprintln!("error: {}", msg);
-            shutdown(1);
-        }
+    if let Some(script) = script
+        && let Err(msg) = run_script(&script, &spaph_config::ParamValues::new())
+    {
+        eprintln!("error: {}", msg);
+        shutdown(1);
     }
 
     // Eagerly create the audio stream so the node is always visible.
@@ -583,7 +583,7 @@ pub(crate) fn run_main() {
     if cli.web {
         // Accept web requests only once the audio backend and stream are ready. Plugin
         // load/unload is dispatched to the console thread started by `run_shell`.
-        web::spawn(cli.web_port);
+        web_host::spawn_web(cli.web_port);
     }
     run_shell(cfg.osc.port.unwrap_or(9000));
     shutdown(0);

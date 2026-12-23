@@ -5,9 +5,11 @@
 
 use crate::midi::{connect_midi, midi_bindings};
 use crate::plugins::PluginIdentity;
-use crate::{EditorAction, connect_plugin_to_audio, manager, midi_router, plugin_index_path};
+use crate::{
+    AppResult, EditorAction, connect_plugin_to_audio, manager, midi_router, plugin_index_path,
+};
 use spaph_midi_router::RouteFilter;
-use spaph_types::{MidiEventFilter, PluginFormat, Result, SpaphError};
+use spaph_types::{MidiEventFilter, PluginFormat, SpaphError};
 use std::path::{Path, PathBuf};
 
 /// Add plugin `id` to the audio graph without mixing it to the output (it only feeds
@@ -27,7 +29,7 @@ fn attach_to_graph(id: u32) {
 }
 
 /// `plugin connect <src> <dst>`: validate in the manager, then add both ends to the graph.
-pub fn connect_plugins(src: u32, dst: u32) -> Result<()> {
+pub fn connect_plugins(src: u32, dst: u32) -> AppResult<()> {
     manager().lock().unwrap().connect(src, dst)?;
     attach_to_graph(src);
     attach_to_graph(dst);
@@ -35,8 +37,9 @@ pub fn connect_plugins(src: u32, dst: u32) -> Result<()> {
 }
 
 /// `plugin disconnect <dst>`: remove the input link of `dst`.
-pub fn disconnect_plugin(dst: u32) -> Result<()> {
-    manager().lock().unwrap().disconnect(dst)
+pub fn disconnect_plugin(dst: u32) -> AppResult<()> {
+    manager().lock().unwrap().disconnect(dst)?;
+    Ok(())
 }
 
 /// Stop a plugin's MIDI routes (unload, or return to the pool). A plugin with no MIDI
@@ -51,7 +54,7 @@ pub fn disconnect_plugin_routes(plugin_id: u32) {
 /// Remove a plugin from every owner: MIDI routes, plugin manager, audio graph.
 ///
 /// The editor window must be closed by the caller before this runs.
-pub fn unload_plugin(id: u32) -> Result<()> {
+pub fn unload_plugin(id: u32) -> AppResult<()> {
     disconnect_plugin_routes(id);
     manager().lock().unwrap().unload(id)?;
     spaph_audio::detach(id);
@@ -132,6 +135,28 @@ fn view_of(summary: &crate::plugins::PluginSummary) -> PluginView {
 /// Resolve a plugin id or alias.
 pub fn resolve_plugin(token: &str) -> Option<u32> {
     manager().lock().unwrap().resolve(token)
+}
+
+/// One plugin's level-meter reading.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MeterView {
+    pub id: u32,
+    pub rms: f32,
+    pub peak: f32,
+    pub clip: bool,
+}
+
+/// Current meter readings for plugins in the audio graph.
+pub fn meter_snapshot() -> Vec<MeterView> {
+    spaph_audio::meters()
+        .into_iter()
+        .map(|(id, m)| MeterView {
+            id,
+            rms: m.rms,
+            peak: m.peak,
+            clip: m.clip,
+        })
+        .collect()
 }
 
 /// Replace legacy positional aliases (`p1`, `p2`, …) and fill missing ones with
@@ -223,7 +248,7 @@ pub fn connect_auto(id: u32) -> DefaultConnections {
                 out.diagnostics.push((warning, false));
             }
             if let Some(error) = report.error {
-                out.diagnostics.push((error, true));
+                out.diagnostics.push((error.to_string(), true));
             }
             out.lines
                 .push(format!("  midi: {} via {}", AUTO_MIDI_BUS, device));
@@ -266,7 +291,7 @@ pub fn load_plugin(
     path: &Path,
     class_id: Option<&str>,
     alias: Option<&str>,
-) -> Result<LoadedPluginInfo> {
+) -> AppResult<LoadedPluginInfo> {
     if crate::scene().is_active() {
         let path = path.to_path_buf();
         let identity = PluginIdentity {
@@ -355,13 +380,14 @@ pub fn load_plugin(
 }
 
 /// `plugin arm <id> [as <alias>]`: put an instance back in service.
-pub fn arm_plugin(id: u32, alias: Option<&str>) -> Result<()> {
-    manager().lock().unwrap().arm(id, alias)
+pub fn arm_plugin(id: u32, alias: Option<&str>) -> AppResult<()> {
+    manager().lock().unwrap().arm(id, alias)?;
+    Ok(())
 }
 
 /// `plugin ready <id> [show]`: return an instance to the pool, dropping its audio
 /// mix and MIDI routes. `show_editor` keeps (or reopens) its editor.
-pub fn ready_plugin(id: u32, show_editor: bool) -> Result<EditorAction> {
+pub fn ready_plugin(id: u32, show_editor: bool) -> AppResult<EditorAction> {
     manager().lock().unwrap().ready(id)?;
     let _ = spaph_audio::disarm(id);
     disconnect_plugin_routes(id);
@@ -375,49 +401,12 @@ pub fn ready_plugin(id: u32, show_editor: bool) -> Result<EditorAction> {
 
 /// `plugin toggle <id> [armed|ready]`: the target defaults to `ready`, matching
 /// the command semantics (anything other than `armed` readies the plugin).
-pub fn toggle_plugin(id: u32, target: &str) -> Result<EditorAction> {
+pub fn toggle_plugin(id: u32, target: &str) -> AppResult<EditorAction> {
     if target == "armed" {
         manager().lock().unwrap().arm(id, None)?;
         Ok(EditorAction::None)
     } else {
         ready_plugin(id, false)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ready_unknown_plugin_is_an_error() {
-        assert!(ready_plugin(9999, false).is_err());
-    }
-
-    #[test]
-    fn arm_unknown_plugin_is_an_error() {
-        assert!(arm_plugin(9999, None).is_err());
-    }
-
-    #[test]
-    fn toggle_unknown_plugin_is_an_error() {
-        assert!(toggle_plugin(9999, "ready").is_err());
-        assert!(toggle_plugin(9999, "armed").is_err());
-    }
-
-    #[test]
-    fn connect_auto_without_midi1_binding_skips_midi() {
-        // Tests start with no real device bound to midi1.
-        let out = connect_auto(9999);
-        assert!(
-            out.lines.iter().all(|line| !line.contains("midi:")),
-            "no MIDI route without a bound device"
-        );
-        assert!(
-            out.diagnostics
-                .iter()
-                .any(|(message, failed)| message.contains("midi1") && !*failed),
-            "a non-fatal warning explains the skipped MIDI connection"
-        );
     }
 }
 
@@ -472,21 +461,22 @@ pub struct ParamView {
 
 fn instance(
     id: u32,
-) -> Result<std::sync::Arc<std::sync::Mutex<Box<dyn spaph_plugin::PluginInstance>>>> {
+) -> AppResult<std::sync::Arc<std::sync::Mutex<Box<dyn spaph_plugin::PluginInstance>>>> {
     manager()
         .lock()
         .unwrap()
         .get_instance(id)
-        .ok_or_else(|| SpaphError::NotFound(format!("plugin {} not found", id)))
+        .ok_or_else(|| crate::AppError::not_found(format!("plugin {} not found", id)))
 }
 
 /// `plugin gain <id> <level>`: set the host-side output gain.
-pub fn set_plugin_gain(id: u32, level: f32) -> Result<()> {
-    manager().lock().unwrap().set_gain(id, level)
+pub fn set_plugin_gain(id: u32, level: f32) -> AppResult<()> {
+    manager().lock().unwrap().set_gain(id, level)?;
+    Ok(())
 }
 
 /// `plugin param list <id>`.
-pub fn list_parameters(id: u32) -> Result<Vec<ParamView>> {
+pub fn list_parameters(id: u32) -> AppResult<Vec<ParamView>> {
     let inst = instance(id)?;
     let inst = inst.lock().unwrap();
     let params = inst.info().params.clone();
@@ -503,25 +493,25 @@ pub fn list_parameters(id: u32) -> Result<Vec<ParamView>> {
 }
 
 /// `plugin param get <id> <index>`.
-pub fn get_parameter(id: u32, index: u32) -> Result<f64> {
+pub fn get_parameter(id: u32, index: u32) -> AppResult<f64> {
     let inst = instance(id)?;
     Ok(inst.lock().unwrap().get_param(index))
 }
 
 /// `plugin param set <id> <index> <value>`.
-pub fn set_parameter(id: u32, index: u32, value: f64) -> Result<()> {
+pub fn set_parameter(id: u32, index: u32, value: f64) -> AppResult<()> {
     let inst = instance(id)?;
     inst.lock().unwrap().set_param(index, value);
     Ok(())
 }
 
 /// `plugin preset list <id>`.
-pub fn list_presets(id: u32) -> Result<Vec<String>> {
-    manager().lock().unwrap().list_presets(id)
+pub fn list_presets(id: u32) -> AppResult<Vec<String>> {
+    Ok(manager().lock().unwrap().list_presets(id)?)
 }
 
 /// `plugin preset select <id> <index>` (0-based); returns the selected name.
-pub fn select_preset(id: u32, index: usize) -> Result<String> {
+pub fn select_preset(id: u32, index: usize) -> AppResult<String> {
     let mut mgr = manager().lock().unwrap();
     mgr.select_preset(id, index)?;
     Ok(mgr
@@ -532,11 +522,50 @@ pub fn select_preset(id: u32, index: usize) -> Result<String> {
 }
 
 /// `plugin preset load <id> <file>`.
-pub fn load_preset(id: u32, path: &Path) -> Result<()> {
-    instance(id)?.lock().unwrap().load_preset_file(path)
+pub fn load_preset(id: u32, path: &Path) -> AppResult<()> {
+    instance(id)?.lock().unwrap().load_preset_file(path)?;
+    Ok(())
 }
 
 /// `plugin preset save <id> <file>`.
-pub fn save_preset(id: u32, path: &Path) -> Result<()> {
-    instance(id)?.lock().unwrap().save_preset_file(path)
+pub fn save_preset(id: u32, path: &Path) -> AppResult<()> {
+    instance(id)?.lock().unwrap().save_preset_file(path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_unknown_plugin_is_an_error() {
+        assert!(ready_plugin(9999, false).is_err());
+    }
+
+    #[test]
+    fn arm_unknown_plugin_is_an_error() {
+        assert!(arm_plugin(9999, None).is_err());
+    }
+
+    #[test]
+    fn toggle_unknown_plugin_is_an_error() {
+        assert!(toggle_plugin(9999, "ready").is_err());
+        assert!(toggle_plugin(9999, "armed").is_err());
+    }
+
+    #[test]
+    fn connect_auto_without_midi1_binding_skips_midi() {
+        // Tests start with no real device bound to midi1.
+        let out = connect_auto(9999);
+        assert!(
+            out.lines.iter().all(|line| !line.contains("midi:")),
+            "no MIDI route without a bound device"
+        );
+        assert!(
+            out.diagnostics
+                .iter()
+                .any(|(message, failed)| message.contains("midi1") && !*failed),
+            "a non-fatal warning explains the skipped MIDI connection"
+        );
+    }
 }

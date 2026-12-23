@@ -1,31 +1,51 @@
-//! Embedded web server: JSON API, static UI assets, and session auth.
+//! Web adapter for spaph: HTTP/JSON API, WebSocket events, static UI and auth.
 
 mod api;
 mod assets;
 mod auth;
+mod events;
 
 use axum::{Json, Router, http::StatusCode, middleware::from_fn, routing::post};
 use serde_json::{Value, json};
-use std::{net::SocketAddr, sync::OnceLock};
+use std::net::SocketAddr;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::broadcast;
+
+/// A unit of work that must run on the spaph console thread.
+pub type ConsoleJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// Operations the web adapter needs from the console host.
+///
+/// Implemented by `spaph-cli`, which owns the console thread, editor windows and
+/// script runner. The web crate never depends on the CLI.
+pub trait WebConsole: Send + Sync + 'static {
+    /// Queue `job` on the console thread and wait until it starts. The job itself
+    /// reports its result through a channel created by the caller.
+    fn run(&self, job: ConsoleJob) -> Result<(), String>;
+    /// Close a plugin editor window.
+    fn close_editor(&self, id: u32);
+    /// Apply an editor effect returned by the application layer.
+    fn apply_editor(&self, action: spaph_app::EditorAction);
+    /// Service open editor windows once.
+    fn pump_editors(&self);
+    /// Load a catalog session entry and finish its bookkeeping.
+    fn load_session(&self, entry: spaph_app::SessionEntry) -> spaph_app::AppResult<()>;
+    /// Apply a rig script, restoring the rig snapshot on failure.
+    fn apply_rig(&self, rig: spaph_app::ScriptInfo) -> spaph_app::AppResult<()>;
+}
+
+static CONSOLE: OnceLock<Arc<dyn WebConsole>> = OnceLock::new();
+
+pub(crate) fn console() -> Arc<dyn WebConsole> {
+    CONSOLE
+        .get()
+        .expect("web console host is initialized by spawn")
+        .clone()
+}
 
 #[derive(Clone)]
 pub struct WebState {
     pub events: broadcast::Sender<Value>,
-}
-
-fn events() -> &'static broadcast::Sender<Value> {
-    static TX: OnceLock<broadcast::Sender<Value>> = OnceLock::new();
-    TX.get_or_init(|| broadcast::channel(256).0)
-}
-
-pub fn emit_event(kind: &str, data: Value) {
-    let _ = events().send(json!({"type": kind, "data": data}));
-}
-
-/// Whether at least one WebSocket client is subscribed to events.
-pub(crate) fn has_event_listeners() -> bool {
-    events().receiver_count() > 0
 }
 
 fn ok(data: Value) -> (StatusCode, Json<Value>) {
@@ -34,7 +54,7 @@ fn ok(data: Value) -> (StatusCode, Json<Value>) {
 
 /// Report a successful state change and notify WebSocket clients.
 fn ok_status(status: Value) -> (StatusCode, Json<Value>) {
-    emit_event("status.changed", status.clone());
+    events::status_changed(status.clone());
     ok(status)
 }
 
@@ -58,9 +78,9 @@ fn conflict<E: ToString>(e: E) -> (StatusCode, Json<Value>) {
     err(StatusCode::CONFLICT, "CONFLICT", e)
 }
 
-pub async fn serve(port: u16) -> std::io::Result<()> {
+async fn serve(port: u16) -> std::io::Result<()> {
     let state = WebState {
-        events: events().clone(),
+        events: events::sender(),
     };
     let web = assets::web_dir();
     if !web.is_dir() {
@@ -85,7 +105,9 @@ pub async fn serve(port: u16) -> std::io::Result<()> {
     axum::serve(listener, app).await
 }
 
-pub fn spawn(port: u16) {
+/// Start the web server in its own runtime thread.
+pub fn spawn(port: u16, console: Arc<dyn WebConsole>) {
+    let _ = CONSOLE.set(console);
     auth::announce(port);
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Runtime::new() {

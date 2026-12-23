@@ -163,12 +163,11 @@ pub fn find_default_config(dir: &Path) -> Option<PathBuf> {
 /// regardless of the current working directory), then the working directory.
 /// The config file is always looked up under a `config/` subdirectory.
 pub fn find_default_config_any() -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            if let Some(p) = find_default_config(dir) {
-                return Some(p);
-            }
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+        && let Some(p) = find_default_config(dir)
+    {
+        return Some(p);
     }
     std::env::current_dir()
         .ok()

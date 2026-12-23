@@ -269,9 +269,9 @@ pub fn topological_order(sources: &[Option<usize>]) -> Vec<usize> {
             }
         }
         if order.len() == before {
-            for i in 0..n {
-                if !placed[i] {
-                    placed[i] = true;
+            for (i, placed) in placed.iter_mut().enumerate() {
+                if !*placed {
+                    *placed = true;
                     order.push(i);
                 }
             }
@@ -434,7 +434,11 @@ mod link_state_tests {
         let before = LINKS.lock().unwrap().clone();
         set_links(&[(2, 1)]);
         detach(1);
-        assert_eq!(*LINKS.lock().unwrap(), vec![(2, 1)], "the owner prunes after detach");
+        assert_eq!(
+            *LINKS.lock().unwrap(),
+            vec![(2, 1)],
+            "the owner prunes after detach"
+        );
         set_links(&before);
     }
 

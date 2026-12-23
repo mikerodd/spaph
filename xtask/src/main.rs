@@ -5,6 +5,9 @@ Usage: cargo run --package xtask -- <command> [args...]
        cargo xtask <command> [args...]    (with the xtask cargo alias)
 
 Commands:
+  check-arch
+      Verify crate dependency rules, adapter boundaries and source-level bans.
+
   docs [--no-open] [cargo doc args...]
       Build the workspace docs including private items, with source-code links to
       definitions, and open them in the browser. --no-open only builds.
@@ -17,12 +20,198 @@ Commands:
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
+        Some("check-arch") => check_arch(),
         Some("docs") => docs(args.collect()),
         Some("-h" | "--help") | None => print!("{HELP}"),
         Some(other) => {
             eprintln!("xtask: unknown command '{other}'\n\n{HELP}");
             std::process::exit(2);
         }
+    }
+}
+
+const ENGINE_CRATES: &[&str] = &[
+    "spaph-types",
+    "spaph-plugin",
+    "spaph-midi",
+    "spaph-midi-router",
+    "spaph-backing",
+    "spaph-audio",
+    "spaph-config",
+];
+
+fn workspace_root() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask lives in the workspace")
+        .to_path_buf()
+}
+
+/// Normal dependencies a crate must never have. Dev/build dependencies are not
+/// checked: test-only clients and tooling are allowed.
+fn forbidden_deps(name: &str) -> &'static [&'static str] {
+    match name {
+        "spaph-app" => &[
+            "spaph-cli",
+            "spaph-web",
+            "axum",
+            "tokio",
+            "tower-http",
+            "rustyline",
+            "clap",
+        ],
+        "spaph-web" => &[
+            "spaph-cli",
+            "spaph-audio",
+            "spaph-midi",
+            "spaph-midi-router",
+            "spaph-vst2",
+            "spaph-vst3",
+            "spaph-backing",
+            "spaph-osc",
+            "spaph-config",
+            "spaph-plugin",
+            "rustyline",
+            "clap",
+        ],
+        "spaph-cli" => &["axum", "tower-http"],
+        _ if ENGINE_CRATES.contains(&name) => &["spaph-app", "spaph-web", "spaph-cli"],
+        _ => &[],
+    }
+}
+
+fn rs_files(dir: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(rs_files(&path));
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+            && let Ok(text) = std::fs::read_to_string(&path)
+        {
+            out.push((path, text));
+        }
+    }
+    out
+}
+
+fn scan_banned(dir: &std::path::Path, banned: &[&str], errors: &mut Vec<String>) {
+    for (path, text) in rs_files(dir) {
+        for (n, line) in text.lines().enumerate() {
+            for pattern in banned {
+                if line.contains(pattern) {
+                    errors.push(format!("{}:{} uses `{}`", path.display(), n + 1, pattern));
+                }
+            }
+        }
+    }
+}
+
+fn check_arch() {
+    let root = workspace_root();
+    let mut errors = Vec::new();
+
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let out = Command::new(cargo)
+        .current_dir(&root)
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .output()
+        .expect("failed to run cargo metadata");
+    if !out.status.success() {
+        eprintln!(
+            "xtask: cargo metadata failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::process::exit(1);
+    }
+    let meta: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("cargo metadata is JSON");
+    for pkg in meta["packages"].as_array().into_iter().flatten() {
+        let name = pkg["name"].as_str().unwrap_or("");
+        let normal: Vec<&str> = pkg["dependencies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["kind"].is_null())
+            .filter_map(|d| d["name"].as_str())
+            .collect();
+        for forbidden in forbidden_deps(name) {
+            if normal.contains(forbidden) {
+                errors.push(format!(
+                    "crate `{}` must not depend on `{}`",
+                    name, forbidden
+                ));
+            }
+        }
+    }
+
+    // The web adapter talks to the app façade, not to engine crates.
+    scan_banned(
+        &root.join("crates/spaph-web/src"),
+        &[
+            "spaph_audio::",
+            "spaph_midi::",
+            "spaph_midi_router::",
+            "spaph_vst2::",
+            "spaph_vst3::",
+            "spaph_backing::",
+            "spaph_osc::",
+            "spaph_config::",
+            "spaph_plugin::",
+        ],
+        &mut errors,
+    );
+
+    // The application layer does not print.
+    scan_banned(
+        &root.join("crates/spaph-app/src"),
+        &["println!(", "eprintln!(", "print!(", "eprint!("],
+        &mut errors,
+    );
+
+    // Raw events are produced by one module only.
+    let emitters: Vec<_> = rs_files(&root.join("crates/spaph-web/src"))
+        .into_iter()
+        .filter(|(_, text)| text.contains("fn emit("))
+        .map(|(path, _)| path)
+        .collect();
+    if emitters.len() != 1 || !emitters[0].ends_with("events.rs") {
+        errors.push(format!(
+            "raw event emission must live only in spaph-web/src/events.rs, found {:?}",
+            emitters
+        ));
+    }
+
+    // The session-load bookkeeping has one adapter call site.
+    let completions: usize = rs_files(&root.join("crates/spaph-cli/src"))
+        .iter()
+        .map(|(_, text)| text.matches("complete_session_load(").count())
+        .sum();
+    if completions != 1 {
+        errors.push(format!(
+            "complete_session_load must have exactly one caller, found {}",
+            completions
+        ));
+    }
+
+    // The static UI belongs to the web crate.
+    if root.join("crates/spaph-cli/web").exists() {
+        errors.push("static web assets must not live in spaph-cli".into());
+    }
+    if !root.join("crates/spaph-web/assets/index.html").is_file() {
+        errors.push("spaph-web/assets/index.html is missing".into());
+    }
+
+    if errors.is_empty() {
+        println!("architecture check passed");
+    } else {
+        for error in &errors {
+            eprintln!("architecture: {}", error);
+        }
+        std::process::exit(1);
     }
 }
 
@@ -49,11 +238,11 @@ fn docs(extra: Vec<String>) {
     args.extend(extra.into_iter().filter(|a| a != "--no-open"));
 
     let mut rustdocflags = String::from("-Zunstable-options --generate-link-to-definition");
-    if let Ok(existing) = std::env::var("RUSTDOCFLAGS") {
-        if !existing.is_empty() {
-            rustdocflags.push(' ');
-            rustdocflags.push_str(&existing);
-        }
+    if let Ok(existing) = std::env::var("RUSTDOCFLAGS")
+        && !existing.is_empty()
+    {
+        rustdocflags.push(' ');
+        rustdocflags.push_str(&existing);
     }
 
     let mut cmd = Command::new(&cargo);
@@ -61,8 +250,12 @@ fn docs(extra: Vec<String>) {
     if nightly {
         println!("==> documenting with nightly (source links enabled)");
     } else {
-        println!("==> nightly toolchain not found; using the current toolchain with RUSTC_BOOTSTRAP=1");
-        println!("    (install it with `rustup toolchain install nightly` to avoid the workaround)");
+        println!(
+            "==> nightly toolchain not found; using the current toolchain with RUSTC_BOOTSTRAP=1"
+        );
+        println!(
+            "    (install it with `rustup toolchain install nightly` to avoid the workaround)"
+        );
         cmd.env("RUSTC_BOOTSTRAP", "1");
     }
     println!("==> cargo {}", args.join(" "));

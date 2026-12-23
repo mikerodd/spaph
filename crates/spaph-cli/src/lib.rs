@@ -15,7 +15,7 @@ mod scene;
 mod session;
 mod state;
 #[cfg(feature = "web")]
-mod web;
+mod web_host;
 
 pub(crate) use app::*;
 use audio::*;
@@ -35,7 +35,6 @@ use spaph_config::{Config, Overrides, ScriptLine};
 use spaph_midi::{self, MidiEvent};
 use spaph_midi_router::{MidiRouter, RouteFilter, midi_matches};
 use spaph_types::MidiEventFilter;
-use spaph_types::Result;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;

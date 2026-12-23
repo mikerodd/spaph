@@ -65,7 +65,7 @@ impl Meter {
     /// the average of the squared samples, `dt` the block duration in seconds,
     /// and `gain` the host gain applied on this path.
     pub fn update(&self, peak: f32, mean_square: f32, dt: f32, gain: f32) {
-        if !(dt > 0.0) || !dt.is_finite() {
+        if dt <= 0.0 || !dt.is_finite() {
             return;
         }
         let gain = if gain.is_finite() { gain.max(0.0) } else { 0.0 };

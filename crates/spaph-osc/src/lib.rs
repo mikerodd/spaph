@@ -39,10 +39,10 @@ where
 pub fn extract_command(packet: &OscPacket) -> Option<String> {
     match packet {
         OscPacket::Message(msg) => {
-            if msg.addr == "/spaph/command" {
-                if let Some(OscType::String(cmd)) = msg.args.first() {
-                    return Some(cmd.clone());
-                }
+            if msg.addr == "/spaph/command"
+                && let Some(OscType::String(cmd)) = msg.args.first()
+            {
+                return Some(cmd.clone());
             }
             None
         }

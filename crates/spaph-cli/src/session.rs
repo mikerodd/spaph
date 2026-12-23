@@ -2,26 +2,21 @@
 
 use crate::*;
 
-pub(crate) use spaph_app::{SessionSaveReport, load_session, save_session, validate_session_name};
+pub(crate) use spaph_app::{SessionSaveReport, save_session, validate_session_name};
 
 /// Load a catalog entry, refusing entries that are not loadable now, and
 /// record it as the active session.
 #[cfg(feature = "web")]
-pub(crate) fn load_session_entry(
-    entry: &spaph_app::SessionEntry,
-) -> std::result::Result<(), String> {
-    if !entry.loadable {
-        return Err(entry
-            .reason
-            .clone()
-            .unwrap_or_else(|| "session is not loadable".to_string()));
-    }
-    let script = spaph_app::load_session(&entry.path).map_err(|e| e.to_string())?;
-    run_script(&script, &spaph_config::ParamValues::new())
-        .map_err(|msg| format!("session load {}: {}", entry.name, msg))?;
-    spaph_app::apply_session_presets(&script);
-    spaph_app::normalize_plugin_aliases();
-    spaph_app::mark_session_loaded(&script);
+pub(crate) fn load_session_entry(entry: &spaph_app::SessionEntry) -> spaph_app::AppResult<()> {
+    let script = spaph_app::prepare_session_entry(entry)?;
+    run_session_script(&script, &entry.name)
+}
+
+/// Run a resolved session script and finish its bookkeeping in one place.
+fn run_session_script(script: &std::path::Path, label: &str) -> spaph_app::AppResult<()> {
+    run_script(script, &spaph_config::ParamValues::new())
+        .map_err(|msg| spaph_app::AppError::invalid(format!("session load {}: {}", label, msg)))?;
+    spaph_app::complete_session_load(script);
     Ok(())
 }
 
@@ -81,25 +76,9 @@ pub(crate) fn run_session(parts: &[String]) -> CommandResult {
             }
             validate_session_name(Path::new(&parts[2]))
                 .map_err(|e| CommandError::failed(e.to_string()))?;
-            let name = PathBuf::from(&parts[2]);
-            let script_path =
-                load_session(&name).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
-            if state::scene().is_active() {
-                let canon =
-                    std::fs::canonicalize(&script_path).unwrap_or_else(|_| script_path.clone());
-                let allowed = state::scene().sessions().iter().any(|s| s == &canon);
-                if !allowed {
-                    return Err(CommandError::failed(
-                        "session is not part of active scene".to_string(),
-                    ));
-                }
-            }
-            run_script(&script_path, &spaph_config::ParamValues::new()).map_err(|msg| {
-                CommandError::failed(format!("session load {}: {}", parts[2], msg))
-            })?;
-            spaph_app::apply_session_presets(&script_path);
-            spaph_app::normalize_plugin_aliases();
-            spaph_app::mark_session_loaded(&script_path);
+            let script_path = spaph_app::prepare_session_load(Path::new(&parts[2]))
+                .map_err(CommandError::from)?;
+            run_session_script(&script_path, &parts[2]).map_err(CommandError::from)?;
             Ok(Vec::new().to_output())
         }
         other => Err(CommandError::failed(format!(

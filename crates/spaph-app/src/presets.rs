@@ -56,59 +56,13 @@ fn preset_state() -> &'static Mutex<HashMap<u32, PluginPresetRuntime>> {
     STATE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Why a preset operation failed.
-#[derive(Debug)]
-pub enum PresetError {
-    NotFound(String),
-    Duplicate(String),
-    NoPresetDir,
-    UnsupportedFormat(String),
-    InvalidName(String),
-    Plugin(String),
-    Io(String),
-}
-
-impl std::fmt::Display for PresetError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotFound(m) => write!(f, "{}", m),
-            Self::Duplicate(m) => write!(f, "{}", m),
-            Self::NoPresetDir => write!(f, "no preset directory configured"),
-            Self::UnsupportedFormat(m) => write!(f, "preset files are not supported for {}", m),
-            Self::InvalidName(m) => write!(f, "{}", m),
-            Self::Plugin(m) => write!(f, "{}", m),
-            Self::Io(m) => write!(f, "{}", m),
-        }
-    }
-}
-
-impl std::error::Error for PresetError {}
-
-impl From<std::io::Error> for PresetError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e.to_string())
-    }
-}
-
-impl From<spaph_types::SpaphError> for PresetError {
-    fn from(e: spaph_types::SpaphError) -> Self {
-        Self::Plugin(e.to_string())
-    }
-}
-
-impl From<String> for PresetError {
-    fn from(e: String) -> Self {
-        Self::Plugin(e)
-    }
-}
-
 /// First configured preset directory, anchored to the working directory.
-fn preset_root() -> Result<PathBuf, PresetError> {
+fn preset_root() -> crate::AppResult<PathBuf> {
     let dir = config()
         .read()
         .ok()
         .and_then(|cfg| cfg.preset_dirs.first().cloned())
-        .ok_or(PresetError::NoPresetDir)?;
+        .ok_or_else(|| crate::AppError::invalid("no preset directory configured"))?;
     let dir = spaph_config::expand_home(&dir);
     Ok(if dir.is_absolute() {
         dir
@@ -198,10 +152,10 @@ pub fn apply_session_presets(script_path: &Path) {
     let entries = crate::session::session_preset_entries(script_path);
     let mut resolved = Vec::new();
     for entry in entries {
-        if let Some(id) = crate::resolve_plugin(&entry.alias) {
-            if crate::has_plugin(id) {
-                resolved.push((id, entry.name, entry.path));
-            }
+        if let Some(id) = crate::resolve_plugin(&entry.alias)
+            && crate::has_plugin(id)
+        {
+            resolved.push((id, entry.name, entry.path));
         }
     }
     let loaded_ids = crate::all_ids();
@@ -239,13 +193,13 @@ pub(crate) fn set_saved_session_presets(loaded_ids: &[u32], snapshots: &[(u32, S
 }
 
 /// Validate a user-supplied preset name (used as the file stem).
-pub fn validate_preset_name(name: &str) -> Result<(), PresetError> {
+pub fn validate_preset_name(name: &str) -> crate::AppResult<()> {
     let name = name.trim();
     if name.is_empty() {
-        return Err(PresetError::InvalidName("preset name is required".into()));
+        return Err(crate::AppError::invalid("preset name is required"));
     }
     if name == "." || name == ".." || name.ends_with('.') {
-        return Err(PresetError::InvalidName(format!(
+        return Err(crate::AppError::invalid(format!(
             "invalid preset name: {:?}",
             name
         )));
@@ -253,14 +207,14 @@ pub fn validate_preset_name(name: &str) -> Result<(), PresetError> {
     if let Some(c) = name.chars().find(|c| {
         c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
     }) {
-        return Err(PresetError::InvalidName(format!(
+        return Err(crate::AppError::invalid(format!(
             "invalid character in preset name: {:?}",
             c
         )));
     }
     if name.chars().count() > 80 {
-        return Err(PresetError::InvalidName(
-            "preset name is too long (max 80 characters)".into(),
+        return Err(crate::AppError::invalid(
+            "preset name is too long (max 80 characters)",
         ));
     }
     // Windows reserves device names even with an extension ("aux.fxp").
@@ -271,7 +225,7 @@ pub fn validate_preset_name(name: &str) -> Result<(), PresetError> {
             && stem.as_bytes()[3].is_ascii_digit()
             && stem.as_bytes()[3] != b'0');
     if reserved {
-        return Err(PresetError::InvalidName(format!(
+        return Err(crate::AppError::invalid(format!(
             "reserved device name on Windows: {:?}",
             name
         )));
@@ -279,23 +233,27 @@ pub fn validate_preset_name(name: &str) -> Result<(), PresetError> {
     Ok(())
 }
 
-fn plugin_and_dir(id: u32) -> Result<(PluginView, PathBuf), PresetError> {
+fn plugin_and_dir(id: u32) -> crate::AppResult<(PluginView, PathBuf)> {
     let view = plugin_view(id)
-        .ok_or_else(|| PresetError::NotFound(format!("no plugin with id {}", id)))?;
+        .ok_or_else(|| crate::AppError::not_found(format!("no plugin with id {}", id)))?;
     let dir = preset_root()?.join(folder_name(&view.name, &view.plugin_id));
     Ok((view, dir))
 }
 
 /// Directory holding the presets of one loaded plugin.
-pub fn plugin_preset_dir(id: u32) -> Result<PathBuf, PresetError> {
+pub fn plugin_preset_dir(id: u32) -> crate::AppResult<PathBuf> {
     plugin_and_dir(id).map(|(_, dir)| dir)
 }
 
 /// Presets saved for one loaded plugin, sorted by name.
-pub fn list_plugin_presets(id: u32) -> Result<Vec<PresetEntry>, PresetError> {
+pub fn list_plugin_presets(id: u32) -> crate::AppResult<Vec<PresetEntry>> {
     let (view, dir) = plugin_and_dir(id)?;
-    let ext = extension(&view.format)
-        .ok_or_else(|| PresetError::UnsupportedFormat(view.format.clone()))?;
+    let ext = extension(&view.format).ok_or_else(|| {
+        crate::AppError::invalid(format!(
+            "preset files are not supported for {}",
+            view.format
+        ))
+    })?;
     let mut out = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for e in entries.flatten() {
@@ -320,12 +278,16 @@ pub fn list_plugin_presets(id: u32) -> Result<Vec<PresetEntry>, PresetError> {
 }
 
 /// Capture the current state of a plugin as a named preset file.
-pub fn capture_plugin_preset(id: u32, name: &str) -> Result<PresetEntry, PresetError> {
+pub fn capture_plugin_preset(id: u32, name: &str) -> crate::AppResult<PresetEntry> {
     validate_preset_name(name)?;
     let name = name.trim();
     let (view, dir) = plugin_and_dir(id)?;
-    let ext = extension(&view.format)
-        .ok_or_else(|| PresetError::UnsupportedFormat(view.format.clone()))?;
+    let ext = extension(&view.format).ok_or_else(|| {
+        crate::AppError::invalid(format!(
+            "preset files are not supported for {}",
+            view.format
+        ))
+    })?;
     std::fs::create_dir_all(&dir)?;
     let wanted = format!("{}.{}", name, ext).to_lowercase();
     // Compare case-insensitively so a name saved on Linux is still a duplicate on Windows.
@@ -339,7 +301,7 @@ pub fn capture_plugin_preset(id: u32, name: &str) -> Result<PresetEntry, PresetE
         })
         .unwrap_or(false);
     if duplicate {
-        return Err(PresetError::Duplicate(format!(
+        return Err(crate::AppError::conflict(format!(
             "preset '{}' already exists",
             name
         )));
@@ -351,21 +313,21 @@ pub fn capture_plugin_preset(id: u32, name: &str) -> Result<PresetEntry, PresetE
 
 /// Load a saved preset into the plugin it belongs to. The id may refer to the
 /// session's embedded snapshot or to a preset in the plugin's library.
-pub fn load_plugin_preset(id: u32, preset_id: &str) -> Result<LoadedPreset, PresetError> {
-    if let Some(session) = session_plugin_preset(id) {
-        if session.id == preset_id {
-            load_preset(id, &session.path)?;
-            record_last_applied(id, &session.name);
-            return Ok(LoadedPreset {
-                entry: session,
-                source: PresetSource::Session,
-            });
-        }
+pub fn load_plugin_preset(id: u32, preset_id: &str) -> crate::AppResult<LoadedPreset> {
+    if let Some(session) = session_plugin_preset(id)
+        && session.id == preset_id
+    {
+        load_preset(id, &session.path)?;
+        record_last_applied(id, &session.name);
+        return Ok(LoadedPreset {
+            entry: session,
+            source: PresetSource::Session,
+        });
     }
     let found = list_plugin_presets(id)?
         .into_iter()
         .find(|p| p.id == preset_id)
-        .ok_or_else(|| PresetError::NotFound("unknown preset".into()))?;
+        .ok_or_else(|| crate::AppError::not_found("unknown preset"))?;
     load_preset(id, &found.path)?;
     record_last_applied(id, &found.name);
     Ok(LoadedPreset {

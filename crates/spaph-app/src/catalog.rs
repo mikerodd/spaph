@@ -1,7 +1,6 @@
 //! Plugin index, favorites, and persisted defaults shared by the CLI and web API.
 
-use crate::{config, config_path, plugin_index_path, state_dir};
-use spaph_types::Result;
+use crate::{AppError, AppResult, config, config_path, plugin_index_path, state_dir};
 use std::path::{Path, PathBuf};
 
 /// Stable, deterministic opaque id for a string. Not a security mechanism.
@@ -43,7 +42,7 @@ pub fn read_plugin_index() -> Vec<serde_json::Value> {
     let mut entries = v
         .get_mut("entries")
         .and_then(|e| e.as_array_mut())
-        .map(|a| std::mem::take(a))
+        .map(std::mem::take)
         .unwrap_or_default();
     ensure_web_ids(&mut entries);
     entries
@@ -68,10 +67,10 @@ pub fn load_favorites() -> Vec<serde_json::Value> {
         .unwrap_or_default()
 }
 
-pub fn save_favorites(favs: &[serde_json::Value]) -> Result<()> {
+pub fn save_favorites(favs: &[serde_json::Value]) -> AppResult<()> {
     let index = serde_json::json!({"version": 1, "favorites": favs});
     std::fs::create_dir_all(state_dir()).map_err(|e| {
-        spaph_types::SpaphError::Plugin(format!(
+        AppError::internal(format!(
             "cannot create state directory {}: {}",
             state_dir().display(),
             e
@@ -81,21 +80,25 @@ pub fn save_favorites(favs: &[serde_json::Value]) -> Result<()> {
         fav_file_path(),
         serde_json::to_string_pretty(&index).unwrap(),
     )
-    .map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
+    .map_err(|e| AppError::internal(e.to_string()))?;
     Ok(())
 }
 
-pub fn save_config_defaults() -> std::result::Result<(), String> {
+pub fn save_config_defaults() -> AppResult<()> {
     let Some(path) = config_path() else {
-        return Err("no config file path".into());
+        return Err(AppError::invalid("no config file path"));
     };
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
-            .map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
+            .map_err(|e| AppError::internal(format!("cannot create {}: {}", dir.display(), e)))?;
     }
-    let cfg = config().read().map_err(|e| e.to_string())?.clone();
-    let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {}", path.display(), e))
+    let cfg = config()
+        .read()
+        .map_err(|e| AppError::internal(e.to_string()))?
+        .clone();
+    let text = serde_json::to_string_pretty(&cfg).map_err(|e| AppError::internal(e.to_string()))?;
+    std::fs::write(&path, text)
+        .map_err(|e| AppError::internal(format!("cannot write {}: {}", path.display(), e)))
 }
 
 /// Result of rescanning the plugin directories.
@@ -182,7 +185,7 @@ fn collect_plugin_entries(root: &Path) -> Vec<serde_json::Value> {
     entries
 }
 
-pub fn scan_plugins() -> Result<ScanReport> {
+pub fn scan_plugins() -> AppResult<ScanReport> {
     let mut lines: Vec<String> = Vec::new();
     let cfg = config().read().map(|c| c.clone()).unwrap_or_default();
     if cfg.plugin_dirs.is_empty() {
@@ -203,7 +206,7 @@ pub fn scan_plugins() -> Result<ScanReport> {
     }
     let index = serde_json::json!({"version": 1, "entries": entries});
     std::fs::create_dir_all(state_dir()).map_err(|e| {
-        spaph_types::SpaphError::Plugin(format!(
+        AppError::internal(format!(
             "cannot create state directory {}: {}",
             state_dir().display(),
             e
@@ -213,7 +216,7 @@ pub fn scan_plugins() -> Result<ScanReport> {
         plugin_index_path(),
         serde_json::to_string_pretty(&index).unwrap(),
     )
-    .map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
+    .map_err(|e| AppError::internal(e.to_string()))?;
     lines.push(format!(
         "Scanned {} plugins -> {}",
         entries.len(),
@@ -225,13 +228,12 @@ pub fn scan_plugins() -> Result<ScanReport> {
     })
 }
 
-pub fn list_available(pattern: Option<&str>) -> Result<Vec<String>> {
+pub fn list_available(pattern: Option<&str>) -> AppResult<Vec<String>> {
     let path = plugin_index_path();
-    let text = std::fs::read_to_string(&path).map_err(|e| {
-        spaph_types::SpaphError::Plugin(format!("no index (run 'plugin scan'): {}", e))
-    })?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| AppError::invalid(format!("no index (run 'plugin scan'): {}", e)))?;
     let v: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| spaph_types::SpaphError::Plugin(e.to_string()))?;
+        serde_json::from_str(&text).map_err(|e| AppError::internal(e.to_string()))?;
     let mut out = Vec::new();
     if let Some(entries) = v.get("entries").and_then(|e| e.as_array()) {
         let filtered: Vec<&serde_json::Value> = entries
@@ -257,7 +259,7 @@ pub fn list_available(pattern: Option<&str>) -> Result<Vec<String>> {
     Ok(out)
 }
 
-pub fn resolve_plugin_ref(token: &str) -> Result<(String, Option<String>, String)> {
+pub fn resolve_plugin_ref(token: &str) -> AppResult<(String, Option<String>, String)> {
     // returns (path, class_id, name)
     let (path_str, class_id) = match token.split_once(',') {
         Some((p, c)) => (p.to_string(), Some(c.to_string())),
@@ -292,13 +294,10 @@ pub fn resolve_plugin_ref(token: &str) -> Result<(String, Option<String>, String
             }
         }
     }
-    Err(spaph_types::SpaphError::Plugin(format!(
-        "plugin not found: {}",
-        token
-    )))
+    Err(AppError::not_found(format!("plugin not found: {}", token)))
 }
 
-pub fn fav_add(token: &str) -> Result<Vec<String>> {
+pub fn fav_add(token: &str) -> AppResult<Vec<String>> {
     let (path, class_id, name) = resolve_plugin_ref(token)?;
     let mut favs = load_favorites();
     // dedup
@@ -317,7 +316,7 @@ pub fn fav_add(token: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
-pub fn fav_remove(token: &str) -> Result<Vec<String>> {
+pub fn fav_remove(token: &str) -> AppResult<Vec<String>> {
     let (path, class_id, _) =
         resolve_plugin_ref(token).unwrap_or((token.to_string(), None, token.to_string()));
     let mut favs = load_favorites();
@@ -330,7 +329,7 @@ pub fn fav_remove(token: &str) -> Result<Vec<String>> {
     Ok(vec![format!("Removed {} favorite(s)", before - favs.len())])
 }
 
-pub fn fav_list() -> Result<Vec<String>> {
+pub fn fav_list() -> AppResult<Vec<String>> {
     let favs = load_favorites();
     let mut out = Vec::new();
     if favs.is_empty() {

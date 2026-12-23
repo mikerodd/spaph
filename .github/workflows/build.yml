@@ -29,11 +29,17 @@ jobs:
         run: |
           cargo test --workspace
           cargo test -p spaph-cli --features web
+      - name: Lint and architecture
+        run: |
+          packages=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name | "-p", .' | tr '\n' ' ')
+          cargo fmt $packages -- --check
+          cargo clippy --workspace --all-targets --features spaph-cli/web -- -D warnings
+          cargo run -p xtask -- check-arch
       - name: Package
         run: |
           mkdir -p dist/spaph-linux-x86_64/config
           cp target/release/spaph dist/spaph-linux-x86_64/
-          cp -R crates/spaph-cli/web dist/spaph-linux-x86_64/web
+          cp -R crates/spaph-web/assets dist/spaph-linux-x86_64/web
           cp config/spaph.linux.json dist/spaph-linux-x86_64/config/spaph.json
           cp packaging/linux/start.sh dist/spaph-linux-x86_64/start.sh
           chmod +x dist/spaph-linux-x86_64/start.sh
@@ -66,7 +72,7 @@ jobs:
         run: |
           mkdir -p dist/spaph-linux-x86_64-pipewire/config
           cp target/release/spaph dist/spaph-linux-x86_64-pipewire/
-          cp -R crates/spaph-cli/web dist/spaph-linux-x86_64-pipewire/web
+          cp -R crates/spaph-web/assets dist/spaph-linux-x86_64-pipewire/web
           cp config/spaph.linux.json dist/spaph-linux-x86_64-pipewire/config/spaph.json
           cp packaging/linux-pipewire/start.sh dist/spaph-linux-x86_64-pipewire/start.sh
           chmod +x dist/spaph-linux-x86_64-pipewire/start.sh
@@ -109,7 +115,7 @@ jobs:
         run: |
           mkdir -p dist/spaph-windows-x86_64/config
           cp target/x86_64-pc-windows-msvc/release/spaph.exe dist/spaph-windows-x86_64/
-          cp -R crates/spaph-cli/web dist/spaph-windows-x86_64/web
+          cp -R crates/spaph-web/assets dist/spaph-windows-x86_64/web
           cp config/spaph.windows.json dist/spaph-windows-x86_64/config/spaph.json
           cp packaging/windows/start.bat dist/spaph-windows-x86_64/start.bat
           powershell -Command "Compress-Archive -Path 'dist/spaph-windows-x86_64' -DestinationPath 'spaph-windows-x86_64.zip' -Force"
@@ -142,7 +148,7 @@ jobs:
         run: |
           mkdir -p dist/spaph-linux-aarch64/config
           cp target/aarch64-unknown-linux-gnu/release/spaph dist/spaph-linux-aarch64/
-          cp -R crates/spaph-cli/web dist/spaph-linux-aarch64/web
+          cp -R crates/spaph-web/assets dist/spaph-linux-aarch64/web
           cp config/spaph.linux.json dist/spaph-linux-aarch64/config/spaph.json
           cp packaging/linux-pipewire/start.sh dist/spaph-linux-aarch64/start.sh
           chmod +x dist/spaph-linux-aarch64/start.sh

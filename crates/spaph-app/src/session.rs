@@ -1,9 +1,10 @@
 //! Session persistence: save/load session directories and zips.
 
 use crate::plugins::PluginIdentity;
+use crate::{AppError, AppResult};
 use crate::{manager, midi_router, working_dir};
 use spaph_midi_router::note_name;
-use spaph_types::{MidiEventFilter, Result, SpaphError};
+use spaph_types::MidiEventFilter;
 use std::path::{Path, PathBuf};
 
 /// A preset snapshot referenced by a session script.
@@ -62,17 +63,17 @@ pub fn session_preset_entries(script_path: &Path) -> Vec<SessionPresetEntry> {
 }
 
 /// Validate a session name (final path component) for portability/safety.
-pub fn validate_session_name(name: &Path) -> Result<()> {
+pub fn validate_session_name(name: &Path) -> AppResult<()> {
     let final_name = name.file_name().and_then(|s| s.to_str()).unwrap_or("");
     if final_name.is_empty() {
-        return Err(SpaphError::Plugin("session name must not be empty".into()));
+        return Err(AppError::invalid("session name must not be empty"));
     }
     if final_name == "." || final_name == ".." {
-        return Err(SpaphError::Plugin("invalid session name".into()));
+        return Err(AppError::invalid("invalid session name"));
     }
     for c in final_name.chars() {
         if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-            return Err(SpaphError::Plugin(format!(
+            return Err(AppError::invalid(format!(
                 "invalid character in session name: {:?}",
                 c
             )));
@@ -85,12 +86,12 @@ pub fn validate_session_name(name: &Path) -> Result<()> {
 /// used unchanged; relative names go into the first configured `script_dirs`
 /// entry, anchored to the startup working directory, so saved sessions are
 /// discovered by the session catalog.
-pub fn resolve_session_save_path(name: &Path) -> Result<PathBuf> {
+pub fn resolve_session_save_path(name: &Path) -> AppResult<PathBuf> {
     if name.is_absolute() {
         return Ok(name.to_path_buf());
     }
     let dir = crate::scripts::first_script_dir()
-        .ok_or_else(|| SpaphError::Plugin("no script directory configured".into()))?;
+        .ok_or_else(|| AppError::invalid("no script directory configured"))?;
     Ok(dir.join(name))
 }
 
@@ -117,13 +118,13 @@ fn resolve_session_load_path(name: &Path) -> PathBuf {
 }
 
 /// Resolve a session name to a runnable script path, extracting zips to a temp dir.
-pub fn load_session(name: &Path) -> Result<PathBuf> {
+pub fn load_session(name: &Path) -> AppResult<PathBuf> {
     validate_session_name(name)?;
     let resolved = resolve_session_load_path(name);
     if resolved.is_dir() {
         let sp = resolved.join("session.spaph");
         if !sp.exists() {
-            return Err(SpaphError::Plugin(format!(
+            return Err(AppError::invalid(format!(
                 "no session.spaph in {}",
                 resolved.display()
             )));
@@ -136,17 +137,17 @@ pub fn load_session(name: &Path) -> Result<PathBuf> {
         .map(|e| e.eq_ignore_ascii_case("zip"))
         .unwrap_or(false);
     if is_zip {
-        let file = std::fs::File::open(&resolved).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        let file = std::fs::File::open(&resolved).map_err(|e| AppError::internal(e.to_string()))?;
         let mut archive =
-            zip::ZipArchive::new(file).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+            zip::ZipArchive::new(file).map_err(|e| AppError::internal(e.to_string()))?;
         let tmp = std::env::temp_dir().join(format!("spaph_session_{}", std::process::id()));
         if tmp.exists() {
             let _ = std::fs::remove_dir_all(&tmp);
         }
-        std::fs::create_dir_all(&tmp).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        std::fs::create_dir_all(&tmp).map_err(|e| AppError::internal(e.to_string()))?;
         archive
             .extract(&tmp)
-            .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+            .map_err(|e| AppError::internal(e.to_string()))?;
         // session.spaph may be at tmp/session.spaph or one level deeper.
         let sp = tmp.join("session.spaph");
         if sp.exists() {
@@ -160,19 +161,53 @@ pub fn load_session(name: &Path) -> Result<PathBuf> {
                 }
             }
         }
-        return Err(SpaphError::Plugin("no session.spaph in zip".into()));
+        return Err(AppError::invalid("no session.spaph in zip"));
     }
     if resolved.is_file() {
         return Ok(resolved);
     }
-    Err(SpaphError::Plugin(format!(
+    Err(AppError::not_found(format!(
         "session not found: {}",
         resolved.display()
     )))
 }
 
-pub fn collect_plugins_from_session(path: &Path) -> Result<Vec<PluginIdentity>> {
-    let text = std::fs::read_to_string(path).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+/// Resolve a session for loading and enforce the active-scene allow-list.
+pub fn prepare_session_load(name: &Path) -> AppResult<PathBuf> {
+    let script = load_session(name)?;
+    if crate::scene().is_active() {
+        let canon = std::fs::canonicalize(&script).unwrap_or_else(|_| script.clone());
+        let allowed = crate::scene().sessions().iter().any(|s| s == &canon);
+        if !allowed {
+            return Err(AppError::conflict("session is not part of active scene"));
+        }
+    }
+    Ok(script)
+}
+
+/// Resolve a catalog entry for loading. Refuses entries that are not loadable now.
+pub fn prepare_session_entry(entry: &crate::sessions::SessionEntry) -> AppResult<PathBuf> {
+    if !entry.loadable {
+        return Err(AppError::conflict(
+            entry
+                .reason
+                .clone()
+                .unwrap_or_else(|| "session is not loadable".to_string()),
+        ));
+    }
+    prepare_session_load(&entry.path)
+}
+
+/// Finish a session load after its script ran: record preset provenance,
+/// normalize legacy aliases and mark the active session.
+pub fn complete_session_load(script: &Path) {
+    crate::presets::apply_session_presets(script);
+    crate::plugin::normalize_plugin_aliases();
+    crate::sessions::mark_session_loaded(script);
+}
+
+pub fn collect_plugins_from_session(path: &Path) -> AppResult<Vec<PluginIdentity>> {
+    let text = std::fs::read_to_string(path).map_err(|e| AppError::internal(e.to_string()))?;
     let mut out = Vec::new();
     for line in text.lines() {
         let parts = spaph_config::split_args(line);
@@ -206,7 +241,7 @@ pub struct SessionSaveReport {
     pub warnings: Vec<String>,
 }
 
-pub fn save_session(name: &Path, force: bool) -> Result<SessionSaveReport> {
+pub fn save_session(name: &Path, force: bool) -> AppResult<SessionSaveReport> {
     validate_session_name(name)?;
     let resolved = resolve_session_save_path(name)?;
     let name = resolved.as_path();
@@ -222,7 +257,7 @@ pub fn save_session(name: &Path, force: bool) -> Result<SessionSaveReport> {
         if tmp.exists() {
             let _ = std::fs::remove_dir_all(&tmp);
         }
-        std::fs::create_dir_all(&tmp).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        std::fs::create_dir_all(&tmp).map_err(|e| AppError::internal(e.to_string()))?;
         let session_name = name
             .file_stem()
             .and_then(|s| s.to_str())
@@ -243,14 +278,14 @@ pub fn save_session(name: &Path, force: bool) -> Result<SessionSaveReport> {
     // Directory mode.
     if name.exists() {
         if !force {
-            return Err(SpaphError::Plugin(format!(
+            return Err(AppError::conflict(format!(
                 "directory already exists: {} (use 'session overwrite' to replace)",
                 name.display()
             )));
         }
-        std::fs::remove_dir_all(name).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        std::fs::remove_dir_all(name).map_err(|e| AppError::internal(e.to_string()))?;
     }
-    std::fs::create_dir_all(name).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+    std::fs::create_dir_all(name).map_err(|e| AppError::internal(e.to_string()))?;
 
     let warnings = save_session_dir(name, true)?;
     Ok(SessionSaveReport {
@@ -261,7 +296,7 @@ pub fn save_session(name: &Path, force: bool) -> Result<SessionSaveReport> {
 }
 
 /// Inner implementation that writes session.spaph + preset files into `dir`.
-pub fn save_session_dir(dir: &Path, keep: bool) -> Result<Vec<String>> {
+pub fn save_session_dir(dir: &Path, keep: bool) -> AppResult<Vec<String>> {
     let session_name = dir
         .file_name()
         .and_then(|s| s.to_str())
@@ -270,7 +305,7 @@ pub fn save_session_dir(dir: &Path, keep: bool) -> Result<Vec<String>> {
     save_session_dir_named(dir, keep, &session_name)
 }
 
-fn save_session_dir_named(dir: &Path, _keep: bool, session_name: &str) -> Result<Vec<String>> {
+fn save_session_dir_named(dir: &Path, _keep: bool, session_name: &str) -> AppResult<Vec<String>> {
     let mut warnings: Vec<String> = Vec::new();
     let mgr = manager().lock().unwrap();
     let plugins = mgr.list();
@@ -419,13 +454,13 @@ fn save_session_dir_named(dir: &Path, _keep: bool, session_name: &str) -> Result
 
     let script_path = dir.join("session.spaph");
     std::fs::write(&script_path, lines.join("\n") + "\n")
-        .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        .map_err(|e| AppError::internal(e.to_string()))?;
     crate::presets::set_saved_session_presets(&loaded_ids, &snapshots);
 
     Ok(warnings)
 }
 
-pub fn zip_directory(dir: &Path, out: &Path) -> Result<()> {
+pub fn zip_directory(dir: &Path, out: &Path) -> AppResult<()> {
     let root_name = dir
         .file_name()
         .and_then(|s| s.to_str())
@@ -433,7 +468,7 @@ pub fn zip_directory(dir: &Path, out: &Path) -> Result<()> {
     zip_directory_as(dir, out, root_name)
 }
 
-fn zip_directory_as(dir: &Path, out: &Path, root_name: &str) -> Result<()> {
+fn zip_directory_as(dir: &Path, out: &Path, root_name: &str) -> AppResult<()> {
     use std::fs::{self, File};
     use std::io::{Read, Write};
 
@@ -441,37 +476,37 @@ fn zip_directory_as(dir: &Path, out: &Path, root_name: &str) -> Result<()> {
     use zip::ZipWriter;
     use zip::write::FileOptions;
 
-    let file = File::create(out).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+    let file = File::create(out).map_err(|e| AppError::internal(e.to_string()))?;
     let mut zw = ZipWriter::new(file);
     let options = FileOptions::default().compression_method(CompressionMethod::Deflated);
 
     zw.add_directory(format!("{}/", root_name), options)
-        .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        .map_err(|e| AppError::internal(e.to_string()))?;
 
     fn add_dir(
         zw: &mut ZipWriter<File>,
         base: &Path,
         prefix: &str,
         options: zip::write::FileOptions<()>,
-    ) -> Result<()> {
-        for entry in fs::read_dir(base).map_err(|e| SpaphError::Plugin(e.to_string()))? {
-            let entry = entry.map_err(|e| SpaphError::Plugin(e.to_string()))?;
+    ) -> AppResult<()> {
+        for entry in fs::read_dir(base).map_err(|e| AppError::internal(e.to_string()))? {
+            let entry = entry.map_err(|e| AppError::internal(e.to_string()))?;
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
             let zip_path = format!("{}{}", prefix, name);
             if path.is_dir() {
                 zw.add_directory(format!("{}/", zip_path), options)
-                    .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+                    .map_err(|e| AppError::internal(e.to_string()))?;
                 add_dir(zw, &path, &format!("{}/", zip_path), options)?;
             } else {
-                let mut f = File::open(&path).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+                let mut f = File::open(&path).map_err(|e| AppError::internal(e.to_string()))?;
                 let mut buf = Vec::new();
                 f.read_to_end(&mut buf)
-                    .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+                    .map_err(|e| AppError::internal(e.to_string()))?;
                 zw.start_file(zip_path, options)
-                    .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+                    .map_err(|e| AppError::internal(e.to_string()))?;
                 zw.write_all(&buf)
-                    .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+                    .map_err(|e| AppError::internal(e.to_string()))?;
             }
         }
         Ok(())
@@ -479,7 +514,7 @@ fn zip_directory_as(dir: &Path, out: &Path, root_name: &str) -> Result<()> {
 
     add_dir(&mut zw, dir, &format!("{}/", root_name), options)?;
 
-    zw.finish().map_err(|e| SpaphError::Plugin(e.to_string()))?;
+    zw.finish().map_err(|e| AppError::internal(e.to_string()))?;
     Ok(())
 }
 

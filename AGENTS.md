@@ -10,9 +10,10 @@
 
 ## Layout
 
-- `crates/spaph-cli` — binary + console/OSC/web entrypoints; `main.rs` is large (~4.4k lines). `crates/spaph-cli/web` is the static web client.
+- `crates/spaph-cli` — binary + console/OSC entrypoints and adapters; `main.rs` is a thin entry point, the console lives in `app.rs`/`console.rs`.
+- `crates/spaph-web` — axum HTTP/JSON/WS adapter, authentication, events and the static web client (`assets/`).
 - `crates/spaph-config` — `spaph.json` parse + overrides; `resolve_script`/`resolve_backing_dir` (relative to config dir).
-- `crates/spaph-core` — `PluginManager`, pool/armed/scene logic, alias-based sessions.
+- `crates/spaph-app` — application layer: `PluginManager` (pool/armed/scene logic, aliases), sessions, scenes, rigs, scripts, presets and shared DTOs. `spaph-core` was folded into this crate.
 - `crates/spaph-plugin` — `PluginInstance` trait. `crates/spaph-vst2`, `spaph-vst3` — format hosts.
 - `crates/spaph-audio` — graph/attach/detach/links; features `asio`, `pipewire`.
 - `crates/spaph-midi` — midir wrapper (enumerate/open ports, timeouts).

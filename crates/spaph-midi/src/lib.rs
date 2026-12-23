@@ -167,11 +167,11 @@ pub fn open_input_by_name(name: &str) -> Result<MidiListener> {
     let ports = input.ports();
     let mut found = None;
     for p in ports.iter() {
-        if let Ok(pname) = input.port_name(p) {
-            if pname == name {
-                found = Some(p.clone());
-                break;
-            }
+        if let Ok(pname) = input.port_name(p)
+            && pname == name
+        {
+            found = Some(p.clone());
+            break;
         }
     }
     let port =
@@ -272,7 +272,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn resolve_midi_device_by_unique_partial_name() {
         let names = vec!["Minilab 3".to_string(), "KeyLab 61".to_string()];
@@ -292,5 +291,4 @@ mod tests {
         let err = resolve_midi_device_token("9", &names).unwrap_err();
         assert!(err.contains("no midi input port at index 9"), "{err}");
     }
-
 }

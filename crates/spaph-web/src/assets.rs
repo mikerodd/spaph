@@ -16,10 +16,10 @@ pub(super) fn web_dir() -> std::path::PathBuf {
     }
 
     let config_dir = spaph_app::config_dir();
-    if let Ok(cfg) = spaph_app::config().read() {
-        if let Some(dir) = &cfg.web_dir {
-            return resolve_relative(config_dir.as_deref(), dir);
-        }
+    if let Ok(cfg) = spaph_app::config().read()
+        && let Some(dir) = &cfg.web_dir
+    {
+        return resolve_relative(config_dir.as_deref(), dir);
     }
 
     let exe_web = spaph_app::exe_dir().join("web");
@@ -28,7 +28,7 @@ pub(super) fn web_dir() -> std::path::PathBuf {
     }
 
     // Development fallback when running from the source tree (`cargo run`).
-    let manifest_web = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web");
+    let manifest_web = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
     if manifest_web.is_dir() {
         return manifest_web;
     }

@@ -295,5 +295,4 @@ mod tests {
         assert!(parse_midi_channel("abc").is_err());
         assert!(parse_midi_channel("").is_err());
     }
-
 }

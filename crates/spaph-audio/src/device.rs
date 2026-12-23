@@ -46,7 +46,6 @@ pub fn get_device_index() -> Option<usize> {
     *DEVICE_INDEX.lock().unwrap()
 }
 
-
 /// Device names of the selected backend, captured while no driver is in use (see `start_stream`).
 static DEVICE_NAMES: Mutex<Option<Vec<String>>> = Mutex::new(None);
 

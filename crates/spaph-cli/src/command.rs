@@ -41,8 +41,10 @@ pub(crate) enum CommandOutput {
     Lines(Vec<String>),
     /// Interactive command that reports lines as they happen. The dispatcher runs it on the
     /// calling (console) thread and routes every emitted line through its own output path.
-    Live(Box<dyn FnOnce(&mut dyn FnMut(&str)) -> std::result::Result<(), CommandError>>),
+    Live(LiveCommand),
 }
+
+type LiveCommand = Box<dyn FnOnce(&mut dyn FnMut(&str)) -> std::result::Result<(), CommandError>>;
 
 pub(crate) type CommandResult = std::result::Result<CommandOutput, CommandError>;
 
@@ -120,12 +122,12 @@ impl LoadedPlugin {
     }
 }
 
-/// Format an app error the way the command code did: a "not found" message stays raw,
-/// every other error gets the `error:` prefix.
-pub(crate) fn command_error(e: spaph_types::SpaphError) -> CommandError {
-    match e {
-        spaph_types::SpaphError::NotFound(message) => CommandError::failed(message),
-        other => CommandError::failed(format!("error: {}", other)),
+impl From<spaph_app::AppError> for CommandError {
+    fn from(e: spaph_app::AppError) -> Self {
+        match e {
+            spaph_app::AppError::NotFound(message) => Self::failed(message),
+            other => Self::failed(format!("error: {}", other)),
+        }
     }
 }
 
