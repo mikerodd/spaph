@@ -94,7 +94,9 @@ master gain, transpose) is restored before the error is returned.
 `POST /rigs` writes a `kind=rig` script with the current `midi device` bindings (and the
 selected audio output, when one is set) into the first `script_dirs` entry, anchored to the
 working directory; the name is slugified and an existing file is never overwritten.
-`POST /sessions/save` resolves the name against the working directory, like the CLI.
+`POST /sessions/save` writes relative names into the first `script_dirs` entry, anchored
+to the working directory (absolute paths are used unchanged), like `session save` in the
+CLI. This keeps saved sessions visible in the session catalog.
 
 ### Devices / defaults
 
@@ -150,6 +152,7 @@ connected to the audio output at the same time. Links run on the console thread.
 | GET | `/api/v1/plugins/loaded` | - | loaded plugin array |
 | POST | `/api/v1/plugins/load` | `{ "plugin_id": "...", "alias"?: "...", "auto_connect"?: false }` | `{ "plugin": <loaded plugin>, "auto_connect"?: { "lines": [...], "warnings": [...] } }` |
 | DELETE | `/api/v1/plugins/{id}` | runtime instance id | `{ "id": number, "unloaded": true }` |
+| PUT | `/api/v1/plugins/{id}/gain` | `{ "gain": 0.8 }` | updated loaded plugin |
 
 Available plugin item:
 
@@ -201,13 +204,21 @@ Load behavior:
 
 | Method | Path | Request | `data` |
 |---|---|---|---|
-| GET | `/api/v1/plugins/{id}/preset-files` | - | `[{ "id": "...", "name": "..." }]` |
+| GET | `/api/v1/plugins/{id}/preset-files` | - | `{ "session": { "id": "...", "name": "..." } \| null, "library": [{ "id": "...", "name": "..." }] }` |
 | POST | `/api/v1/plugins/{id}/preset-files` | `{ "name": "Bass - Deep" }` | `{ "preset": { "id": "...", "name": "..." } }` |
-| POST | `/api/v1/plugins/{id}/preset-files/load` | `{ "preset_id": "..." }` | `{ "loaded": { "id": "...", "name": "..." } }` |
+| POST | `/api/v1/plugins/{id}/preset-files/load` | `{ "preset_id": "..." }` | `{ "loaded": { "id": "...", "name": "..." }, "source": "session" \| "library" }` |
 
-Presets are saved in `preset_dirs[0]/<plugin-slug>-<plugin_id>/`, as `.fxp` for VST2 and
-`.vstpreset` for VST3. Names are validated, and a duplicate name returns `409` without
-overwriting anything. Opaque ids are resolved only inside that plugin's folder.
+Library presets are saved in `preset_dirs[0]/<plugin-slug>-<plugin_id>/`, as `.fxp`
+for VST2 and `.vstpreset` for VST3. Names are validated, and a duplicate name
+returns `409` without overwriting anything. Opaque ids are resolved only inside
+that plugin's folder.
+
+Sessions stay self-contained: `session save` embeds a snapshot per plugin and
+records the last applied preset name as a `# preset: <name>` comment. After a
+session is loaded, `session` names that embedded snapshot (falling back to its
+file stem when no comment was present), and its id can be passed to `/load` to
+restore the snapshot, even after trying a library preset. The curated library is
+never modified by `session save`.
 
 ### Favorites
 
@@ -225,8 +236,17 @@ Favorites are keyed by `plugin_id` (fallback to path+class_id for old entries). 
 |---|---|---|
 | GET | `/api/v1/events` | WebSocket upgrade, broadcasts event messages |
 
-Current events: `plugin.loaded`, `plugin.unloaded`, `defaults.changed`,
-`status.changed` (full status snapshot after any state mutation).
+Current events: `plugin.loaded`, `plugin.unloaded`, `plugin.changed`, `defaults.changed`,
+`status.changed` (full status snapshot after any state mutation), and `meters`
+(level readings keyed by plugin id, pushed at ~20 Hz while a client is connected):
+
+```json
+{ "type": "meters", "data": { "1": { "rms": 0.12, "peak": 0.31, "clip": false } } }
+```
+
+`rms` and `peak` are linear levels, with VU-style RMS integration, peak hold/release
+and a ~2 s clip latch computed in the audio thread. The UI can therefore read at a low
+rate without missing transients.
 
 ## CORS
 

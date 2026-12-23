@@ -19,6 +19,8 @@ pub(crate) fn load_session_entry(
     let script = spaph_app::load_session(&entry.path).map_err(|e| e.to_string())?;
     run_script(&script, &spaph_config::ParamValues::new())
         .map_err(|msg| format!("session load {}: {}", entry.name, msg))?;
+    spaph_app::apply_session_presets(&script);
+    spaph_app::normalize_plugin_aliases();
     spaph_app::mark_session_loaded(&script);
     Ok(())
 }
@@ -53,9 +55,8 @@ pub(crate) fn run_session(parts: &[String]) -> CommandResult {
             }
             validate_session_name(Path::new(&parts[2]))
                 .map_err(|e| CommandError::failed(e.to_string()))?;
-            let dir_or_zip = resolve_against_working_dir(Path::new(&parts[2]));
             session_saved(
-                save_session(&dir_or_zip, false)
+                save_session(Path::new(&parts[2]), false)
                     .map_err(|e| CommandError::failed(format!("error: {}", e)))?,
             )
         }
@@ -67,9 +68,8 @@ pub(crate) fn run_session(parts: &[String]) -> CommandResult {
             }
             validate_session_name(Path::new(&parts[2]))
                 .map_err(|e| CommandError::failed(e.to_string()))?;
-            let dir_or_zip = resolve_against_working_dir(Path::new(&parts[2]));
             session_saved(
-                save_session(&dir_or_zip, true)
+                save_session(Path::new(&parts[2]), true)
                     .map_err(|e| CommandError::failed(format!("error: {}", e)))?,
             )
         }
@@ -97,6 +97,8 @@ pub(crate) fn run_session(parts: &[String]) -> CommandResult {
             run_script(&script_path, &spaph_config::ParamValues::new()).map_err(|msg| {
                 CommandError::failed(format!("session load {}: {}", parts[2], msg))
             })?;
+            spaph_app::apply_session_presets(&script_path);
+            spaph_app::normalize_plugin_aliases();
             spaph_app::mark_session_loaded(&script_path);
             Ok(Vec::new().to_output())
         }

@@ -37,14 +37,15 @@ pub use plugin::{
     DefaultConnections, LoadedPluginInfo, MidiRouteView, ParamView, PluginView, all_ids,
     all_plugin_views, arm_plugin, armed_ids, armed_plugin_views, connect_auto, connect_plugins,
     disconnect_plugin, get_parameter, has_plugin, list_parameters, list_presets, load_plugin,
-    load_preset, move_to_pool, plugin_view, pool_plugin_views, ready_plugin, reset_next_id,
-    resolve_plugin, save_preset, select_preset, set_parameter, set_plugin_gain, toggle_plugin,
-    unload_plugin,
+    load_preset, move_to_pool, normalize_plugin_aliases, plugin_view, pool_plugin_views,
+    ready_plugin, reset_next_id, resolve_plugin, save_preset, select_preset, set_parameter,
+    set_plugin_gain, toggle_plugin, unload_plugin,
 };
 pub use plugins::{PluginIdentity, PluginManager, PluginSummary, run_with_timeout, validate_alias};
 pub use presets::{
-    PresetEntry, PresetError, capture_plugin_preset, list_plugin_presets, load_plugin_preset,
-    plugin_preset_dir, validate_preset_name,
+    LoadedPreset, PresetEntry, PresetError, PresetSource, apply_session_presets,
+    capture_plugin_preset, list_plugin_presets, load_plugin_preset, plugin_preset_dir,
+    session_plugin_preset, validate_preset_name,
 };
 pub use rig::{
     RigSnapshot, restore as restore_rig, rig_catalog, save_rig, snapshot as snapshot_rig,
@@ -55,8 +56,8 @@ pub use scripts::{
     ScriptInfo, display_name, kind_label, scan_scripts, script_catalog, scripts_of_kind,
 };
 pub use session::{
-    SessionSaveReport, collect_plugins_from_session, load_session, save_session, save_session_dir,
-    validate_session_name, zip_directory,
+    SessionPresetEntry, SessionSaveReport, collect_plugins_from_session, load_session,
+    save_session, save_session_dir, session_preset_entries, validate_session_name, zip_directory,
 };
 pub use sessions::{SessionEntry, mark_session_loaded, session_by_id, session_catalog};
 pub use state::{

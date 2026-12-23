@@ -52,6 +52,37 @@ pub fn validate_alias(alias: &str) -> Result<()> {
     Ok(())
 }
 
+/// Turn a plugin name into a valid alias base: ASCII letters, digits, `_` and
+/// `-`, starting with a letter or `_`, and never the reserved word `all`.
+fn alias_base(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let mut out = out.trim_matches('-').to_string();
+    if out.is_empty() {
+        out = "plugin".to_string();
+    }
+    if out.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        out.insert_str(0, "p-");
+    }
+    if out == "all" {
+        out.push_str("-plugin");
+    }
+    out
+}
+
+/// The positional fallback names written by older session saves: `p1`, `p2`, … .
+fn is_legacy_auto_alias(alias: &str) -> bool {
+    alias
+        .strip_prefix('p')
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PluginIdentity {
     pub path: PathBuf,
@@ -148,10 +179,17 @@ impl PluginManager {
         }
         let instance = factory.load_with_class(path, class_id)?;
         let info = instance.info().clone();
+        // An armed plugin loaded without a name gets a readable one derived from its
+        // plugin name. Pool instances stay unnamed so they do not reserve aliases.
+        let alias = match alias {
+            Some(a) => Some(a.to_string()),
+            None if armed => Some(self.unique_alias(&info.name)),
+            None => None,
+        };
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         self.plugins.push(LoadedPlugin {
             id,
-            alias: alias.map(str::to_string),
+            alias,
             class_id: class_id.map(str::to_string),
             input_from: None,
             path: path.to_path_buf(),
@@ -225,16 +263,30 @@ impl PluginManager {
                 return Err(SpaphError::Plugin(format!("alias '{}' already in use", a)));
             }
         }
+        // Bringing a plugin back into service without a name gives it a readable
+        // one instead of leaving it anonymous.
+        let auto = if alias.is_none() {
+            let base = self
+                .plugins
+                .iter()
+                .find(|p| p.id == id && p.alias.is_none())
+                .map(|p| p.info.name.clone());
+            base.map(|b| self.unique_alias(&b))
+        } else {
+            None
+        };
         let p = self
             .plugins
             .iter_mut()
             .find(|p| p.id == id)
             .ok_or_else(|| SpaphError::Plugin(format!("no plugin with id {}", id)))?;
+        if let Some(a) = alias {
+            p.alias = Some(a.to_string());
+        } else if p.alias.is_none() {
+            p.alias = auto;
+        }
         if !p.armed {
             p.armed = true;
-            if let Some(a) = alias {
-                p.alias = Some(a.to_string());
-            }
             // Remove from pool stacks when arming.
             for stack in self.pool.values_mut() {
                 stack.retain(|&x| x != id);
@@ -243,8 +295,6 @@ impl PluginManager {
             if let Ok(mut inst) = p.instance.lock() {
                 let _ = inst.activate();
             }
-        } else if let Some(a) = alias {
-            p.alias = Some(a.to_string());
         }
         Ok(())
     }
@@ -403,6 +453,52 @@ impl PluginManager {
             .iter()
             .find(|p| p.alias.as_deref() == Some(token))
             .map(|p| p.id)
+    }
+
+    /// A free alias derived from `name`: the sanitized name, or `-2`, `-3`, ... when
+    /// it is already taken. Uniqueness is case-insensitive so `Dexed` and `dexed`
+    /// never coexist by accident.
+    pub(crate) fn unique_alias(&self, name: &str) -> String {
+        let base = alias_base(name);
+        let taken = |candidate: &str| {
+            self.plugins.iter().any(|p| {
+                p.alias
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(candidate))
+            })
+        };
+        if !taken(&base) {
+            return base;
+        }
+        let mut n = 2;
+        loop {
+            let candidate = format!("{}-{}", base, n);
+            if !taken(&candidate) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
+    /// Replace legacy positional aliases (`p1`, `p2`, …) and fill missing ones with
+    /// readable names derived from each armed plugin's name. Returns how many
+    /// plugins were renamed.
+    pub fn normalize_aliases(&mut self) -> usize {
+        for p in self.plugins.iter_mut() {
+            if p.armed && p.alias.as_deref().is_some_and(is_legacy_auto_alias) {
+                p.alias = None;
+            }
+        }
+        let mut renamed = 0;
+        for i in 0..self.plugins.len() {
+            if !self.plugins[i].armed || self.plugins[i].alias.is_some() {
+                continue;
+            }
+            let name = self.plugins[i].info.name.clone();
+            self.plugins[i].alias = Some(self.unique_alias(&name));
+            renamed += 1;
+        }
+        renamed
     }
 
     pub fn list(&self) -> Vec<PluginSummary> {
@@ -755,6 +851,70 @@ mod tests {
         for a in ["", "1synth", "-x", "all", "my synth", "a/b", "é", "a.b"] {
             assert!(validate_alias(a).is_err(), "{a:?} should be rejected");
         }
+    }
+
+    #[test]
+    fn auto_alias_sanitizes_plugin_names() {
+        let mgr = PluginManager::new();
+        assert_eq!(mgr.unique_alias("Surge XT"), "Surge-XT");
+        assert_eq!(mgr.unique_alias("A/B Tester x2 Mono"), "A-B-Tester-x2-Mono");
+        assert_eq!(mgr.unique_alias("3BandSplitter"), "p-3BandSplitter");
+        assert_eq!(mgr.unique_alias("all"), "all-plugin");
+        assert_eq!(mgr.unique_alias("é"), "plugin");
+        assert_eq!(mgr.unique_alias("TAL-U-NO-LX"), "TAL-U-NO-LX");
+        for name in ["Surge XT", "3BandSplitter", "all", "é"] {
+            assert!(validate_alias(&mgr.unique_alias(name)).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn normalize_aliases_replaces_legacy_positional_names() {
+        let mut mgr = PluginManager::new();
+        let a = insert_mock(&mut mgr);
+        let b = insert_mock(&mut mgr);
+        let c = insert_mock(&mut mgr);
+        mgr.plugins[0].alias = Some("p1".into());
+        mgr.plugins[1].alias = Some("lead".into());
+        mgr.plugins[2].alias = Some("p3".into());
+        assert_eq!(mgr.normalize_aliases(), 2);
+        let alias = |id| {
+            mgr.list()
+                .into_iter()
+                .find(|p| p.id == id)
+                .unwrap()
+                .alias
+                .unwrap()
+        };
+        assert_eq!(alias(a), "Mock");
+        assert_eq!(alias(b), "lead");
+        assert_eq!(alias(c), "Mock-2");
+    }
+
+    #[test]
+    fn auto_alias_suffixes_duplicates() {
+        let mut mgr = PluginManager::new();
+        let a = insert_mock(&mut mgr);
+        let b = insert_mock(&mut mgr);
+
+        let first = mgr.unique_alias("Mock");
+        assert_eq!(first, "Mock");
+        mgr.plugins[0].alias = Some(first);
+
+        // Case-insensitive uniqueness: `mock` blocks `Mock` too.
+        mgr.plugins[0].alias = Some("mock".into());
+        assert_eq!(mgr.unique_alias("Mock"), "Mock-2");
+
+        // Arming unnamed plugins hands out the same names.
+        mgr.plugins[0].alias = None;
+        mgr.arm(a, None).unwrap();
+        mgr.arm(b, None).unwrap();
+        let aliases: Vec<String> = mgr
+            .list()
+            .into_iter()
+            .filter(|p| p.id == a || p.id == b)
+            .filter_map(|p| p.alias)
+            .collect();
+        assert_eq!(aliases, ["Mock", "Mock-2"]);
     }
 
     #[test]

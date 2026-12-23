@@ -117,8 +117,3 @@ pub(crate) fn run_audio(parts: &[String]) -> CommandResult {
         ))),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-}

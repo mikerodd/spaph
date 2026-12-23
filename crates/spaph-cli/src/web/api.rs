@@ -72,6 +72,39 @@ fn plugin_json(p: &spaph_app::PluginView) -> Value {
     })
 }
 
+/// Current level-meter readings, keyed by plugin id.
+fn meters_json() -> Value {
+    let mut out = serde_json::Map::new();
+    for (id, m) in spaph_audio::meters() {
+        out.insert(
+            id.to_string(),
+            json!({ "rms": m.rms, "peak": m.peak, "clip": m.clip }),
+        );
+    }
+    Value::Object(out)
+}
+
+/// Push meter readings over the event WebSocket while a client is listening.
+pub(super) fn spawn_meter_events() {
+    tokio::spawn(async {
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
+        let mut was_empty = true;
+        loop {
+            tick.tick().await;
+            if !super::has_event_listeners() {
+                continue;
+            }
+            let data = meters_json();
+            let empty = data.as_object().is_none_or(|m| m.is_empty());
+            if empty && was_empty {
+                continue;
+            }
+            was_empty = empty;
+            emit_event("meters", data);
+        }
+    });
+}
+
 async fn list_loaded() -> impl IntoResponse {
     let out: Vec<Value> = spaph_app::armed_plugin_views()
         .iter()
@@ -227,6 +260,36 @@ async fn unload_plugin(Path(id): Path<u32>) -> impl IntoResponse {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GainReq {
+    gain: f32,
+}
+
+async fn put_plugin_gain(Path(id): Path<u32>, Json(req): Json<GainReq>) -> impl IntoResponse {
+    if !req.gain.is_finite() || req.gain < 0.0 {
+        return bad_request("gain must be a finite non-negative number");
+    }
+    if !spaph_app::has_plugin(id) {
+        return not_found(format!("unknown plugin id: {}", id));
+    }
+    let gain = req.gain;
+    match on_console(move || {
+        spaph_app::set_plugin_gain(id, gain).map_err(|e| e.to_string())?;
+        spaph_app::plugin_view(id)
+            .map(|p| plugin_json(&p))
+            .ok_or_else(|| format!("unknown plugin id: {}", id))
+    })
+    .await
+    {
+        Ok(view) => {
+            emit_event("plugin.changed", view.clone());
+            ok(view)
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
 fn preset_json(p: &spaph_app::PresetEntry) -> Value {
     json!({ "id": p.id, "name": p.name })
 }
@@ -241,7 +304,11 @@ fn preset_error(e: spaph_app::PresetError) -> Response {
 
 async fn list_preset_files(Path(id): Path<u32>) -> Response {
     match spaph_app::list_plugin_presets(id) {
-        Ok(items) => ok(json!(items.iter().map(preset_json).collect::<Vec<_>>())).into_response(),
+        Ok(items) => {
+            let library: Vec<Value> = items.iter().map(preset_json).collect();
+            let session = spaph_app::session_plugin_preset(id).map(|p| preset_json(&p));
+            ok(json!({ "session": session, "library": library })).into_response()
+        }
         Err(e) => preset_error(e),
     }
 }
@@ -269,7 +336,11 @@ struct LoadPresetReq {
 async fn load_preset_file(Path(id): Path<u32>, Json(req): Json<LoadPresetReq>) -> Response {
     let preset_id = req.preset_id;
     match on_console_typed(move || spaph_app::load_plugin_preset(id, &preset_id)).await {
-        Ok(entry) => ok(json!({ "loaded": preset_json(&entry) })).into_response(),
+        Ok(loaded) => ok(json!({
+            "loaded": preset_json(&loaded.entry),
+            "source": loaded.source.as_str(),
+        }))
+        .into_response(),
         Err(e) => preset_error(e),
     }
 }
@@ -889,7 +960,7 @@ async fn save_session(Json(req): Json<SaveSessionReq>) -> impl IntoResponse {
     if let Err(e) = spaph_app::validate_session_name(std::path::Path::new(&req.name)) {
         return bad_request(e.to_string());
     }
-    let path = crate::resolve_against_working_dir(std::path::Path::new(&req.name));
+    let path = std::path::PathBuf::from(&req.name);
     let overwrite = req.overwrite;
     match on_console(move || spaph_app::save_session(&path, overwrite).map_err(|e| e.to_string()))
         .await
@@ -935,6 +1006,7 @@ pub(super) fn protected_routes() -> Router<WebState> {
         .route("/plugins/loaded", get(list_loaded))
         .route("/plugins/load", post(load_plugin))
         .route("/plugins/{id}", delete(unload_plugin))
+        .route("/plugins/{id}/gain", put(put_plugin_gain))
         .route(
             "/plugins/{id}/preset-files",
             get(list_preset_files).post(capture_preset),

@@ -122,13 +122,38 @@ pub fn scan_scripts(dirs: &[PathBuf]) -> Vec<ScriptInfo> {
     out
 }
 
+/// Resolve a configured script directory. Relative entries are anchored to the
+/// startup working directory, never the process CWD (a plugin may have changed it).
+fn resolve_script_dir(dir: &Path) -> PathBuf {
+    let dir = spaph_config::expand_home(dir);
+    if dir.is_absolute() {
+        dir
+    } else {
+        crate::working_dir().map(|w| w.join(&dir)).unwrap_or(dir)
+    }
+}
+
+/// Configured `script_dirs`, resolved for direct filesystem access.
+pub(crate) fn resolved_script_dirs() -> Vec<PathBuf> {
+    config()
+        .read()
+        .map(|cfg| {
+            cfg.script_dirs
+                .iter()
+                .map(|d| resolve_script_dir(d))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The first configured script directory, resolved for writes.
+pub(crate) fn first_script_dir() -> Option<PathBuf> {
+    resolved_script_dirs().into_iter().next()
+}
+
 /// All scripts from the configured `script_dirs`.
 pub fn script_catalog() -> Vec<ScriptInfo> {
-    let dirs = config()
-        .read()
-        .map(|cfg| cfg.script_dirs.clone())
-        .unwrap_or_default();
-    scan_scripts(&dirs)
+    scan_scripts(&resolved_script_dirs())
 }
 
 /// Scripts whose kind matches `kind` (case-insensitive).

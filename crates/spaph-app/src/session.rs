@@ -6,6 +6,61 @@ use spaph_midi_router::note_name;
 use spaph_types::{MidiEventFilter, Result, SpaphError};
 use std::path::{Path, PathBuf};
 
+/// A preset snapshot referenced by a session script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionPresetEntry {
+    pub alias: String,
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// Presets loaded by a session script, paired with their `# preset:` name when
+/// present or the snapshot file stem otherwise. Paths are resolved relative to
+/// the script directory, so extracted session zips work too.
+pub fn session_preset_entries(script_path: &Path) -> Vec<SessionPresetEntry> {
+    let Ok(text) = std::fs::read_to_string(script_path) else {
+        return Vec::new();
+    };
+    let base = script_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut pending: Option<String> = None;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("# preset:") {
+            let name = rest.trim();
+            pending = (!name.is_empty()).then(|| name.to_string());
+            continue;
+        }
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let parts = spaph_config::split_args(trimmed);
+        let is_preset_load =
+            parts.len() >= 5 && parts[0] == "plugin" && parts[1] == "preset" && parts[2] == "load";
+        if !is_preset_load {
+            pending = None;
+            continue;
+        }
+        let file = PathBuf::from(&parts[4]);
+        let path = if file.is_absolute() {
+            file.clone()
+        } else {
+            base.join(&file)
+        };
+        let fallback = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("preset")
+            .to_string();
+        out.push(SessionPresetEntry {
+            alias: parts[3].clone(),
+            name: pending.take().unwrap_or(fallback),
+            path,
+        });
+    }
+    out
+}
+
 /// Validate a session name (final path component) for portability/safety.
 pub fn validate_session_name(name: &Path) -> Result<()> {
     let final_name = name.file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -26,17 +81,45 @@ pub fn validate_session_name(name: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Resolve a user-supplied save target (directory or zip). Absolute paths are
+/// used unchanged; relative names go into the first configured `script_dirs`
+/// entry, anchored to the startup working directory, so saved sessions are
+/// discovered by the session catalog.
+pub fn resolve_session_save_path(name: &Path) -> Result<PathBuf> {
+    if name.is_absolute() {
+        return Ok(name.to_path_buf());
+    }
+    let dir = crate::scripts::first_script_dir()
+        .ok_or_else(|| SpaphError::Plugin("no script directory configured".into()))?;
+    Ok(dir.join(name))
+}
+
+/// Resolve a user-supplied load target. Keep working-directory paths working
+/// (including legacy sessions saved there), then fall back to `script_dirs`.
+fn resolve_session_load_path(name: &Path) -> PathBuf {
+    if name.is_absolute() {
+        return name.to_path_buf();
+    }
+    let base = working_dir()
+        .cloned()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let direct = base.join(name);
+    if direct.exists() {
+        return direct;
+    }
+    for dir in crate::scripts::resolved_script_dirs() {
+        let candidate = dir.join(name);
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    direct
+}
+
 /// Resolve a session name to a runnable script path, extracting zips to a temp dir.
 pub fn load_session(name: &Path) -> Result<PathBuf> {
     validate_session_name(name)?;
-    let resolved = if name.is_absolute() {
-        name.to_path_buf()
-    } else {
-        working_dir()
-            .cloned()
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
-            .join(name)
-    };
+    let resolved = resolve_session_load_path(name);
     if resolved.is_dir() {
         let sp = resolved.join("session.spaph");
         if !sp.exists() {
@@ -124,6 +207,9 @@ pub struct SessionSaveReport {
 }
 
 pub fn save_session(name: &Path, force: bool) -> Result<SessionSaveReport> {
+    validate_session_name(name)?;
+    let resolved = resolve_session_save_path(name)?;
+    let name = resolved.as_path();
     let is_zip = name
         .extension()
         .and_then(|e| e.to_str())
@@ -137,10 +223,15 @@ pub fn save_session(name: &Path, force: bool) -> Result<SessionSaveReport> {
             let _ = std::fs::remove_dir_all(&tmp);
         }
         std::fs::create_dir_all(&tmp).map_err(|e| SpaphError::Plugin(e.to_string()))?;
+        let session_name = name
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("session")
+            .to_string();
         // Reuse the directory logic by saving into tmp, then zipping tmp contents to `name`.
-        let warnings = save_session_dir(&tmp, false)?;
+        let warnings = save_session_dir_named(&tmp, false, &session_name)?;
         // zip tmp -> name
-        zip_directory(&tmp, name)?;
+        zip_directory_as(&tmp, name, &session_name)?;
         let _ = std::fs::remove_dir_all(&tmp);
         return Ok(SessionSaveReport {
             saved: name.to_path_buf(),
@@ -170,19 +261,33 @@ pub fn save_session(name: &Path, force: bool) -> Result<SessionSaveReport> {
 }
 
 /// Inner implementation that writes session.spaph + preset files into `dir`.
-pub fn save_session_dir(dir: &Path, _keep: bool) -> Result<Vec<String>> {
+pub fn save_session_dir(dir: &Path, keep: bool) -> Result<Vec<String>> {
+    let session_name = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("session")
+        .to_string();
+    save_session_dir_named(dir, keep, &session_name)
+}
+
+fn save_session_dir_named(dir: &Path, _keep: bool, session_name: &str) -> Result<Vec<String>> {
     let mut warnings: Vec<String> = Vec::new();
     let mgr = manager().lock().unwrap();
     let plugins = mgr.list();
+    let loaded_ids: Vec<u32> = plugins.iter().map(|p| p.id).collect();
 
-    // Map old (session) ids to aliases used after `plugin unload all`.
+    // Map loaded ids to the aliases used after `plugin unload all`. The same alias
+    // must be used by every generated line that refers to the plugin.
     let mut id_map: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
     for (i, p) in plugins.iter().enumerate() {
-        id_map.insert(p.id, format!("p{}", i + 1));
+        let alias = p.alias.clone().unwrap_or_else(|| format!("p{}", i + 1));
+        id_map.insert(p.id, alias);
     }
 
-    // Save each plugin's state to a sidecar file.
+    // Save each plugin's state to a sidecar file, remembering which embedded
+    // preset each plugin maps to for the active-session UI.
     let mut preset_lines: Vec<String> = Vec::new();
+    let mut snapshots: Vec<(u32, String, PathBuf)> = Vec::new();
     for (i, p) in plugins.iter().enumerate() {
         let inst = mgr.get_instance(p.id);
         if let Some(inst) = inst {
@@ -190,12 +295,21 @@ pub fn save_session_dir(dir: &Path, _keep: bool) -> Result<Vec<String>> {
                 spaph_types::PluginFormat::Vst2 => "fxp",
                 spaph_types::PluginFormat::Vst3 => "vstpreset",
             };
-            let fname = format!("plugin_{}.{}", i + 1, ext);
+            let stem = format!("plugin_{}", i + 1);
+            let fname = format!("{}.{}", stem, ext);
             let fpath = dir.join(&fname);
             let inst = inst.lock().unwrap();
             match inst.save_preset_file(&fpath) {
                 Ok(_) => {
-                    preset_lines.push(format!("plugin preset load \"p{}\" \"{}\"", i + 1, fname))
+                    let alias = &id_map[&p.id];
+                    let applied = crate::presets::last_applied_preset(p.id);
+                    if let Some(name) = &applied {
+                        let name = name.replace(['\r', '\n'], " ");
+                        preset_lines.push(format!("# preset: {}", name));
+                    }
+                    preset_lines.push(format!("plugin preset load \"{}\" \"{}\"", alias, fname));
+                    let display_name = applied.unwrap_or(stem);
+                    snapshots.push((p.id, display_name, fpath));
                 }
                 Err(e) => warnings.push(format!(
                     "warning: could not save state for plugin {}: {}",
@@ -206,17 +320,18 @@ pub fn save_session_dir(dir: &Path, _keep: bool) -> Result<Vec<String>> {
     }
 
     let mut lines: Vec<String> = Vec::new();
-    lines.push("# spaph session".to_string());
+    lines.push("# spaph: kind=session".to_string());
+    lines.push(format!("# spaph: name={}", session_name.trim()));
     lines.push("plugin unload all".to_string());
     lines.push(String::new());
 
-    for (i, p) in plugins.iter().enumerate() {
+    for p in plugins.iter() {
         let path_str = p.path.display().to_string();
         let load_arg = match &p.class_id {
             Some(c) => format!("{},{}", path_str, c),
             None => path_str,
         };
-        let session_alias = p.alias.clone().unwrap_or_else(|| format!("p{}", i + 1));
+        let session_alias = &id_map[&p.id];
         lines.push(format!(
             "plugin load \"{}\" as \"{}\"",
             load_arg, session_alias
@@ -305,11 +420,20 @@ pub fn save_session_dir(dir: &Path, _keep: bool) -> Result<Vec<String>> {
     let script_path = dir.join("session.spaph");
     std::fs::write(&script_path, lines.join("\n") + "\n")
         .map_err(|e| SpaphError::Plugin(e.to_string()))?;
+    crate::presets::set_saved_session_presets(&loaded_ids, &snapshots);
 
     Ok(warnings)
 }
 
 pub fn zip_directory(dir: &Path, out: &Path) -> Result<()> {
+    let root_name = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("session");
+    zip_directory_as(dir, out, root_name)
+}
+
+fn zip_directory_as(dir: &Path, out: &Path, root_name: &str) -> Result<()> {
     use std::fs::{self, File};
     use std::io::{Read, Write};
 
@@ -320,12 +444,6 @@ pub fn zip_directory(dir: &Path, out: &Path) -> Result<()> {
     let file = File::create(out).map_err(|e| SpaphError::Plugin(e.to_string()))?;
     let mut zw = ZipWriter::new(file);
     let options = FileOptions::default().compression_method(CompressionMethod::Deflated);
-
-    let root_name = dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("session")
-        .to_string();
 
     zw.add_directory(format!("{}/", root_name), options)
         .map_err(|e| SpaphError::Plugin(e.to_string()))?;
@@ -363,4 +481,70 @@ pub fn zip_directory(dir: &Path, out: &Path) -> Result<()> {
 
     zw.finish().map_err(|e| SpaphError::Plugin(e.to_string()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_script(name: &str, text: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "spaph_session_parse_{}_{}",
+            name,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("session.spaph");
+        std::fs::write(&script, text).unwrap();
+        script
+    }
+
+    #[test]
+    fn session_presets_read_comments_and_fall_back_to_file_stem() {
+        let script = temp_script(
+            "comments",
+            "# spaph: kind=session\n\
+             # spaph: name=Gig\n\
+             plugin load \"x.so\" as \"lead\"\n\
+             plugin load \"y.so\" as \"pad\"\n\
+             # preset: Bass - Deep\n\
+             plugin preset load \"lead\" \"plugin_1.fxp\"\n\
+             plugin preset load \"pad\" \"snapshots/plugin_2.vstpreset\"\n",
+        );
+        let entries = session_preset_entries(&script);
+        let base = script.parent().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries[0],
+            SessionPresetEntry {
+                alias: "lead".into(),
+                name: "Bass - Deep".into(),
+                path: base.join("plugin_1.fxp"),
+            }
+        );
+        assert_eq!(
+            entries[1],
+            SessionPresetEntry {
+                alias: "pad".into(),
+                name: "plugin_2".into(),
+                path: base.join("snapshots/plugin_2.vstpreset"),
+            }
+        );
+        let _ = std::fs::remove_dir_all(script.parent().unwrap());
+    }
+
+    #[test]
+    fn session_preset_comment_only_applies_to_the_next_command() {
+        let script = temp_script(
+            "stale",
+            "# preset: Stale\n\
+             plugin gain \"lead\" 0.5\n\
+             plugin preset load \"lead\" \"plugin_1.fxp\"\n",
+        );
+        let entries = session_preset_entries(&script);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "plugin_1");
+        let _ = std::fs::remove_dir_all(script.parent().unwrap());
+    }
 }

@@ -46,7 +46,7 @@ session save mysession
 session load mysession
 ```
 
-- `plugin load <path>[,<class>] [as <name>] [auto]` loads a plugin (editor opens by default); optional class id, alias, and auto-connect of defaults.
+- `plugin load <path>[,<class>] [as <name>] [auto]` loads a plugin (editor opens by default); optional class id, alias, and auto-connect of defaults. Without `as`, the plugin name becomes its alias, with `-2`, `-3`… appended for duplicates.
 - `plugin gain <id> <level>` sets host-side output gain for a plugin.
 - `midi device <virtual> <name|index>` binds a virtual MIDI device (`midi1`..`midiN`, count fixed at startup with `midi.virtual_count` / `--midi-virtual-count`, default 1) to a real input; `midi device <virtual>` unbinds it, `midi device` lists bindings.
 - `midi connect <virtual> <id> [only <range>] [channel] [NOCC|CC|ALL]` connects a virtual MIDI device to a plugin. Scripts/sessions never name real devices.
@@ -228,8 +228,11 @@ session load <name>          # directory or .zip (zips are extracted to a temp d
 ```
 
 This creates `<name>/session.spaph` (or a `.zip` containing it) plus one state file per
-plugin (`plugin_<n>.fxp` for VST2, `plugin_<n>.vstpreset` for VST3). The script starts
-with `plugin unload all`, so loading it reproduces the session from a clean slate.
+plugin (`plugin_<n>.fxp` for VST2, `plugin_<n>.vstpreset` for VST3). Relative names are
+written under the first `script_dirs` entry (anchored to the working directory); absolute
+paths are used as-is. The script starts with `plugin unload all`, so loading it reproduces
+the session from a clean slate. `session load` resolves relative names against the working
+directory first, then `script_dirs`.
 
 Session names must not contain path separators or characters invalid on Windows
 (`* ? " < > | : \ /`), nor be `.` or `..`.

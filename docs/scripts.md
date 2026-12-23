@@ -85,22 +85,35 @@ Rules:
 
 ## Generated sessions
 
-`session save <name>` writes a `session.spaph` plus sidecar preset files. The
-generated script uses the current command grammar, for example:
+`session save <name>` writes a `session.spaph` plus sidecar preset files. A
+relative `<name>` is written under the first `script_dirs` entry (anchored to
+the working directory); an absolute path is used as-is. The header records
+`kind=session` and the session name. The script uses the current command
+grammar, for example:
 
 ```
+# spaph: kind=session
+# spaph: name=morning
 plugin unload all
 
-plugin load "/path/to/plugin.so" as "name"
-plugin preset load "1" "plugin_1.fxp"
+plugin load "/path/to/plugin.so" as "lead"
+# preset: Bass - Deep
+plugin preset load "lead" "plugin_1.fxp"
 
-plugin connect "1" "2"
-midi connect "midi1" "1" only C3-G4 1 NOCC
-audio connect "1"
-plugin gain "1" 0.8
+plugin connect "lead" "verb"
+midi connect "midi1" "lead" only C3-G4 1 NOCC
+audio connect "lead"
+plugin gain "lead" 0.8
 ```
 
-`session load <name>` then runs that script.
+Every sidecar snapshot is embedded in the session, so it stays portable without
+the curated preset library. If a library preset was last applied to a plugin,
+the save records its name as a `# preset: <name>` comment before the matching
+`plugin preset load` line; loading the session shows that name as the session
+preset. Without the comment, the snapshot's file stem (`plugin_1`, …) is used.
+
+`session load <name>` then runs that script. Relative load names resolve
+against the working directory first, then the configured `script_dirs`.
 
 
 ## Examples

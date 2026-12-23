@@ -655,6 +655,277 @@ async fn midi_route_note_range_is_applied() {
 }
 
 #[tokio::test]
+async fn session_presets_embed_provenance_and_reload() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = setup_temp("session_presets");
+    write_config(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    let state_dir = dir.join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let idx = json!({
+        "version": 1,
+        "entries": [
+            {"web_id": "4444444444444444", "name": "amsynth", "format": "VST2", "path": plugin, "bundle_name": "amsynth"}
+        ]
+    });
+    fs::write(
+        state_dir.join("plugin-index.json"),
+        serde_json::to_string_pretty(&idx).unwrap(),
+    )
+    .unwrap();
+    let _child = spawn_web(&dir, 18199).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18199/api/v1";
+
+    let v: Value = client
+        .post(format!("{}/plugins/load", base))
+        .json(&json!({"plugin_id": "4444444444444444", "alias": "lead"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    let id = v["data"]["plugin"]["id"].as_u64().unwrap();
+
+    let v: Value = client
+        .put(format!("{}/plugins/{}/gain", base, id))
+        .json(&json!({"gain": 0.5}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(v["data"]["gain"], 0.5);
+
+    let v: Value = client
+        .put(format!("{}/plugins/{}/gain", base, id))
+        .json(&json!({"gain": -1.0}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], false, "negative gain is rejected");
+
+    let v: Value = client
+        .put(format!("{}/plugins/999999/gain", base))
+        .json(&json!({"gain": 0.5}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], false, "unknown plugin is rejected");
+
+    let v: Value = client
+        .post(format!("{}/plugins/{}/preset-files", base, id))
+        .json(&json!({"name": "Bass - Deep"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+
+    let v: Value = client
+        .get(format!("{}/plugins/{}/preset-files", base, id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert!(v["data"]["session"].is_null());
+    assert_eq!(v["data"]["library"].as_array().unwrap().len(), 1);
+    assert_eq!(v["data"]["library"][0]["name"], "Bass - Deep");
+    let library_id = v["data"]["library"][0]["id"].as_str().unwrap().to_string();
+
+    let v: Value = client
+        .post(format!("{}/plugins/{}/preset-files/load", base, id))
+        .json(&json!({"preset_id": library_id}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(v["data"]["source"], "library");
+    assert_eq!(v["data"]["loaded"]["name"], "Bass - Deep");
+
+    let session_dir = dir.join("scripts").join("gig-set");
+    let v: Value = client
+        .post(format!("{}/sessions/save", base))
+        .json(&json!({"name": "gig-set"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(v["data"]["saved"], session_dir.display().to_string());
+
+    let script_path = session_dir.join("session.spaph");
+    let script = fs::read_to_string(&script_path).unwrap();
+    assert!(script.contains("# spaph: kind=session"), "{script}");
+    assert!(script.contains("# spaph: name=gig-set"), "{script}");
+    assert!(
+        script.contains("plugin load \"") && script.contains(" as \"lead\""),
+        "{script}"
+    );
+    assert!(script.contains("# preset: Bass - Deep"), "{script}");
+    assert!(
+        script.contains("plugin preset load \"lead\" \"plugin_1.fxp\""),
+        "{script}"
+    );
+    assert!(!script.contains("plugin preset load \"p1\""), "{script}");
+
+    let v: Value = client
+        .get(format!("{}/sessions", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let session_id = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "gig-set")
+        .and_then(|s| s["id"].as_str())
+        .expect("saved session appears in the catalog with kind=session")
+        .to_string();
+
+    let v: Value = client
+        .post(format!("{}/sessions/{}/load", base, session_id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(v["data"]["session"]["name"], "gig-set");
+
+    let v: Value = client
+        .get(format!("{}/plugins/loaded", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let loaded = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["alias"] == "lead")
+        .expect("session restored the aliased plugin");
+    let id = loaded["id"].as_u64().unwrap();
+
+    let v: Value = client
+        .get(format!("{}/plugins/{}/preset-files", base, id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(v["data"]["session"]["name"], "Bass - Deep");
+    assert_eq!(v["data"]["library"][0]["name"], "Bass - Deep");
+    let session_preset_id = v["data"]["session"]["id"].as_str().unwrap().to_string();
+    let library_id = v["data"]["library"][0]["id"].as_str().unwrap().to_string();
+    assert_ne!(session_preset_id, library_id);
+
+    let v: Value = client
+        .post(format!("{}/plugins/{}/preset-files/load", base, id))
+        .json(&json!({"preset_id": library_id}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(v["data"]["source"], "library");
+
+    let v: Value = client
+        .post(format!("{}/plugins/{}/preset-files/load", base, id))
+        .json(&json!({"preset_id": session_preset_id}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    assert_eq!(v["data"]["source"], "session");
+    assert_eq!(v["data"]["loaded"]["name"], "Bass - Deep");
+
+    // A session without the provenance comment displays the snapshot file stem.
+    let legacy = script.replace("# preset: Bass - Deep\n", "");
+    assert_ne!(legacy, script);
+    fs::write(&script_path, legacy).unwrap();
+
+    let v: Value = client
+        .post(format!("{}/sessions/{}/load", base, session_id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{}", v);
+    let v: Value = client
+        .get(format!("{}/plugins/loaded", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["alias"] == "lead")
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+
+    let v: Value = client
+        .get(format!("{}/plugins/{}/preset-files", base, id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"]["session"]["name"], "plugin_1");
+
+    let _ = client
+        .delete(format!("{}/plugins/{}", base, id))
+        .send()
+        .await;
+}
+
+#[tokio::test]
 async fn pairing_sets_a_working_session_cookie() {
     let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
     let dir = setup_temp("pairing");

@@ -5,8 +5,10 @@
 
 mod device;
 mod graph;
+mod meter;
 mod stream;
 
 pub use device::*;
 pub use graph::*;
+pub use meter::*;
 pub use stream::*;

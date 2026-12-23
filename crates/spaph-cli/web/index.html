@@ -229,6 +229,7 @@
     .form-error { color: var(--error); font-size: .82rem; margin: 8px 0 0; }
     .preset-row { width: 100%; text-align: left; font: inherit; color: var(--text); }
     .preset-row:disabled { opacity: .5; }
+    .preset-session { color: var(--muted); font-weight: 400; font-size: .8rem; margin-left: 5px; }
     /* Plugin card: MIDI | name | audio | actions */
     .plugin-labels,
     .plugin-card {
@@ -267,6 +268,66 @@
     .pc-out-line + .pc-out-line { padding-left: 14px; }
     .pc-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .pc-actions { display: flex; gap: 6px; flex: none; align-items: center; }
+    /* Mockup: horizontal meter + fader inside the plugin card (no API yet). */
+    .pc-mix {
+      grid-column: 1 / -1;
+      display: flex; align-items: center; gap: 10px;
+      padding-top: 7px; margin-top: 1px;
+      border-top: 1px solid var(--line);
+    }
+    .vu {
+      position: relative; flex: 1 1 0; min-width: 60px; height: 10px;
+      border: 1px solid var(--line); border-radius: 999px;
+      background: #0b1016; overflow: hidden;
+    }
+    .vu-rms {
+      position: absolute; inset: 1px auto 1px 1px; width: calc(100% - 2px);
+      border-radius: 999px; transform-origin: left center;
+      background: linear-gradient(90deg, #3fae6a, #8fd14f 62%, #f0c04a 82%, #ef6b6b);
+      transform: scaleX(0);
+      transition: transform 80ms linear;
+    }
+    .vu-peak {
+      position: absolute; top: -1px; bottom: -1px; width: 2px;
+      background: var(--text); opacity: .85; left: 0;
+      transition: left 80ms linear;
+    }
+    .vu-clip {
+      width: 9px; height: 9px; flex: none; border-radius: 2px;
+      background: #3a2023; border: 1px solid #5a2b2f;
+      transition: background 120ms, box-shadow 120ms;
+    }
+    .vu-clip.on {
+      background: var(--error); border-color: #ff9a9a;
+      box-shadow: 0 0 6px var(--error);
+    }
+    .fader {
+      -webkit-appearance: none; appearance: none;
+      flex: 1 1 0; min-width: 80px; height: 24px;
+      background: transparent; margin: 0;
+    }
+    .fader::-webkit-slider-runnable-track {
+      height: 4px; border-radius: 999px;
+      background: linear-gradient(90deg, var(--accent), #3a4656);
+    }
+    .fader::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none;
+      width: 16px; height: 16px; margin-top: -6px; border-radius: 50%;
+      background: var(--text); border: 2px solid var(--accent);
+    }
+    .fader::-moz-range-track {
+      height: 4px; border-radius: 999px;
+      background: linear-gradient(90deg, var(--accent), #3a4656);
+    }
+    .fader::-moz-range-thumb {
+      width: 14px; height: 14px; border-radius: 50%;
+      background: var(--text); border: 2px solid var(--accent);
+    }
+    .fader-db {
+      width: 52px; flex: none; text-align: right;
+      color: var(--muted); font-size: .72rem;
+      font-variant-numeric: tabular-nums;
+    }
     @media (min-width: 561px) {
       .pc-actions { border-left: 1px solid var(--line); padding-left: 10px; }
     }
@@ -276,7 +337,8 @@
         grid-template-columns: minmax(0, 1fr) auto;
         grid-template-areas:
           "name actions"
-          "midi audio";
+          "midi audio"
+          "mix mix";
         row-gap: 8px;
         padding: 8px 12px;
       }
@@ -284,6 +346,7 @@
       .pc-in { grid-area: midi; border-left: 0; padding-left: 0; }
       .pc-out { grid-area: audio; }
       .pc-actions { grid-area: actions; border-left: 0; padding-left: 0; }
+      .pc-mix { grid-area: mix; }
     }
     @media (max-width: 520px) {
       .modal-backdrop { align-items: flex-end; padding: 0; }
@@ -463,6 +526,20 @@
                 <button class="btn small" @click="openPresets(p)" :disabled="loading">Preset</button>
                 <button class="btn small" @click="unloadPlugin(p)" :disabled="loading">Unload</button>
               </div>
+              <!-- Level meter + host output gain. -->
+              <div class="pc-mix">
+                <div class="vu" aria-hidden="true">
+                  <div class="vu-rms"
+                       :style="'transform: scaleX(' + (meterPct(meterFor(p.id).rms) / 100) + ')'"></div>
+                  <div class="vu-peak"
+                       :style="'left:' + Math.min(99, meterPct(meterFor(p.id).peak)) + '%'"></div>
+                </div>
+                <div class="vu-clip" :class="{ on: meterFor(p.id).clip }" aria-hidden="true"></div>
+                <input class="fader" type="range" min="0" max="2" step="0.01"
+                       x-model.number="p.gain" @change="setPluginGain(p)"
+                       :aria-label="'Volume for ' + (p.alias || p.name)">
+                <span class="fader-db" x-text="gainDb(p.gain)"></span>
+              </div>
             </div>
           </template>
           <div class="empty-state" x-show="loaded.length === 0">
@@ -486,7 +563,7 @@
           <span>Sessions from the active scene, or any discovered session, appear here.</span>
         </div>
         <div class="row">
-          <button class="btn" @click="saveSession()" :disabled="loading">Save session…</button>
+          <button class="btn" @click="openSessionSave()" :disabled="loading">Save session…</button>
         </div>
         <div class="cards">
           <template x-for="s in sessions" :key="s.id">
@@ -710,6 +787,34 @@
     </div>
   </div>
 
+  <!-- Save session -->
+  <div class="modal-backdrop" x-show="sessionModal.open" x-cloak
+       x-transition.opacity
+       @click.self="closeSessionSave()"
+       @keydown.escape.window="closeSessionSave()">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="session-save-title">
+      <div class="modal-head">
+        <h2 id="session-save-title">Save session</h2>
+        <button class="icon-btn" type="button" @click="closeSessionSave()" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <form class="capture" @submit.prevent="saveSession()">
+          <input class="input" id="session-name" x-model="sessionModal.name"
+                 placeholder="Session name" maxlength="80" autocomplete="off">
+          <label class="check">
+            <input type="checkbox" x-model="sessionModal.overwrite"> Overwrite existing session
+          </label>
+          <p class="form-error" x-show="sessionModal.error" x-text="sessionModal.error"></p>
+          <div class="row" style="margin-top:0">
+            <button class="btn primary" type="submit"
+                    :disabled="sessionModal.busy || !sessionModal.name.trim()">Save</button>
+            <button class="btn" type="button" @click="closeSessionSave()">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
   <!-- Available plugins -->
   <div class="modal-backdrop" x-show="pluginsModal.open" x-cloak
        x-transition.opacity
@@ -786,13 +891,19 @@
         </form>
         <p class="form-error" x-show="presetModal.error" x-text="presetModal.error"></p>
         <div class="list plugin-scroll" style="margin-top:12px;max-height:50vh">
+          <template x-if="presetModal.sessionPreset">
+            <button type="button" class="list-row preset-row" @click="loadPreset(presetModal.sessionPreset)"
+                    :disabled="presetModal.busy">
+              <span class="grow title"><span x-text="presetModal.sessionPreset.name"></span><span class="preset-session">(saved in session)</span></span>
+            </button>
+          </template>
           <template x-for="item in presetModal.items" :key="item.id">
             <button type="button" class="list-row preset-row" @click="loadPreset(item)"
                     :disabled="presetModal.busy">
               <span class="grow title" x-text="item.name"></span>
             </button>
           </template>
-          <div class="empty-state" x-show="presetModal.items.length === 0 && !presetModal.busy">
+          <div class="empty-state" x-show="presetModal.items.length === 0 && !presetModal.sessionPreset && !presetModal.busy">
             <strong>No saved presets yet</strong>
             <span>Capture the current sound to add one.</span>
           </div>

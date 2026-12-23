@@ -1,7 +1,32 @@
 //! Per-plugin preset file library.
 
 use crate::{PluginView, config, load_preset, opaque_id, plugin_view, save_preset, working_dir};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+/// Where a loaded preset came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresetSource {
+    Session,
+    Library,
+}
+
+impl PresetSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::Library => "library",
+        }
+    }
+}
+
+/// A preset that was loaded into a plugin, with its source.
+#[derive(Clone, Debug)]
+pub struct LoadedPreset {
+    pub entry: PresetEntry,
+    pub source: PresetSource,
+}
 
 /// A saved preset file, linked to the plugin it was captured from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -9,6 +34,26 @@ pub struct PresetEntry {
     pub id: String,
     pub name: String,
     pub path: PathBuf,
+}
+
+/// The snapshot embedded in the current session, when one is known.
+#[derive(Clone, Debug)]
+struct SessionPreset {
+    name: String,
+    path: PathBuf,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PluginPresetRuntime {
+    /// Name of the library/session preset last applied to the plugin.
+    last_applied: Option<String>,
+    /// Snapshot file embedded in the current session for this plugin.
+    session_preset: Option<SessionPreset>,
+}
+
+fn preset_state() -> &'static Mutex<HashMap<u32, PluginPresetRuntime>> {
+    static STATE: OnceLock<Mutex<HashMap<u32, PluginPresetRuntime>>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Why a preset operation failed.
@@ -102,16 +147,94 @@ fn extension(format: &str) -> Option<&'static str> {
     }
 }
 
+fn entry_with_name(path: PathBuf, name: String) -> PresetEntry {
+    PresetEntry {
+        id: opaque_id(&path.to_string_lossy()),
+        name,
+        path,
+    }
+}
+
 fn entry(path: PathBuf) -> PresetEntry {
     let name = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("preset")
         .to_string();
-    PresetEntry {
-        id: opaque_id(&path.to_string_lossy()),
-        name,
-        path,
+    entry_with_name(path, name)
+}
+
+/// The snapshot embedded in the current session for this plugin, if any.
+pub fn session_plugin_preset(id: u32) -> Option<PresetEntry> {
+    let state = preset_state().lock().unwrap();
+    let preset = state.get(&id)?.session_preset.as_ref()?;
+    Some(entry_with_name(preset.path.clone(), preset.name.clone()))
+}
+
+/// Name of the preset last applied to a plugin, if known.
+pub(crate) fn last_applied_preset(id: u32) -> Option<String> {
+    preset_state()
+        .lock()
+        .unwrap()
+        .get(&id)
+        .and_then(|state| state.last_applied.clone())
+}
+
+fn record_last_applied(id: u32, name: &str) {
+    let mut state = preset_state().lock().unwrap();
+    let entry = state.entry(id).or_default();
+    entry.last_applied = Some(name.to_string());
+}
+
+/// Forget a plugin's preset provenance and session snapshot (unload/pool).
+pub(crate) fn clear_plugin_preset_state(id: u32) {
+    preset_state().lock().unwrap().remove(&id);
+}
+
+/// After a session script runs, align runtime state with the presets it loaded.
+/// Plugins that are no longer loaded are pruned; others start with no provenance
+/// and then take the last `plugin preset load` entry targeting them.
+pub fn apply_session_presets(script_path: &Path) {
+    let entries = crate::session::session_preset_entries(script_path);
+    let mut resolved = Vec::new();
+    for entry in entries {
+        if let Some(id) = crate::resolve_plugin(&entry.alias) {
+            if crate::has_plugin(id) {
+                resolved.push((id, entry.name, entry.path));
+            }
+        }
+    }
+    let loaded_ids = crate::all_ids();
+    let mut state = preset_state().lock().unwrap();
+    state.retain(|id, _| loaded_ids.contains(id));
+    for runtime in state.values_mut() {
+        runtime.last_applied = None;
+        runtime.session_preset = None;
+    }
+    for (id, name, path) in resolved {
+        let runtime = state.entry(id).or_default();
+        runtime.session_preset = Some(SessionPreset {
+            name: name.clone(),
+            path,
+        });
+        runtime.last_applied = Some(name);
+    }
+}
+
+/// After `save_session_dir` writes its snapshots, make them the active session
+/// presets. Plugins without a successfully written snapshot lose the old one.
+pub(crate) fn set_saved_session_presets(loaded_ids: &[u32], snapshots: &[(u32, String, PathBuf)]) {
+    let mut state = preset_state().lock().unwrap();
+    state.retain(|id, _| loaded_ids.contains(id));
+    for runtime in state.values_mut() {
+        runtime.session_preset = None;
+    }
+    for (id, name, path) in snapshots {
+        let runtime = state.entry(*id).or_default();
+        runtime.session_preset = Some(SessionPreset {
+            name: name.clone(),
+            path: path.clone(),
+        });
     }
 }
 
@@ -226,14 +349,29 @@ pub fn capture_plugin_preset(id: u32, name: &str) -> Result<PresetEntry, PresetE
     Ok(entry(path))
 }
 
-/// Load a saved preset into the plugin it belongs to.
-pub fn load_plugin_preset(id: u32, preset_id: &str) -> Result<PresetEntry, PresetError> {
+/// Load a saved preset into the plugin it belongs to. The id may refer to the
+/// session's embedded snapshot or to a preset in the plugin's library.
+pub fn load_plugin_preset(id: u32, preset_id: &str) -> Result<LoadedPreset, PresetError> {
+    if let Some(session) = session_plugin_preset(id) {
+        if session.id == preset_id {
+            load_preset(id, &session.path)?;
+            record_last_applied(id, &session.name);
+            return Ok(LoadedPreset {
+                entry: session,
+                source: PresetSource::Session,
+            });
+        }
+    }
     let found = list_plugin_presets(id)?
         .into_iter()
         .find(|p| p.id == preset_id)
         .ok_or_else(|| PresetError::NotFound("unknown preset".into()))?;
     load_preset(id, &found.path)?;
-    Ok(found)
+    record_last_applied(id, &found.name);
+    Ok(LoadedPreset {
+        entry: found,
+        source: PresetSource::Library,
+    })
 }
 
 #[cfg(test)]

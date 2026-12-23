@@ -55,6 +55,7 @@ pub fn unload_plugin(id: u32) -> Result<()> {
     disconnect_plugin_routes(id);
     manager().lock().unwrap().unload(id)?;
     spaph_audio::detach(id);
+    crate::presets::clear_plugin_preset_state(id);
     Ok(())
 }
 
@@ -131,6 +132,12 @@ fn view_of(summary: &crate::plugins::PluginSummary) -> PluginView {
 /// Resolve a plugin id or alias.
 pub fn resolve_plugin(token: &str) -> Option<u32> {
     manager().lock().unwrap().resolve(token)
+}
+
+/// Replace legacy positional aliases (`p1`, `p2`, …) and fill missing ones with
+/// readable plugin names. Called after a session load.
+pub fn normalize_plugin_aliases() -> usize {
+    manager().lock().unwrap().normalize_aliases()
 }
 
 /// Whether a plugin with this id is loaded.
@@ -358,6 +365,7 @@ pub fn ready_plugin(id: u32, show_editor: bool) -> Result<EditorAction> {
     manager().lock().unwrap().ready(id)?;
     let _ = spaph_audio::disarm(id);
     disconnect_plugin_routes(id);
+    crate::presets::clear_plugin_preset_state(id);
     Ok(if show_editor {
         EditorAction::Open(id)
     } else {
@@ -447,6 +455,9 @@ pub fn move_to_pool(id: u32) -> bool {
     disconnect_plugin_routes(id);
     let moved = manager().lock().unwrap().ready(id).is_ok();
     let _ = spaph_audio::disarm(id);
+    if moved {
+        crate::presets::clear_plugin_preset_state(id);
+    }
     moved
 }
 

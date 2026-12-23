@@ -34,12 +34,14 @@ function shellApp() {
     defaults: { audio_output: '' },
     autoConnect: localStorage.getItem('spaph.autoConnect') !== '0',
     loaded: [], available: [], q: '', favoritesOnly: false,
+    meters: {},
     presetModal: {
-      open: false, plugin: null, items: [], captureOpen: false,
-      captureName: '', busy: false, error: '',
+      open: false, plugin: null, sessionPreset: null, items: [],
+      captureOpen: false, captureName: '', busy: false, error: '',
     },
     pluginsModal: { open: false, error: '' },
     rigModal: { open: false, name: '', busy: false, error: '' },
+    sessionModal: { open: false, name: '', overwrite: false, busy: false, error: '' },
     audioModal: { open: false, plugin: null, connectTo: '', busy: false, error: '' },
     midiModal: {
       open: false, plugin: null, routes: [], busy: false, error: '',
@@ -235,18 +237,31 @@ function shellApp() {
         this.loading = false;
       }
     },
+    openSessionSave() {
+      this.closeModals('sessionModal');
+      this.sessionModal = { open: true, name: '', overwrite: false, busy: false, error: '' };
+      Alpine.nextTick(() => document.getElementById('session-name')?.focus());
+    },
+    closeSessionSave() {
+      this.sessionModal.open = false;
+    },
     async saveSession() {
-      const name = (prompt('Session name') || '').trim();
+      const name = this.sessionModal.name.trim();
       if (!name) return;
+      this.sessionModal.busy = true;
+      this.sessionModal.error = '';
       try {
         const r = await shellApi('/api/v1/sessions/save', {
           method: 'POST',
-          body: JSON.stringify({ name }),
+          body: JSON.stringify({ name, overwrite: this.sessionModal.overwrite }),
         });
         this.notify(r.warnings?.length ? 'warn' : 'ok', `Session saved: ${r.saved}`);
+        this.sessionModal.open = false;
         await this.loadSessions();
       } catch (e) {
-        this.notify('error', e.message);
+        this.sessionModal.error = e.message;
+      } finally {
+        this.sessionModal.busy = false;
       }
     },
 
@@ -283,12 +298,12 @@ function shellApp() {
 
     // ---- plugins ----------------------------------------------------------
     closeModals(keep) {
-      for (const key of ['presetModal', 'pluginsModal', 'rigModal', 'audioModal', 'midiModal']) {
+      for (const key of ['presetModal', 'pluginsModal', 'rigModal', 'sessionModal', 'audioModal', 'midiModal']) {
         if (key !== keep) this[key].open = false;
       }
     },
     modalOpen() {
-      return [this.presetModal, this.pluginsModal, this.rigModal, this.audioModal, this.midiModal]
+      return [this.presetModal, this.pluginsModal, this.rigModal, this.sessionModal, this.audioModal, this.midiModal]
         .some(m => m.open);
     },
     pluginLabel(id) {
@@ -300,6 +315,30 @@ function shellApp() {
     },
     feedsOf(id) {
       return id == null ? [] : this.loaded.filter(p => p.input_from === id);
+    },
+    meterFor(id) {
+      return this.meters[id] || { rms: 0, peak: 0, clip: false };
+    },
+    meterPct(value) {
+      const db = Math.max(-60, Math.min(0, Number(value) > 0 ? 20 * Math.log10(value) : -60));
+      return ((db + 60) / 60) * 100;
+    },
+    gainDb(gain) {
+      const g = Number(gain);
+      return g <= 0.001 ? '−∞ dB' : (20 * Math.log10(g)).toFixed(1) + ' dB';
+    },
+    async setPluginGain(p) {
+      try {
+        const view = await shellApi('/api/v1/plugins/' + encodeURIComponent(p.id) + '/gain', {
+          method: 'PUT',
+          body: JSON.stringify({ gain: Number(p.gain) }),
+        });
+        const current = this.loaded.find(x => x.id === view.id);
+        if (current) Object.assign(current, view);
+      } catch (e) {
+        this.notify('error', e.message);
+        await this.loadLoaded();
+      }
     },
     openAvailable() {
       this.closeModals('pluginsModal');
@@ -537,7 +576,7 @@ function shellApp() {
     openPresets(p) {
       this.closeModals('presetModal');
       this.presetModal = {
-        open: true, plugin: p, items: [], captureOpen: false,
+        open: true, plugin: p, sessionPreset: null, items: [], captureOpen: false,
         captureName: '', busy: false, error: '',
       };
       this.loadPresetList();
@@ -549,7 +588,9 @@ function shellApp() {
       const p = this.presetModal.plugin;
       if (!p) return;
       try {
-        this.presetModal.items = await shellApi(`/api/v1/plugins/${p.id}/preset-files`);
+        const data = await shellApi(`/api/v1/plugins/${p.id}/preset-files`);
+        this.presetModal.sessionPreset = data?.session || null;
+        this.presetModal.items = data?.library || [];
       } catch (e) {
         this.presetModal.error = e.message;
       }
@@ -626,9 +667,15 @@ function shellApp() {
           this.loadLoaded().catch(err => this.notify('error', err.message));
         } else if (msg.type === 'defaults.changed') {
           this.defaults = { audio_output: msg.data.audio_output || '' };
+        } else if (msg.type === 'meters') {
+          this.meters = msg.data || {};
+        } else if (msg.type === 'plugin.changed') {
+          const current = this.loaded.find(x => x.id === msg.data?.id);
+          if (current) Object.assign(current, msg.data);
         } else if (msg.type === 'plugin.loaded' || msg.type === 'plugin.unloaded') {
           const id = msg.data?.id;
           if (msg.type === 'plugin.unloaded' && id != null) {
+            delete this.meters[id];
             if (this.presetModal.plugin?.id === id) this.closePresets();
             if (this.audioModal.plugin?.id === id) this.closeAudioModal();
             if (this.midiModal.plugin?.id === id) this.closeMidiModal();

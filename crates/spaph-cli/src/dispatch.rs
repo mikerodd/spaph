@@ -152,8 +152,3 @@ pub(crate) fn run_disconnect(parts: &[String]) -> CommandResult {
         ))),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-}

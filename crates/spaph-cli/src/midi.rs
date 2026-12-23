@@ -444,7 +444,6 @@ pub(crate) fn run_midi(parts: &[String]) -> CommandResult {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use spaph_midi_router::is_virtual_midi_device;
     #[test]
     fn virtual_midi_device_names_within_count() {

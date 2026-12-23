@@ -23,6 +23,11 @@ pub fn emit_event(kind: &str, data: Value) {
     let _ = events().send(json!({"type": kind, "data": data}));
 }
 
+/// Whether at least one WebSocket client is subscribed to events.
+pub(crate) fn has_event_listeners() -> bool {
+    events().receiver_count() > 0
+}
+
 fn ok(data: Value) -> (StatusCode, Json<Value>) {
     (StatusCode::OK, Json(json!({"ok": true, "data": data})))
 }
@@ -74,6 +79,7 @@ pub async fn serve(port: u16) -> std::io::Result<()> {
         );
     let app = auth::cors_layer(app);
 
+    api::spawn_meter_events();
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await

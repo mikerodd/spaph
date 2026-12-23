@@ -26,19 +26,8 @@ pub fn save_rig(name: &str) -> Result<PathBuf, String> {
     {
         return Err(format!("a rig named '{}' already exists", name));
     }
-    let dir = crate::config()
-        .read()
-        .ok()
-        .and_then(|cfg| cfg.script_dirs.first().cloned())
+    let dir = crate::scripts::first_script_dir()
         .ok_or_else(|| "no script directory configured".to_string())?;
-    let dir = spaph_config::expand_home(&dir);
-    // Relative script_dirs are anchored to the working directory, never the
-    // process CWD (a plugin may have changed it).
-    let dir = if dir.is_absolute() {
-        dir
-    } else {
-        crate::working_dir().map(|w| w.join(&dir)).unwrap_or(dir)
-    };
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {}", dir.display(), e))?;
 
     let mut slug: String = name

@@ -809,9 +809,136 @@ fn session_save_creates_directory_and_script() {
     let text = std::fs::read_to_string(outdir.join("session.spaph")).unwrap();
     assert!(text.contains("plugin unload all"), "{text}");
     assert!(
-        text.contains("plugin preset load \"p1\" \"plugin_1.fxp\""),
+        text.contains("plugin preset load \"amsynth\" \"plugin_1.fxp\""),
         "{text}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_save_relative_name_uses_first_script_dir() {
+    let dir = scratch("sessscriptdir");
+    std::fs::write(
+        dir.join("s.spaph"),
+        "session save relative\nsession load relative\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("c.json"),
+        r#"{ "script_dirs": ["scripts"], "script": "s.spaph" }"#,
+    )
+    .unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let saved = dir.join("scripts").join("relative").join("session.spaph");
+    assert!(saved.is_file(), "session not saved under script_dirs[0]");
+    assert!(
+        !dir.join("relative").exists(),
+        "session must not be saved directly in working_dir"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_save_suffixes_duplicate_plugin_names() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = scratch("sessdupalias");
+    let outdir = dir.join("outsession");
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!(
+            "plugin load {plugin}\nplugin load {plugin}\nsession save {}\n",
+            outdir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+
+    let text = std::fs::read_to_string(outdir.join("session.spaph")).unwrap();
+    assert!(text.contains("as \"amsynth\""), "{text}");
+    assert!(text.contains("as \"amsynth-2\""), "{text}");
+    assert!(
+        text.contains("plugin preset load \"amsynth\" \"plugin_1.fxp\"")
+            && text.contains("plugin preset load \"amsynth-2\" \"plugin_2.fxp\""),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_load_replaces_legacy_positional_aliases() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = scratch("sesslegacy");
+    let old = dir.join("old-session");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(
+        old.join("session.spaph"),
+        format!(
+            "# spaph: kind=session\n# spaph: name=old\nplugin unload all\n\nplugin load \"{plugin}\" as \"p1\"\nplugin load \"{plugin}\" as \"p2\"\n"
+        ),
+    )
+    .unwrap();
+    let new = dir.join("new-session");
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!(
+            "session load {}\nsession save {}\n",
+            old.display(),
+            new.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+
+    let text = std::fs::read_to_string(new.join("session.spaph")).unwrap();
+    assert!(text.contains("as \"amsynth\""), "{text}");
+    assert!(text.contains("as \"amsynth-2\""), "{text}");
+    assert!(!text.contains("\"p1\""), "{text}");
+    assert!(!text.contains("\"p2\""), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -848,7 +975,7 @@ fn session_save_emits_plugin_gain_not_volume() {
 
     let text = std::fs::read_to_string(outdir.join("session.spaph")).unwrap();
     assert!(
-        text.contains("plugin gain \"p1\" 0.5"),
+        text.contains("plugin gain \"amsynth\" 0.5"),
         "expected plugin gain command, got:\n{text}"
     );
     assert!(

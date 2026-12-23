@@ -264,8 +264,38 @@ pub fn start_stream() -> Result<()> {
             inst.process(&in_refs, &mut out_refs, frames);
             drop(inst);
 
+            let gain = node.gain.try_lock().map(|g| *g).unwrap_or(1.0);
+            {
+                let out = &outs[idx];
+                let mut peak = 0.0f32;
+                let mut sum_sq = 0.0f64;
+                let mut count = 0usize;
+                for buf in out.iter() {
+                    for &s in &buf[..frames] {
+                        let a = s.abs();
+                        if a > peak {
+                            peak = a;
+                        }
+                        sum_sq += (s as f64) * (s as f64);
+                        count += 1;
+                    }
+                }
+                let mean_square = if count > 0 {
+                    (sum_sq / count as f64) as f32
+                } else {
+                    0.0
+                };
+                let dt = frames as f32 / sample_rate as f32;
+                // The host gain only applies on the path to the audio device.
+                node.meter.update(
+                    peak,
+                    mean_square,
+                    dt,
+                    if node.to_output { gain } else { 1.0 },
+                );
+            }
+
             if node.to_output {
-                let gain = node.gain.try_lock().map(|g| *g).unwrap_or(1.0);
                 let out = &outs[idx];
                 for f in 0..frames {
                     for c in 0..channels_c {
