@@ -246,7 +246,7 @@ fn queue(pending: &mut [Vec<f32>; 2], decoded: AudioBufferRef<'_>) {
     let spec = *decoded.spec();
     let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
     buffer.copy_interleaved_ref(decoded);
-    for frame in buffer.samples().chunks_exact(2) {
+    for frame in buffer.samples().as_chunks::<2>().0 {
         pending[0].push(frame[0]);
         pending[1].push(frame[1]);
     }
