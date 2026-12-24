@@ -54,7 +54,9 @@ pub use rig::{
     RigSnapshot, restore as restore_rig, rig_catalog, save_rig, snapshot as snapshot_rig,
 };
 pub use scene::{scene_end, scene_start};
-pub use scenes::{SceneInfo, SessionInfo, scan_scenes, scene_by_id, scene_catalog};
+pub use scenes::{
+    SceneEntry, SceneInfo, SessionInfo, SheetRef, scan_scenes, scene_by_id, scene_catalog,
+};
 pub use scripts::{
     ScriptInfo, display_name, kind_label, scan_scripts, script_catalog, scripts_of_kind,
 };

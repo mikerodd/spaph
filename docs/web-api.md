@@ -69,8 +69,9 @@ and editor windows. That keeps a plugin loaded from the web behaving like one lo
 |---|---|---|---|
 | GET | `/api/v1/kinds` | - | `[{ "id": "rig", "label": "Rigs", "count": 3 }, ...]` |
 | GET | `/api/v1/scripts?kind=` | optional kind filter | `[{ "id": "...", "name": "...", "description": null, "kind": "rig", "params": [], "error": null }]` |
-| GET | `/api/v1/scenes` | - | `[{ "id": "...", "name": "...", "description": null, "sessions": [{ "id": "...", "name": "...", "exists": true }], "error": null }]` |
+| GET | `/api/v1/scenes` | - | `[{ "id": "...", "name": "...", "description": null, "entries": [{ "name": "...", "notes": null, "status": null, "session_id": "...", "session_exists": true, "sheet": false, "sheet_exists": null, "error": null }], "error": null }]` |
 | GET | `/api/v1/scenes/{id}` | - | one scene object |
+| POST | `/api/v1/scenes/{id}/entries/{idx}/open` | - | Gig-view tap: loads the entry's session (if any) and renders its sheet; `{ status, entry, session_error, sheet: { html, warnings } \| null, sheet_error }` |
 
 Scripts come from `script_dirs`; scenes come from `scene_dirs` and match
 `*.scene.json`. IDs are opaque; filesystem paths are not returned.

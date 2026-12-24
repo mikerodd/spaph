@@ -740,16 +740,25 @@ fn script_json(script: &spaph_app::ScriptInfo) -> Value {
     })
 }
 
+fn entry_json(entry: &spaph_app::SceneEntry) -> Value {
+    json!({
+        "name": entry.display_name(),
+        "notes": entry.notes,
+        "status": entry.status,
+        "session_id": entry.session.as_ref().map(|s| s.id.clone()),
+        "session_exists": entry.session.as_ref().map(|s| s.exists),
+        "sheet": entry.sheet.is_some(),
+        "sheet_exists": entry.sheet.as_ref().map(|s| s.exists),
+        "error": entry.error,
+    })
+}
+
 fn scene_json(scene: &spaph_app::SceneInfo) -> Value {
     json!({
         "id": scene.id,
         "name": scene.name,
         "description": scene.description,
-        "sessions": scene.sessions.iter().map(|s| json!({
-            "id": s.id,
-            "name": s.name,
-            "exists": s.exists,
-        })).collect::<Vec<_>>(),
+        "entries": scene.entries.iter().map(entry_json).collect::<Vec<_>>(),
         "error": scene.error,
     })
 }
@@ -867,6 +876,62 @@ async fn end_scene() -> impl IntoResponse {
         Ok(status) => ok_status(status),
         Err(e) => app_error(e),
     }
+}
+
+/// Gig-view tap on a setlist entry: load its session (if any) on the console
+/// thread, then render its sheet (if any). A failed session load is reported
+/// in the body but never blocks the sheet, mirroring live-session's tap.
+async fn open_scene_entry(Path((scene_id, idx)): Path<(String, usize)>) -> impl IntoResponse {
+    let Some(scene) = spaph_app::scene_by_id(&scene_id) else {
+        return not_found(format!("unknown scene id: {scene_id}"));
+    };
+    let Some(entry) = scene.entries.get(idx) else {
+        return not_found(format!("scene {scene_id} has no entry {idx}"));
+    };
+    let mut session_error: Option<String> = None;
+    if let Some(session) = &entry.session {
+        if session.exists {
+            match spaph_app::session_by_id(&session.id) {
+                Some(session_entry) => {
+                    match on_console(move || {
+                        crate::console().load_session(session_entry)?;
+                        Ok(())
+                    })
+                    .await
+                    {
+                        Ok(()) => events::status_changed(status_json()),
+                        Err(e) => session_error = Some(e.to_string()),
+                    }
+                }
+                None => session_error = Some("session not found in catalog".to_string()),
+            }
+        } else {
+            session_error = Some("session file not found".to_string());
+        }
+    }
+    let (mut sheet, mut sheet_error) = (None::<Value>, None::<String>);
+    if let Some(sheet_ref) = &entry.sheet {
+        if sheet_ref.exists {
+            match super::gig::render_sheet(&sheet_ref.path) {
+                Ok(rendered) => {
+                    sheet = Some(json!({
+                        "html": rendered.html,
+                        "warnings": rendered.warnings,
+                    }));
+                }
+                Err(e) => sheet_error = Some(e),
+            }
+        } else {
+            sheet_error = Some("sheet file not found".to_string());
+        }
+    }
+    ok(json!({
+        "status": status_json(),
+        "entry": entry_json(entry),
+        "session_error": session_error,
+        "sheet": sheet,
+        "sheet_error": sheet_error,
+    }))
 }
 
 async fn get_status() -> impl IntoResponse {
@@ -1032,6 +1097,7 @@ pub(super) fn protected_routes() -> Router<WebState> {
         .route("/scenes/end", post(end_scene))
         .route("/scenes/{id}", get(get_scene))
         .route("/scenes/{id}/start", post(start_scene))
+        .route("/scenes/{id}/entries/{idx}/open", post(open_scene_entry))
         .route("/sessions", get(list_sessions))
         .route("/sessions/save", post(save_session))
         .route("/sessions/{id}/load", post(load_session))

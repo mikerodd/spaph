@@ -19,6 +19,8 @@ async function shellApi(path, opts = {}) {
 function shellApp() {
   return {
     tab: 'parameters',
+    view: 'host',
+    gig: { screen: 'scenes', scene: null, idx: null, sheetHtml: '', warnings: [], error: '', busy: false },
     loading: false,
     needsPairing: false,
     pairCode: '',
@@ -42,6 +44,7 @@ function shellApp() {
     },
     pluginsModal: { open: false, error: '' },
     rigModal: { open: false, name: '', busy: false, error: '' },
+    rigLoadModal: { open: false, busy: false, error: '' },
     sessionModal: { open: false, name: '', overwrite: false, busy: false, error: '' },
     audioModal: { open: false, plugin: null, connectTo: '', busy: false, error: '' },
     midiModal: {
@@ -51,8 +54,14 @@ function shellApp() {
     midiChannels: Array.from({ length: 16 }, (_, i) => i + 1),
 
     async init() {
-      const wanted = new URLSearchParams(location.search).get('tab');
+      const params = new URLSearchParams(location.search);
+      const wanted = params.get('tab');
       if (['parameters', 'plugins', 'session', 'scene'].includes(wanted)) this.tab = wanted;
+      const wantedView = params.get('view');
+      if (['host', 'gig'].includes(wantedView)) this.view = wantedView;
+      else if (['host', 'gig'].includes(localStorage.getItem('spaph.view'))) {
+        this.view = localStorage.getItem('spaph.view');
+      }
       await this.refreshAll();
       if (!this.needsPairing) this.connectEvents();
     },
@@ -193,19 +202,28 @@ function shellApp() {
     async loadRigs() {
       this.rigs = await shellApi('/api/v1/rigs');
     },
-    async applyRig(id) {
+    openRigLoad() {
+      this.closeModals('rigLoadModal');
+      this.rigLoadModal = { open: true, busy: false, error: '' };
+      this.loadRigs().catch(e => this.notify('error', e.message));
+    },
+    closeRigLoad() {
+      this.rigLoadModal.open = false;
+    },
+    async applyRigFromModal(id) {
       if (!id) return;
-      this.loading = true;
+      this.rigLoadModal.busy = true;
+      this.rigLoadModal.error = '';
       try {
         const status = await shellApi('/api/v1/rigs/' + encodeURIComponent(id) + '/apply', { method: 'POST' });
         this.applyStatus(status);
         this.notify('ok', `Rig “${status.rig?.name || id}” applied`);
+        this.rigLoadModal.open = false;
         await Promise.all([this.loadSessions(), this.loadScenes()]);
       } catch (e) {
-        this.notify('error', e.message);
-        await this.loadStatus();
+        this.rigLoadModal.error = e.message;
       } finally {
-        this.loading = false;
+        this.rigLoadModal.busy = false;
       }
     },
     openRigSave() {
@@ -310,9 +328,79 @@ function shellApp() {
       }
     },
 
+    // ---- Gig view ---------------------------------------------------------
+    setView() {
+      localStorage.setItem('spaph.view', this.view);
+      this.closeModals();
+    },
+    statusColor(status) {
+      const key = (status || '').trim().toLowerCase();
+      return {
+        'not started': 'pink',
+        'in progress': 'orange',
+        'ok mike': 'lightgreen',
+        'rehearsed': 'green',
+      }[key] || '#bbb';
+    },
+    isActiveEntry(entry) {
+      return !!entry?.session_id && this.status.session?.id === entry.session_id;
+    },
+    // Scene list -> confirm/start -> setlist (like live-session's gig list).
+    async openScene(sc) {
+      if (this.status.scene?.id === sc.id) {
+        this.gig.scene = sc;
+        this.gig.screen = 'setlist';
+        this.gig.idx = null;
+        this.gig.sheetHtml = '';
+        return;
+      }
+      if (!confirm(`Start scene “${sc.name}”? Its plugins will be preloaded.`)) return;
+      await this.startScene(sc);
+      if (this.status.scene?.id !== sc.id) return; // start failed; already notified
+      await this.loadScenes();
+      this.gig.scene = this.scenes.find(s => s.id === sc.id) || sc;
+      this.gig.screen = 'setlist';
+      this.gig.idx = null;
+      this.gig.sheetHtml = '';
+    },
+    gigBack() {
+      if (this.gig.screen === 'sheet') this.gig.screen = 'setlist';
+      else if (this.gig.screen === 'setlist') this.gig.screen = 'scenes';
+    },
+    async stepEntry(delta) {
+      const next = (this.gig.idx ?? -1) + delta;
+      if (!this.gig.scene || next < 0 || next >= this.gig.scene.entries.length) return;
+      await this.openEntry(next);
+    },
+    // Setlist tap: load the entry's session (if any) and show its sheet.
+    async openEntry(idx) {
+      const sc = this.gig.scene;
+      if (!sc || this.gig.busy) return;
+      this.gig.busy = true;
+      try {
+        const data = await shellApi(
+          `/api/v1/scenes/${encodeURIComponent(sc.id)}/entries/${idx}/open`,
+          { method: 'POST' },
+        );
+        this.applyStatus(data.status);
+        this.gig.idx = idx;
+        this.gig.sheetHtml = data.sheet?.html || '';
+        this.gig.warnings = data.sheet?.warnings || [];
+        this.gig.error = data.sheet_error || '';
+        this.gig.screen = 'sheet';
+        if (data.session_error) this.notify('warn', data.session_error);
+        else if (data.entry?.session_id) this.notify('ok', `Session “${data.entry.name}” loaded`);
+        await this.loadLoaded().catch(() => {});
+      } catch (e) {
+        this.notify('error', e.message);
+      } finally {
+        this.gig.busy = false;
+      }
+    },
+
     // ---- plugins ----------------------------------------------------------
     closeModals(keep) {
-      for (const key of ['presetModal', 'pluginsModal', 'rigModal', 'sessionModal', 'audioModal', 'midiModal']) {
+      for (const key of ['presetModal', 'pluginsModal', 'rigModal', 'rigLoadModal', 'sessionModal', 'audioModal', 'midiModal']) {
         if (key !== keep) this[key].open = false;
       }
     },
@@ -662,6 +750,10 @@ function shellApp() {
     async reloadCatalogs() {
       try {
         await Promise.all([this.loadRigs(), this.loadSessions(), this.loadScenes()]);
+        if (this.gig.scene) {
+          const fresh = this.scenes.find(s => s.id === this.gig.scene.id);
+          if (fresh) this.gig.scene = fresh;
+        }
       } catch (e) {
         this.notify('error', e.message);
       }

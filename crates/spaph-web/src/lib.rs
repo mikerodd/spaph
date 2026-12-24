@@ -4,6 +4,7 @@ mod api;
 mod assets;
 mod auth;
 mod events;
+mod gig;
 
 use axum::{Json, Router, http::StatusCode, middleware::from_fn, routing::post};
 use serde_json::{Value, json};

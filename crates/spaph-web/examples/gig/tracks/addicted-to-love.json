@@ -1,0 +1,46 @@
+{
+    "display": [
+	"leadsheet",
+	"split",
+	"structure",
+	"html"
+    ],
+    "leadsheet": [
+	{
+	    "label": "Intro",
+	    "chords": "|< NC >| A | % | G | % | A |",
+	    "voltas": "1.4,5,_,_,_,",
+	    "beat":"4/4,_,_,_,_,2/4"
+	},
+	{
+	    "label": "Verse",
+	    "chords": "| A | % | G | % | D | % | A | % |",
+	    "beat":"4/4"
+	},
+	{
+	    "label": "Solo",
+	    "chords": "|NC| A | % | G | % | D | % | A | % |",
+	    "beat":"2/4,4/4"
+	},
+	{
+	    "label": "Chorus",
+	    "chords": "|< F#-7 | D7 | A | % >| D | D |",
+	    "voltas": "_,_,1.2,1.2,3,_",
+	    "beat":"4/4"
+	}
+    ],
+    "structure": {
+	"headers": ["Intro","Verse (no v.)","Verse (no v.)","Verse","Verse","Chorus","Verse","Verse","Chorus","verse","Solo","Verse","Chorus","Verse Ad Lib"
+		   ],
+	"rows": [
+	    {"cells": [1, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 1]},
+	    {"cells": [0 ,0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1]},
+	    {"cells": [0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0]},
+	    {"cells": [0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0]}
+	]
+    },
+    
+    "html": {
+	"text": "Commencer au <b>8ème coup</b> de grosse caisse (mesure 4)"
+    }
+}

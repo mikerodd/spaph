@@ -1,0 +1,19 @@
+{
+  "name": "The Spokes",
+  "description": "Example gig scene for the Gig view (entries format)",
+  "entries": [
+    {
+      "session": "sessions/addicted-to-love-the-spokes/session.spaph",
+      "sheet": "tracks/addicted-to-love-the-spokes.json",
+      "notes": "Robert Palmer | 112 BPM",
+      "status": "Rehearsed"
+    },
+    "sessions/brewing-up-a-storm/session.spaph",
+    {
+      "sheet": "tracks/dreams.json",
+      "name": "Dreams (sheet only — example)",
+      "notes": "No session to load, chart only",
+      "status": "OK Mike"
+    }
+  ]
+}

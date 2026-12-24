@@ -51,12 +51,12 @@
       color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
       padding: 3px 9px; font-size: .72rem; white-space: nowrap;
     }
-    .rig-picker {
+    .rig-picker, .view-picker {
       display: flex; align-items: center; gap: 6px; flex: none;
       color: var(--muted); font-size: .78rem;
     }
-    .rig-picker select {
-      min-height: 40px; max-width: 150px; padding: 0 8px; font: inherit;
+    .rig-picker select, .view-picker select {
+      min-height: 40px; max-width: 170px; padding: 0 8px; font: inherit;
       color: var(--text); background: var(--panel);
       border: 1px solid var(--line); border-radius: 9px;
     }
@@ -244,6 +244,86 @@
     }
     .empty-state strong { color: var(--text); }
 
+    /* Gig view: setlist */
+    .gig-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+    .gig-head h2 { margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .track-list { display: grid; gap: 6px; margin-top: 10px; }
+    .track-row {
+      display: flex; align-items: center; gap: 10px; width: 100%;
+      min-height: 52px; padding: 8px 10px; text-align: left; font: inherit;
+      color: var(--text); background: #141a22;
+      border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
+    }
+    .track-row:active { opacity: .7; }
+    .track-row.active { border-color: var(--accent); }
+    .track-row:disabled { opacity: .45; cursor: default; }
+    .track-number {
+      flex: none; width: 30px; height: 30px; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 700; font-size: .8rem; color: #171b21; background: #bbb;
+    }
+    .track-main { flex: 1; min-width: 0; display: grid; gap: 1px; }
+    .track-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .track-notes { color: var(--muted); font-size: .78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .track-row .badge { flex: none; }
+
+    /* Gig view: track sheet (light paper inside the dark shell) */
+    .gig-sheet {
+      background: #f7f3e8; color: #171717; border-radius: 12px;
+      padding: 16px 14px; font-family: Georgia, "Times New Roman", serif;
+      overflow-x: auto;
+    }
+    .gig-sheet .ls-line { margin-bottom: 16px; }
+    .gig-sheet .ls-label {
+      display: inline-block; font-family: system-ui, sans-serif;
+      font-size: .85rem; font-weight: 700;
+      border: 2px solid #222; border-radius: 10px; padding: 2px 10px; margin-bottom: 6px;
+    }
+    .gig-sheet .ls-measures { display: flex; flex-wrap: wrap; }
+    .gig-sheet .ls-measure {
+      position: relative; flex-basis: 0; min-width: 86px;
+      padding: 2px 10px 4px 6px; border-right: 2px solid #171717;
+    }
+    .gig-sheet .ls-measure.bar-double,
+    .gig-sheet .ls-measure.bar-end-start-repeat { border-right: 6px double #171717; }
+    .gig-sheet .ls-measure.bar-final { border-right: 10px double #171717; }
+    .gig-sheet .ls-measure.bar-start-repeat { border-left: 6px double #171717; padding-left: 14px; }
+    .gig-sheet .ls-measure.bar-end .ls-beats,
+    .gig-sheet .ls-measure.bar-end-start-repeat .ls-beats { padding-right: 10px; }
+    .gig-sheet .ls-annot {
+      min-height: 22px; display: flex; justify-content: space-between; align-items: flex-start;
+    }
+    .gig-sheet .ls-volta { font-size: .72rem; font-style: italic; color: #555; }
+    .gig-sheet .ls-time {
+      display: inline-flex; flex-direction: column; align-items: center;
+      line-height: 1; font-size: .68rem; font-weight: 700; color: #444;
+    }
+    .gig-sheet .ls-time-bar { width: 10px; height: 1px; background: #444; margin: 1px 0; }
+    .gig-sheet .ls-beats { display: flex; align-items: baseline; }
+    .gig-sheet .ls-beat {
+      flex: 1 1 0; min-height: 1.35em; text-align: center;
+      font-size: 1.35rem; white-space: nowrap;
+    }
+    .gig-sheet .ls-beat sup { font-size: .62em; }
+    .gig-sheet .ls-empty { color: transparent; }
+    .gig-sheet .ls-slash { color: #888; }
+    .gig-sheet .ls-dots {
+      position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+      width: 5px; height: 18px; pointer-events: none;
+      background-image:
+        radial-gradient(circle at 50% 0, #171717 2px, transparent 2.6px),
+        radial-gradient(circle at 50% 100%, #171717 2px, transparent 2.6px);
+      background-repeat: no-repeat;
+    }
+    .gig-sheet .track-table { border-collapse: collapse; margin: 14px 0; font-size: .9rem; }
+    .gig-sheet .track-table th, .gig-sheet .track-table td {
+      border: 1px solid #999; padding: 6px 8px; text-align: center;
+    }
+    .gig-sheet .track-images { margin: 12px 0; }
+    .gig-sheet .track-image { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
+    .gig-sheet .track-image img { max-width: 100%; height: auto; }
+    .gig-sheet .track-image-caption { font-weight: 700; }
+
     /* Modal sheet */
     body.modal-open { overflow: hidden; }
     .modal-backdrop {
@@ -417,6 +497,12 @@
       <div>
         <h1>spaph <span class="sub">Simple Portable Audio Plugin Host</span></h1>
       </div>
+      <label class="view-picker" x-show="!needsPairing">View
+        <select x-model="view" @change="setView()" aria-label="View">
+          <option value="host">Host management</option>
+          <option value="gig">Gig</option>
+        </select>
+      </label>
     </header>
 
     <!-- Pairing -->
@@ -431,7 +517,7 @@
     </section>
 
     <!-- Tabs -->
-    <nav class="tabs" aria-label="Main sections" x-show="!needsPairing">
+    <nav class="tabs" aria-label="Main sections" x-show="!needsPairing && view === 'host'">
       <button class="tab" :class="{ active: tab === 'parameters' }"
               @click="tab = 'parameters'">Parameters</button>
       <button class="tab" :class="{ active: tab === 'plugins' }"
@@ -442,8 +528,8 @@
               @click="tab = 'scene'">Scene</button>
     </nav>
 
-    <!-- Working area -->
-    <main x-show="!needsPairing">
+    <!-- Working area (Host management view) -->
+    <main x-show="!needsPairing && view === 'host'">
       <section class="panel" x-show="tab === 'parameters'">
         <div class="row" style="margin-top:0; justify-content:flex-end">
           <button class="btn" type="button" @click="loadDevices()">Refresh devices</button>
@@ -633,7 +719,7 @@
           <template x-for="sc in scenes" :key="sc.id">
             <div class="card" :class="{ active: status.scene?.id === sc.id }">
               <div class="title" x-text="sc.name"></div>
-              <div class="meta" x-text="sc.sessions.length + (sc.sessions.length === 1 ? ' session' : ' sessions')"></div>
+              <div class="meta" x-text="sc.entries.length + (sc.entries.length === 1 ? ' entry' : ' entries')"></div>
               <div class="row">
                 <button class="btn small primary" @click="startScene(sc)"
                         :disabled="loading || !!sc.error">Start</button>
@@ -644,6 +730,97 @@
             <strong>No scene found</strong>
             <span>Add <code>*.scene.json</code> manifests to <code>scene_dirs</code>.</span>
           </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Working area (Gig view) -->
+    <main x-show="!needsPairing && view === 'gig'">
+      <section class="panel">
+        <!-- Scene list -->
+        <div x-show="gig.screen === 'scenes'">
+          <p class="hint" style="margin-top:0">Choose a scene to start — its plugins are preloaded, then its songs are listed.</p>
+          <div class="cards" style="margin-top:0">
+            <template x-for="sc in scenes" :key="sc.id">
+              <div class="card row-card" :class="{ active: status.scene?.id === sc.id }">
+                <div class="card-main">
+                  <div class="title">
+                    <span x-text="sc.name"></span>
+                    <span class="badge ok" x-show="status.scene?.id === sc.id">active</span>
+                  </div>
+                  <div class="meta">
+                    <span x-show="sc.description" x-text="sc.description"></span>
+                    <span x-text="sc.entries.length + (sc.entries.length === 1 ? ' track' : ' tracks')"></span>
+                  </div>
+                  <div class="meta form-error" x-show="sc.error" x-text="sc.error"></div>
+                </div>
+                <div class="card-actions">
+                  <button class="btn small primary" @click="openScene(sc)"
+                          :disabled="loading || (!!sc.error && status.scene?.id !== sc.id)"
+                          x-text="status.scene?.id === sc.id ? 'Open' : 'Start'"></button>
+                </div>
+              </div>
+            </template>
+            <div class="empty-state" x-show="scenes.length === 0">
+              <strong>No scene found</strong>
+              <span>Add <code>*.scene.json</code> manifests to <code>scene_dirs</code>.</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Setlist -->
+        <div x-show="gig.screen === 'setlist'">
+          <div class="gig-head">
+            <button class="btn small" type="button" @click="gigBack()" aria-label="Back to scenes">&larr;</button>
+            <h2 x-text="gig.scene?.name || ''"></h2>
+            <span class="badge ok" x-show="status.scene && gig.scene && status.scene.id === gig.scene.id">active</span>
+          </div>
+          <div class="track-list">
+            <template x-for="(e, i) in (gig.scene?.entries || [])" :key="i">
+              <button type="button" class="track-row"
+                      :class="{ active: isActiveEntry(e) }"
+                      @click="openEntry(i)" :disabled="gig.busy || !!e.error">
+                <span class="track-number" :style="'background:' + statusColor(e.status)"
+                      x-text="i + 1"></span>
+                <span class="track-main">
+                  <span class="track-name" x-text="e.name || '—'"></span>
+                  <span class="track-notes" x-show="e.notes || e.error" x-text="e.error || e.notes"></span>
+                </span>
+                <span class="badge" x-show="e.sheet" title="Has a track sheet">sheet</span>
+                <span class="badge" x-show="!e.sheet && e.session_id" title="No track sheet">no sheet</span>
+              </button>
+            </template>
+            <div class="empty-state" x-show="gig.scene && gig.scene.entries.length === 0">
+              <strong>No tracks in this scene</strong>
+              <span>The scene manifest has an empty <code>entries</code> list.</span>
+            </div>
+          </div>
+          <p class="note" x-show="gig.busy">Loading…</p>
+        </div>
+
+        <!-- Track sheet -->
+        <div x-show="gig.screen === 'sheet'">
+          <div class="gig-head">
+            <button class="btn small" type="button" @click="gigBack()" aria-label="Back to setlist">&larr;</button>
+            <h2 x-text="gig.scene?.entries[gig.idx]?.name || ''"></h2>
+            <button class="btn small" type="button" @click="stepEntry(-1)"
+                    :disabled="gig.busy || gig.idx <= 0" aria-label="Previous track">&lsaquo;</button>
+            <button class="btn small" type="button" @click="stepEntry(1)"
+                    :disabled="gig.busy || !gig.scene || gig.idx >= gig.scene.entries.length - 1"
+                    aria-label="Next track">&rsaquo;</button>
+          </div>
+          <p class="hint" style="margin-bottom:8px"
+             x-show="gig.scene?.entries[gig.idx]?.notes"
+             x-text="gig.scene?.entries[gig.idx]?.notes"></p>
+          <template x-for="(w, wi) in gig.warnings" :key="wi">
+            <p class="note" x-text="'Note: ' + w"></p>
+          </template>
+          <div class="gig-sheet" x-show="gig.sheetHtml" x-html="gig.sheetHtml"></div>
+          <div class="empty-state" x-show="!gig.sheetHtml && !gig.busy">
+            <strong>No sheet for this track</strong>
+            <span x-text="gig.error || 'This entry has no track sheet; its session still loaded.'"></span>
+          </div>
+          <p class="note" x-show="gig.busy">Loading…</p>
         </div>
       </section>
     </main>

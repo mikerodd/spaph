@@ -167,7 +167,7 @@ async fn scripts_and_scenes_catalog_contract() {
     .unwrap();
     std::fs::write(
         dir.join("scenes").join("rehearsal.scene.json"),
-        r#"{"name":"Rehearsal","sessions":["sessions/warmup.spaph"]}"#,
+        r#"{"name":"Rehearsal","entries":["sessions/warmup.spaph"]}"#,
     )
     .unwrap();
     let _child = spawn_web(&dir, 18194).await;
@@ -214,8 +214,8 @@ async fn scripts_and_scenes_catalog_contract() {
         .unwrap();
     assert_eq!(v["data"].as_array().unwrap().len(), 1);
     assert_eq!(v["data"][0]["name"], "Rehearsal");
-    assert_eq!(v["data"][0]["sessions"][0]["name"], "Warmup");
-    assert_eq!(v["data"][0]["sessions"][0]["exists"], true);
+    assert_eq!(v["data"][0]["entries"][0]["name"], "Warmup");
+    assert_eq!(v["data"][0]["entries"][0]["session_exists"], true);
     let scene_id = v["data"][0]["id"].as_str().unwrap().to_string();
 
     let v: Value = client
@@ -1152,4 +1152,128 @@ async fn serves_web_client_static_files() {
     assert!(html.contains(">Session<"));
     assert!(html.contains(">Scene<"));
     assert!(html.contains("aria-label=\"Messages\""));
+    assert!(html.contains("Host management"));
+    assert!(html.contains("aria-label=\"View\""));
+}
+
+#[tokio::test]
+async fn gig_open_entry_loads_session_and_renders_sheet() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("gigopen");
+    write_config(&dir);
+    write_index(&dir);
+    std::fs::create_dir_all(dir.join("scenes").join("sessions")).unwrap();
+    std::fs::create_dir_all(dir.join("scenes").join("tracks")).unwrap();
+    std::fs::write(
+        dir.join("scenes").join("sessions").join("dummy.spaph"),
+        "# spaph: kind=session\n# spaph: name=Dummy\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scenes").join("tracks").join("song.json"),
+        r#"{"display":["leadsheet","split","structure"],
+            "leadsheet":[{"label":"Intro","chords":"|< A | % >|","voltas":"1.,_","beat":"4/4,_"}],
+            "structure":{"headers":["Intro"],"rows":[{"cells":["x"]}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scenes").join("gigtest.scene.json"),
+        r#"{"name":"GigTest","entries":[
+            {"session":"sessions/dummy.spaph","sheet":"tracks/song.json",
+             "notes":"Artist | 100 BPM","status":"Rehearsed"},
+            {"sheet":"tracks/song.json","name":"Chart only"}
+        ]}"#,
+    )
+    .unwrap();
+    let _child = spawn_web(&dir, 18231).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18231/api/v1";
+
+    let v: Value = client
+        .get(format!("{base}/scenes"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let scene = &v["data"][0];
+    assert_eq!(scene["name"], "GigTest");
+    assert_eq!(scene["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(scene["entries"][0]["name"], "Dummy");
+    assert_eq!(scene["entries"][0]["status"], "Rehearsed");
+    assert_eq!(scene["entries"][0]["sheet"], true);
+    assert_eq!(scene["entries"][0]["session_exists"], true);
+    assert_eq!(scene["entries"][1]["name"], "Chart only");
+    assert!(scene["entries"][1]["session_id"].is_null());
+    let scene_id = scene["id"].as_str().unwrap().to_string();
+
+    // Out-of-range entry and unknown scene are 404s.
+    let res = client
+        .post(format!("{base}/scenes/{scene_id}/entries/9/open"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 404);
+    let res = client
+        .post(format!("{base}/scenes/nope/entries/0/open"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 404);
+
+    // Start the scene (preloads nothing: the dummy session has no plugins).
+    let v: Value = client
+        .post(format!("{base}/scenes/{scene_id}/start"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["data"]["scene"]["name"], "GigTest");
+
+    // Entry 0: session loads and the sheet renders (split -> warning).
+    let v: Value = client
+        .post(format!("{base}/scenes/{scene_id}/entries/0/open"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["data"]["session_error"].is_null(), "{v}");
+    assert!(v["data"]["sheet_error"].is_null(), "{v}");
+    let html = v["data"]["sheet"]["html"].as_str().unwrap();
+    assert!(html.contains("ls-line"), "{html}");
+    assert!(html.contains("ls-label"), "{html}");
+    assert!(html.contains("track-table"), "{html}");
+    assert!(
+        v["data"]["sheet"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("split block is not supported"))
+    );
+    assert_eq!(v["data"]["status"]["session"]["name"], "Dummy");
+
+    // Entry 1: sheet-only; no session touched, still renders.
+    let v: Value = client
+        .post(format!("{base}/scenes/{scene_id}/entries/1/open"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["data"]["session_error"].is_null());
+    assert!(
+        v["data"]["sheet"]["html"]
+            .as_str()
+            .unwrap()
+            .contains("ls-line")
+    );
 }

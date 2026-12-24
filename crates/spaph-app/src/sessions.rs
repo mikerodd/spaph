@@ -39,7 +39,7 @@ fn build(
         );
     }
     for scene in &scenes {
-        for session in &scene.sessions {
+        for session in scene.sessions() {
             let entry = entries
                 .entry(session.id.clone())
                 .or_insert_with(|| SessionEntry {
@@ -107,7 +107,7 @@ pub fn session_by_id(id: &str) -> Option<SessionEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenes::SessionInfo;
+    use crate::scenes::{SceneEntry, SessionInfo};
     use spaph_config::ScriptKind;
 
     fn script(id: &str, name: &str, path: &str, kind: ScriptKind) -> ScriptInfo {
@@ -131,6 +131,13 @@ mod tests {
         }
     }
 
+    fn scene_entry(session: SessionInfo) -> SceneEntry {
+        SceneEntry {
+            session: Some(session),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn catalog_merges_scripts_and_scenes() {
         let scripts = vec![
@@ -143,9 +150,14 @@ mod tests {
             name: "The Spokes".into(),
             description: None,
             path: PathBuf::from("/m/the-spokes.scene.json"),
-            sessions: vec![
-                scene_session("b", "Warmup", "/m/warmup.spaph", true),
-                scene_session("c", "Set 1", "/m/set1.spaph", true),
+            entries: vec![
+                scene_entry(scene_session("b", "Warmup", "/m/warmup.spaph", true)),
+                scene_entry(scene_session("c", "Set 1", "/m/set1.spaph", true)),
+                // Sheet-only entries contribute no session to the catalog.
+                SceneEntry {
+                    sheet: None,
+                    ..Default::default()
+                },
             ],
             error: None,
         }];
@@ -169,7 +181,12 @@ mod tests {
             name: "The Spokes".into(),
             description: None,
             path: PathBuf::from("/m/the-spokes.scene.json"),
-            sessions: vec![scene_session("b", "Warmup", "/m/warmup.spaph", true)],
+            entries: vec![scene_entry(scene_session(
+                "b",
+                "Warmup",
+                "/m/warmup.spaph",
+                true,
+            ))],
             error: None,
         }];
         let active = vec![PathBuf::from("/m/warmup.spaph")];
@@ -185,7 +202,12 @@ mod tests {
             name: "Broken".into(),
             description: None,
             path: PathBuf::from("/m/broken.scene.json"),
-            sessions: vec![scene_session("x", "Gone", "/m/gone.spaph", false)],
+            entries: vec![scene_entry(scene_session(
+                "x",
+                "Gone",
+                "/m/gone.spaph",
+                false,
+            ))],
             error: None,
         }];
         let out = build(Vec::new(), scenes, None);

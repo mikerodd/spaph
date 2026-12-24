@@ -1075,7 +1075,7 @@ fn scene_start_and_end_reset_midi_transpose() {
     std::fs::create_dir_all(&sess_dir).unwrap();
     std::fs::write(sess_dir.join("session.spaph"), "# no plugins\n").unwrap();
     let manifest = dir.join("scene.json");
-    std::fs::write(&manifest, r#"{"name":"test","sessions":["sess"]}"#).unwrap();
+    std::fs::write(&manifest, r#"{"name":"test","entries":["sess"]}"#).unwrap();
     std::fs::write(
         dir.join("s.spaph"),
         format!(
@@ -1124,7 +1124,7 @@ fn scene_start_unloads_plugins_left_by_session_load() {
     )
     .unwrap();
     let manifest = dir.join("scene.json");
-    std::fs::write(&manifest, r#"{"name":"test","sessions":["sess"]}"#).unwrap();
+    std::fs::write(&manifest, r#"{"name":"test","entries":["sess"]}"#).unwrap();
     std::fs::write(
         dir.join("s.spaph"),
         format!(

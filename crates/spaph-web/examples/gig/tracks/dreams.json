@@ -1,0 +1,58 @@
+{
+    "display": [
+	"leadsheet",
+	"split",
+	"structure",
+	"html",
+	"images"
+    ],
+    "leadsheet": [
+	{
+	    "label": "Intro / Pre Verse",
+	    "chords": "|< Fmaj7 | G6  >|",
+	    "voltas": ",1-4",
+	    "beat":"4/4"
+	},
+	{
+	    "label": "Verse",
+	    "chords": "|< Fmaj7 | G6  >|",
+	    "voltas": ",1-14"
+	},
+	{
+	    "label": "Chorus",
+ 	    "chords": "|< Fmaj7 | G6  >|",
+	    "voltas": ",1-8"
+	},
+	{
+	    "label": "Bridge",
+	    "chords": "| Fmaj7 | G6 | G6 | F | A- | G6 | % | F |"
+	},
+	{
+	    "label": "Ending",
+ 	    "chords": "|< Fmaj7 | G6  >|",
+	    "voltas": ",1-3"
+	}
+
+	
+    ],
+    "structure": {
+	"headers":  [ "Intro","Verse", "Chorus","Bridge", "Verse","Chorus x2","Ending" ],
+	"rows": [
+	    {"cells":[ 1    ,1       ,1       ,1        , 1    , 1           ,1        ]},
+	    {"cells":[ 0    ,0       ,"riff1" ,0        , 0     , "riff1"    ,0        ]}
+	    
+	]
+    },
+    "html": {
+	"text":"<b>Chorus 1</b> : 'And what you had / And what you lost</br>"
+	
+    },
+    "images": [
+	{
+            "caption": "riff1",
+	    "source": "imgs/dreams-riff1.svg"
+	}
+	
+    ]
+}
+
