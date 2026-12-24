@@ -283,9 +283,14 @@ pub fn scan_scenes(dirs: &[PathBuf]) -> Vec<SceneInfo> {
 
 /// All scenes from the configured `scene_dirs`.
 pub fn scene_catalog() -> Vec<SceneInfo> {
-    let dirs = config()
+    let dirs: Vec<PathBuf> = config()
         .read()
-        .map(|cfg| cfg.scene_dirs.clone())
+        .map(|cfg| {
+            cfg.scene_dirs
+                .iter()
+                .map(|d| crate::catalog::resolve_scan_dir(d))
+                .collect::<Vec<PathBuf>>()
+        })
         .unwrap_or_default();
     scan_scenes(&dirs)
 }

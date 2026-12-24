@@ -1277,3 +1277,126 @@ async fn gig_open_entry_loads_session_and_renders_sheet() {
             .contains("ls-line")
     );
 }
+
+/// Regression test: relative `scene_dirs` (the usual Windows config shape)
+/// must keep resolving after a scene has started. Catalog scans anchor to
+/// the startup working directory, never the process CWD, which a loaded
+/// plugin may have changed — with CWD-relative scans the scene list came
+/// back empty after start and entry opens failed with "unknown scene id".
+#[tokio::test]
+async fn gig_relative_scene_dirs_keep_working_after_start() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("gigrel");
+    write_index(&dir);
+    let cfg = json!({
+        "plugin_dirs": [],
+        "script_dirs": ["scripts"],
+        "scene_dirs": ["scenes"],
+        "preset_dirs": [],
+        "defaults": {"audio_output": null}
+    });
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    std::fs::write(
+        dir.join("config").join("settings.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("scenes").join("sessions")).unwrap();
+    std::fs::create_dir_all(dir.join("scenes").join("tracks")).unwrap();
+    std::fs::write(
+        dir.join("scenes").join("sessions").join("dummy.spaph"),
+        "# spaph: kind=session\n# spaph: name=Dummy\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scenes").join("tracks").join("song.json"),
+        r#"{"display":["leadsheet"],"leadsheet":[{"label":"Intro","chords":"| A |"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scenes").join("gigtest.scene.json"),
+        r#"{"name":"GigRel","entries":[
+            {"session":"sessions/dummy.spaph","sheet":"tracks/song.json"}
+        ]}"#,
+    )
+    .unwrap();
+
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_spaph"));
+    cmd.current_dir(&dir)
+        .arg("--config")
+        .arg(dir.join("config").join("settings.json"))
+        .arg("--working-dir")
+        .arg(&dir)
+        .arg("--web")
+        .arg("--web-port")
+        .arg("18247")
+        .arg("--osc-port")
+        .arg("19247")
+        .env("SPAPH_WEB_DIR", web_dir())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _child = ChildGuard(cmd.spawn().unwrap());
+    let mut up = false;
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", 18247)).is_ok() {
+            up = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(up, "web server did not start on port 18247");
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18247/api/v1";
+
+    let v: Value = client
+        .get(format!("{base}/scenes"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"].as_array().unwrap().len(), 1, "{v}");
+    let scene_id = v["data"][0]["id"].as_str().unwrap().to_string();
+
+    let v: Value = client
+        .post(format!("{base}/scenes/{scene_id}/start"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+
+    // The scene must still be listed (same id) after starting.
+    let v: Value = client
+        .get(format!("{base}/scenes"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["data"][0]["id"], scene_id, "{v}");
+
+    // And opening its entry must still resolve it.
+    let v: Value = client
+        .post(format!("{base}/scenes/{scene_id}/entries/0/open"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["data"]["session_error"].is_null(), "{v}");
+    assert!(
+        v["data"]["sheet"]["html"]
+            .as_str()
+            .unwrap()
+            .contains("ls-line")
+    );
+}

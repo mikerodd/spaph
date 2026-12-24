@@ -1,6 +1,6 @@
 //! Plugin index, favorites, and persisted defaults shared by the CLI and web API.
 
-use crate::{AppError, AppResult, config, config_path, plugin_index_path, state_dir};
+use crate::{AppError, AppResult, config, config_path, plugin_index_path, state_dir, working_dir};
 use std::path::{Path, PathBuf};
 
 /// Stable, deterministic opaque id for a string. Not a security mechanism.
@@ -11,6 +11,22 @@ pub fn opaque_id(seed: &str) -> String {
         h = h.wrapping_mul(0x100000001b3);
     }
     format!("{:016x}", h)
+}
+
+/// Resolve a configured scan directory (plugin/scene dirs). Relative
+/// entries anchor to the startup working directory, never the process CWD
+/// — a loaded plugin may have changed it (same rule as script/preset dirs).
+pub(crate) fn resolve_scan_dir(dir: &Path) -> PathBuf {
+    resolve_scan_dir_with(working_dir().map(|p| p.as_path()), dir)
+}
+
+fn resolve_scan_dir_with(base: Option<&Path>, dir: &Path) -> PathBuf {
+    let dir = spaph_config::expand_home(dir);
+    if dir.is_absolute() {
+        dir
+    } else {
+        base.map(|b| b.join(&dir)).unwrap_or(dir)
+    }
 }
 
 /// Opaque id of a plugin identity (`path` + class id).
@@ -198,7 +214,7 @@ pub fn scan_plugins() -> AppResult<ScanReport> {
     }
     let mut entries = Vec::new();
     for root in &cfg.plugin_dirs {
-        let root = spaph_config::expand_home(root);
+        let root = resolve_scan_dir(root);
         if !root.exists() {
             continue;
         }
@@ -428,6 +444,28 @@ mod tests {
         assert!(names.contains(&"Legacy".to_string()), "{names:?}");
         // A bundle is not descended into.
         assert!(!names.contains(&"Inner".to_string()), "{names:?}");
+    }
+
+    #[test]
+    fn resolve_scan_dir_anchors_relative_to_working_dir_not_cwd() {
+        let base = Path::new("/work");
+        // Absolute dirs pass through untouched.
+        assert_eq!(
+            resolve_scan_dir_with(Some(base), Path::new("/abs/scenes")),
+            PathBuf::from("/abs/scenes")
+        );
+        // Relative dirs anchor to the startup working directory; this is
+        // what keeps catalog scans working after a plugin changes the
+        // process CWD (regression: relative scene_dirs vanished mid-gig).
+        assert_eq!(
+            resolve_scan_dir_with(Some(base), Path::new("scenes/temposcene")),
+            PathBuf::from("/work/scenes/temposcene")
+        );
+        // Without a working dir, relative dirs are left as-is.
+        assert_eq!(
+            resolve_scan_dir_with(None, Path::new("scenes")),
+            PathBuf::from("scenes")
+        );
     }
 
     #[test]
