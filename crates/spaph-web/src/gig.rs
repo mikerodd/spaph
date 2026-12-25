@@ -140,19 +140,50 @@ impl BarKind {
         })
     }
 
+    /// Class for the barline at the END of a measure (its right border).
     fn css(self) -> &'static str {
         match self {
-            Self::Single => "bar-single",
+            Self::Single | Self::StartRepeat => "bar-single",
             Self::Double => "bar-double",
             Self::Final => "bar-final",
             Self::End => "bar-end",
-            Self::StartRepeat => "bar-start-repeat",
             Self::EndStartRepeat => "bar-end-start-repeat",
+        }
+    }
+
+    /// Class for a barline drawn as the LEFT border of the following
+    /// measure: the previous measure's end bar, relocated so a time
+    /// signature can sit before it (`… 2/4 | A …`).
+    fn left_css(self) -> &'static str {
+        match self {
+            Self::Single | Self::StartRepeat => "start-single",
+            Self::Double => "start-double",
+            Self::Final => "start-final",
+            Self::End => "start-end",
+            Self::EndStartRepeat => "start-end-start-repeat",
+        }
+    }
+
+    /// Class for the barline at the START of a line (first measure's left
+    /// border). Every line gets one, including a plain single bar.
+    fn start_css(self) -> &'static str {
+        match self {
+            Self::Single => "start-single",
+            Self::Double => "start-double",
+            Self::Final => "start-final",
+            Self::End => "start-end",
+            Self::StartRepeat => "start-start-repeat",
+            Self::EndStartRepeat => "start-end-start-repeat",
         }
     }
 
     fn has_repeat_dots(self) -> bool {
         matches!(self, Self::End | Self::EndStartRepeat)
+    }
+
+    /// Repeat dots just inside the barline, on the start side (`|:`).
+    fn has_start_dots(self) -> bool {
+        matches!(self, Self::StartRepeat | Self::EndStartRepeat)
     }
 }
 
@@ -351,26 +382,40 @@ fn render_leadsheet(data: &Value, warnings: &mut Vec<String>) -> String {
         }
         out.push_str("<div class=\"ls-measures\">");
         for (i, measure) in parsed.measures.iter().enumerate() {
-            let mut classes = format!("ls-measure {}", measure.end_bar.css());
-            if i == 0 && parsed.start_bar != measure.end_bar {
-                classes.push_str(&format!(" {}", parsed.start_bar.css()));
+            // Barlines are left borders: each body opens with the barline
+            // that precedes it (the start bar, or the previous measure's
+            // end bar), so the time signature sits before that barline.
+            // Only the last measure draws its end bar as a right border.
+            let mut classes = String::from("ls-body");
+            if i == 0 {
+                classes.push_str(&format!(" {}", parsed.start_bar.start_css()));
+            } else {
+                classes.push_str(&format!(" {}", parsed.measures[i - 1].end_bar.left_css()));
+            }
+            if i + 1 == parsed.measures.len() {
+                classes.push_str(&format!(" {}", measure.end_bar.css()));
             }
             // Beat columns are proportional: a measure grows with its beat
             // count and each beat gets an equal share, so beat index aligns
             // across the whole line.
             let grow = measure.beats.len().max(1);
             out.push_str(&format!(
-                "<div class=\"{classes}\" style=\"flex-grow:{grow}\">"
+                "<div class=\"ls-measure\" style=\"flex-grow:{grow}\">"
             ));
-            out.push_str("<div class=\"ls-annot\">");
+            // The time signature belongs on the LEFT of the barline
+            // (`4/4 |:`), vertically centered against the measure: it sits
+            // outside the bordered body, before it.
+            if !measure.beat_label.is_empty() {
+                out.push_str(&time_fraction_html(&measure.beat_label));
+            }
+            out.push_str(&format!(
+                "<div class=\"{classes}\"><div class=\"ls-annot\">"
+            ));
             if !measure.volta.is_empty() {
                 out.push_str(&format!(
                     "<span class=\"ls-volta\">{}</span>",
                     escape(&measure.volta)
                 ));
-            }
-            if !measure.beat_label.is_empty() {
-                out.push_str(&time_fraction_html(&measure.beat_label));
             }
             out.push_str("</div><div class=\"ls-beats\">");
             if measure.beats.is_empty() {
@@ -381,10 +426,16 @@ fn render_leadsheet(data: &Value, warnings: &mut Vec<String>) -> String {
                 }
             }
             out.push_str("</div>");
+            // Bottom spacer mirroring the volta row's height, so the chord
+            // row stays vertically centered inside the barlines.
+            out.push_str("<div class=\"ls-annot ls-annot-bottom\" aria-hidden=\"true\"></div>");
+            if i == 0 && parsed.start_bar.has_start_dots() {
+                out.push_str("<span class=\"ls-dots ls-dots-start\" aria-hidden=\"true\"></span>");
+            }
             if measure.end_bar.has_repeat_dots() {
                 out.push_str("<span class=\"ls-dots\" aria-hidden=\"true\"></span>");
             }
-            out.push_str("</div>");
+            out.push_str("</div></div>");
             let _ = index;
         }
         out.push_str("</div></div>");
@@ -693,6 +744,57 @@ mod tests {
         assert!(html.contains("flex-grow:1"), "{html}");
         assert!(html.contains("ls-volta"), "{html}");
         assert!(html.contains("ls-time-num"), "{html}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_start_bar_repeat_dots_and_time_position() {
+        let dir = temp_dir("startbar");
+        let sheet = dir.join("song.json");
+        std::fs::write(
+            &sheet,
+            r#"{"display":["leadsheet"],"leadsheet":[
+                {"label":"Intro","chords":"|< NC >| A |","voltas":"1.,_","beat":"4/4,_"},
+                {"label":"Verse","chords":"| A | B |"}]}"#,
+        )
+        .unwrap();
+        let html = render_sheet(&sheet).unwrap().html;
+        // Repeat start is a single bar + start dots, not a double bar.
+        assert!(html.contains("start-start-repeat"), "{html}");
+        assert!(html.contains("ls-dots-start"), "{html}");
+        assert!(!html.contains("bar-start-repeat"), "{html}");
+        // Every line gets an opening bar, even a plain single one.
+        assert!(html.contains("start-single"), "{html}");
+        // The time signature sits left of the barline (`4/4 |:`), before
+        // the bordered body; the volta row is inside the body, above the
+        // beats, with a matching spacer row below them.
+        let time_pos = html.find("ls-time\"").unwrap();
+        let body_pos = html.find("ls-body").unwrap();
+        let volta_pos = html.find("ls-volta").unwrap();
+        assert!(time_pos < body_pos && body_pos < volta_pos, "{html}");
+        assert!(html.contains("ls-annot-bottom"), "{html}");
+
+        // Mid-line time change: `… A 2/4 | B …` — the time signature sits
+        // after the previous beats but before the shared barline, which is
+        // the following body's left border; only the last body draws a
+        // right border.
+        let sheet2 = dir.join("song2.json");
+        std::fs::write(
+            &sheet2,
+            r#"{"display":["leadsheet"],"leadsheet":[
+                {"label":"Solo","chords":"| NC | A |","beat":"2/4,4/4"}]}"#,
+        )
+        .unwrap();
+        let html = render_sheet(&sheet2).unwrap().html;
+        let first_beat = html.find("ls-beat").unwrap();
+        let first_time = html.find("ls-time\"").unwrap();
+        let second_time = html[first_time + 1..].find("ls-time\"").unwrap() + first_time + 1;
+        let shared_bar = html[second_time..].find("start-single").unwrap() + second_time;
+        assert!(
+            first_beat < second_time && second_time < shared_bar,
+            "{html}"
+        );
+        assert_eq!(html.matches("bar-single").count(), 1, "{html}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

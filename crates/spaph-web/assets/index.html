@@ -267,57 +267,77 @@
     .track-notes { color: var(--muted); font-size: .78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .track-row .badge { flex: none; }
 
-    /* Gig view: track sheet (light paper inside the dark shell) */
+    /* Gig view: track sheet (same dark panel look as the other tabs,
+       chords in the live-session jazz font) */
+    @font-face {
+      font-family: "MuseJazzText";
+      src: url(/vendor/fonts/MuseJazzText.otf) format("opentype");
+      font-display: swap;
+    }
     .gig-sheet {
-      background: #f7f3e8; color: #171717; border-radius: 12px;
-      padding: 16px 14px; font-family: Georgia, "Times New Roman", serif;
+      background: linear-gradient(180deg, var(--panel-2), var(--panel));
+      color: var(--text); border: 1px solid var(--line); border-radius: 12px;
+      padding: 16px 14px; font-family: "MuseJazzText", cursive;
       overflow-x: auto;
     }
     .gig-sheet .ls-line { margin-bottom: 16px; }
     .gig-sheet .ls-label {
-      display: inline-block; font-family: system-ui, sans-serif;
-      font-size: .85rem; font-weight: 700;
-      border: 2px solid #222; border-radius: 10px; padding: 2px 10px; margin-bottom: 6px;
+      display: inline-block;
+      font-size: 1rem; font-weight: 700;
+      border: 2px solid var(--text); border-radius: 10px; padding: 2px 10px; margin-bottom: 6px;
     }
     .gig-sheet .ls-measures { display: flex; flex-wrap: wrap; }
-    .gig-sheet .ls-measure {
-      position: relative; flex-basis: 0; min-width: 86px;
-      padding: 2px 10px 4px 6px; border-right: 2px solid #171717;
+    .gig-sheet .ls-measure { display: flex; flex-basis: 0; min-width: 86px; }
+    .gig-sheet .ls-body {
+      position: relative; flex: 1 1 auto; min-width: 0;
+      padding: 2px 10px 4px 6px;
     }
-    .gig-sheet .ls-measure.bar-double,
-    .gig-sheet .ls-measure.bar-end-start-repeat { border-right: 6px double #171717; }
-    .gig-sheet .ls-measure.bar-final { border-right: 10px double #171717; }
-    .gig-sheet .ls-measure.bar-start-repeat { border-left: 6px double #171717; padding-left: 14px; }
-    .gig-sheet .ls-measure.bar-end .ls-beats,
-    .gig-sheet .ls-measure.bar-end-start-repeat .ls-beats { padding-right: 10px; }
+    /* End barline: only the last measure body of a line carries it */
+    .gig-sheet .ls-body.bar-single,
+    .gig-sheet .ls-body.bar-end { border-right: 2px solid var(--text); }
+    .gig-sheet .ls-body.bar-double,
+    .gig-sheet .ls-body.bar-end-start-repeat { border-right: 6px double var(--text); }
+    .gig-sheet .ls-body.bar-final { border-right: 10px double var(--text); }
+    /* Left barline of a measure body: the line's start bar, or the
+       previous measure's end bar (so time signatures sit before it) */
+    .gig-sheet .ls-body.start-single,
+    .gig-sheet .ls-body.start-end { border-left: 2px solid var(--text); }
+    .gig-sheet .ls-body.start-start-repeat { border-left: 2px solid var(--text); padding-left: 14px; }
+    .gig-sheet .ls-body.start-double,
+    .gig-sheet .ls-body.start-end-start-repeat { border-left: 6px double var(--text); padding-left: 16px; }
+    .gig-sheet .ls-body.start-final { border-left: 10px double var(--text); padding-left: 18px; }
+    .gig-sheet .ls-body.bar-end .ls-beats,
+    .gig-sheet .ls-body.bar-end-start-repeat .ls-beats { padding-right: 10px; }
     .gig-sheet .ls-annot {
-      min-height: 22px; display: flex; justify-content: space-between; align-items: flex-start;
+      min-height: 18px; display: flex; align-items: flex-start;
     }
-    .gig-sheet .ls-volta { font-size: .72rem; font-style: italic; color: #555; }
+    .gig-sheet .ls-volta { font-size: .8rem; font-style: italic; color: var(--muted); }
     .gig-sheet .ls-time {
       display: inline-flex; flex-direction: column; align-items: center;
-      line-height: 1; font-size: .68rem; font-weight: 700; color: #444;
+      align-self: center; flex: none; margin-right: 6px;
+      line-height: 1; font-size: .75rem; font-weight: 700; color: var(--muted);
     }
-    .gig-sheet .ls-time-bar { width: 10px; height: 1px; background: #444; margin: 1px 0; }
+    .gig-sheet .ls-time-bar { width: 10px; height: 1px; background: var(--muted); margin: 1px 0; }
     .gig-sheet .ls-beats { display: flex; align-items: baseline; }
     .gig-sheet .ls-beat {
       flex: 1 1 0; min-height: 1.35em; text-align: center;
-      font-size: 1.35rem; white-space: nowrap;
+      font-size: 1.5rem; white-space: nowrap;
     }
     .gig-sheet .ls-beat sup { font-size: .62em; }
     .gig-sheet .ls-empty { color: transparent; }
-    .gig-sheet .ls-slash { color: #888; }
+    .gig-sheet .ls-slash { color: var(--muted); }
     .gig-sheet .ls-dots {
       position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
       width: 5px; height: 18px; pointer-events: none;
       background-image:
-        radial-gradient(circle at 50% 0, #171717 2px, transparent 2.6px),
-        radial-gradient(circle at 50% 100%, #171717 2px, transparent 2.6px);
+        radial-gradient(circle at 50% 0, var(--text) 2px, transparent 2.6px),
+        radial-gradient(circle at 50% 100%, var(--text) 2px, transparent 2.6px);
       background-repeat: no-repeat;
     }
-    .gig-sheet .track-table { border-collapse: collapse; margin: 14px 0; font-size: .9rem; }
+    .gig-sheet .ls-dots.ls-dots-start { left: 7px; right: auto; }
+    .gig-sheet .track-table { border-collapse: collapse; margin: 14px 0; font-size: 1rem; }
     .gig-sheet .track-table th, .gig-sheet .track-table td {
-      border: 1px solid #999; padding: 6px 8px; text-align: center;
+      border: 1px solid var(--line); padding: 6px 8px; text-align: center;
     }
     .gig-sheet .track-images { margin: 12px 0; }
     .gig-sheet .track-image { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
