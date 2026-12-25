@@ -776,8 +776,6 @@ function shellApp() {
           this.vnc.connected = true;
           this.vnc.connecting = false;
           this.notify('ok', 'VNC connected');
-          // Recapture Display's fit scale now that negotiation set it.
-          this._vncBaseScale = null;
           this._applyVncTransform();
         });
         let authFailed = false;
@@ -786,7 +784,6 @@ function shellApp() {
           this.vnc.connected = false;
           this.vnc.connecting = false;
           this._rfb = null;
-          this._vncBaseScale = null;
           // A preceding securityfailure already reported the precise
           // reason; don't mask it with the generic message.
           if (!authFailed) {
@@ -835,12 +832,15 @@ function shellApp() {
       // noVNC maps pointer coordinates via clientToElement (visual pixels,
       // i.e. including our CSS transform) divided by Display._scale. Sync
       // _scale with the transform so taps land where the finger pointed:
-      // _scale = fitScale * zoom. (Private field, but the client is
-      // vendored at a pinned version; scale getter is public.)
+      // _scale = fitScale * zoom, with fitScale computed fresh from the
+      // framebuffer/screen sizes (capturing display.scale at connect time
+      // is unreliable: noVNC may not have autoscaled yet).
+      // (Private field, but the client is vendored at a pinned version.)
       const disp = this._rfb?._display;
-      if (disp && g) {
-        if (this._vncBaseScale == null) this._vncBaseScale = disp.scale;
-        disp._scale = this._vncBaseScale * g.scale;
+      const screen = document.getElementById('vnc-screen');
+      if (disp && g && screen && disp.width > 0 && disp.height > 0) {
+        const fit = Math.min(screen.clientWidth / disp.width, screen.clientHeight / disp.height);
+        disp._scale = fit * g.scale;
       }
     },
     _clampVncTransform() {
@@ -988,7 +988,6 @@ function shellApp() {
       // transform (registered after noVNC's own resize handler).
       window.addEventListener('resize', () => {
         if (this._rfb) {
-          this._vncBaseScale = null;
           this.resetVncView();
         }
       });
