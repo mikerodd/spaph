@@ -1645,3 +1645,119 @@ async fn vnc_proxy_survives_bulk_flood() {
         tokio_tungstenite::tungstenite::Message::Binary(b"after-flood".to_vec().into())
     );
 }
+
+/// In scene mode, DELETE /plugins/{id} parks the instance in the pool
+/// (like console `plugin unload`), so the session can load it again.
+#[tokio::test]
+async fn web_unload_parks_in_scene_mode() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("scenepark");
+    write_config(&dir);
+    write_index(&dir);
+    std::fs::create_dir_all(dir.join("scenes").join("sessions").join("s1")).unwrap();
+    std::fs::write(
+        dir.join("scenes")
+            .join("sessions")
+            .join("s1")
+            .join("session.spaph"),
+        format!("plugin unload all\nplugin load \"{plugin}\" as tone\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scenes").join("test.scene.json"),
+        r#"{"name":"ParkTest","entries":["sessions/s1"]}"#,
+    )
+    .unwrap();
+    let _child = spawn_web(&dir, 18281).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18281/api/v1";
+
+    let v: Value = client
+        .get(format!("{base}/scenes"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let scene_id = v["data"][0]["id"].as_str().unwrap().to_string();
+    let v: Value = client
+        .post(format!("{base}/scenes/{scene_id}/start"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+
+    let v: Value = client
+        .get(format!("{base}/sessions"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let session = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["scenes"] == json!(["ParkTest"]))
+        .expect("scene session listed");
+    let session_id = session["id"].as_str().unwrap().to_string();
+
+    let v: Value = client
+        .post(format!("{base}/sessions/{session_id}/load"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+
+    let v: Value = client
+        .get(format!("{base}/plugins/loaded"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tone = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["alias"] == "tone")
+        .expect("tone loaded");
+    let tone_id = tone["id"].as_u64().unwrap();
+
+    // Unload in scene mode parks instead of destroying.
+    let v: Value = client
+        .delete(format!("{base}/plugins/{tone_id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["data"]["pooled"], true, "{v}");
+
+    // The parked instance can be loaded again by the same session.
+    let v: Value = client
+        .post(format!("{base}/sessions/{session_id}/load"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+}

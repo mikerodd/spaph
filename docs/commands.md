@@ -49,7 +49,7 @@ prompt, in scripts (`*.spaph`), and over OSC (`/spaph/command`).
 | `plugin fav remove <name-or-path>` | Remove a plugin from favorites. |
 | `plugin connect <src> <dst>` | Feed plugin `<src>` output into plugin `<dst>` audio input. |
 | `plugin disconnect <dst>` | Remove the audio input link of plugin `<dst>`. |
-| `plugin unload <id\|all>` | Unload a plugin, or all plugins. |
+| `plugin unload <id\|all>` | Unload a plugin, or all plugins. In scene mode, unload moves plugins to the pool (instances survive for later sessions); outside scene mode it destroys them. |
 | `plugin show <id>` | Open the plugin editor window. |
 | `plugin hide <id>` | Close the plugin editor window. |
 | `plugin gain <id> <level>` | Set host-side output gain for a plugin. |

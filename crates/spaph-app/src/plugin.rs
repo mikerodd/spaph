@@ -280,7 +280,8 @@ pub struct LoadedPluginInfo {
     pub num_inputs: u32,
     pub num_outputs: u32,
     pub num_params: usize,
-    /// True when the instance came from the scene pool (no editor is opened).
+    /// True when the instance came from the scene pool. Informational
+    /// only: loading behaves the same as a fresh load (metadata, editor).
     pub from_pool: bool,
     pub editor: EditorAction,
 }
@@ -303,21 +304,30 @@ pub fn load_plugin(
             SpaphError::Plugin(format!("no pooled plugin for {}", path.display()))
         })?;
         mgr.arm(id, alias)?;
+        let summary = mgr.list().into_iter().find(|s| s.id == id);
         let instance = mgr.get_instance(id);
         drop(mgr);
         if let Some(inst) = instance {
             let _ = inst.lock().unwrap().activate();
         }
+        // A pool pop is just a faster load of an existing instance: report
+        // the same metadata and open the editor, exactly like a fresh load.
         return Ok(LoadedPluginInfo {
             id,
-            name: String::new(),
-            vendor: String::new(),
-            format: PluginFormat::Vst2,
-            num_inputs: 0,
-            num_outputs: 0,
-            num_params: 0,
+            name: summary.as_ref().map(|s| s.name.clone()).unwrap_or_default(),
+            vendor: summary
+                .as_ref()
+                .map(|s| s.vendor.clone())
+                .unwrap_or_default(),
+            format: summary
+                .as_ref()
+                .map(|s| s.format)
+                .unwrap_or(PluginFormat::Vst2),
+            num_inputs: summary.as_ref().map(|s| s.num_inputs).unwrap_or(0),
+            num_outputs: summary.as_ref().map(|s| s.num_outputs).unwrap_or(0),
+            num_params: summary.map(|s| s.num_params).unwrap_or(0),
             from_pool: true,
-            editor: EditorAction::None,
+            editor: EditorAction::Open(id),
         });
     }
 

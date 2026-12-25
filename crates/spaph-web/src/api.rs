@@ -257,16 +257,30 @@ async fn unload_plugin(Path(id): Path<u32>) -> impl IntoResponse {
     // detach it from the audio graph, drop its links, and then remove it. This also
     // closes its editor on the console thread that owns the window.
     match on_console(move || {
-        crate::console().close_editor(id);
-        spaph_app::unload_plugin(id)?;
-        Ok(())
+        if !spaph_app::has_plugin(id) {
+            return Err(spaph_app::AppError::not_found(format!(
+                "unknown plugin id: {id}"
+            )));
+        }
+        // Mirror console `plugin unload`: in scene mode the instance is
+        // parked in the pool, not destroyed.
+        let pooled = if spaph_app::scene().is_active() {
+            let parked = spaph_app::move_to_pool(id);
+            crate::console().close_editor(id);
+            parked
+        } else {
+            crate::console().close_editor(id);
+            spaph_app::unload_plugin(id)?;
+            false
+        };
+        Ok(pooled)
     })
     .await
     {
-        Ok(()) => {
+        Ok(pooled) => {
             events::plugin_unloaded(id);
             events::status_changed(status_json());
-            ok(json!({"id": id, "unloaded": true}))
+            ok(json!({"id": id, "unloaded": true, "pooled": pooled}))
         }
         Err(e) => app_error(e),
     }
