@@ -110,6 +110,24 @@ fn scan_banned(dir: &std::path::Path, banned: &[&str], errors: &mut Vec<String>)
     }
 }
 
+/// Files in the web adapter that open raw TCP connections (the Engines
+/// VNC proxy) must target loopback only: spaph must never become a relay
+/// to a configurable or LAN host. File-level rule so multiline connect
+/// calls are fine.
+fn loopback_violations(files: &[(std::path::PathBuf, String)]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(_, text)| text.contains("TcpStream::connect") && !text.contains("127.0.0.1"))
+        .map(|(path, _)| {
+            format!(
+                "{}: TcpStream::connect without a 127.0.0.1 loopback target \
+                 (the VNC proxy must only ever dial loopback)",
+                path.display()
+            )
+        })
+        .collect()
+}
+
 fn check_arch() {
     let root = workspace_root();
     let mut errors = Vec::new();
@@ -205,6 +223,11 @@ fn check_arch() {
         errors.push("spaph-web/assets/index.html is missing".into());
     }
 
+    // The Engines VNC proxy may only dial loopback (see loopback_violations).
+    errors.extend(loopback_violations(&rs_files(
+        &root.join("crates/spaph-web/src"),
+    )));
+
     if errors.is_empty() {
         println!("architecture check passed");
     } else {
@@ -263,5 +286,59 @@ fn docs(extra: Vec<String>) {
     let status = cmd.status().expect("failed to run cargo");
     if !status.success() {
         std::process::exit(status.code().unwrap_or(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(name: &str, text: &str) -> (std::path::PathBuf, String) {
+        (std::path::PathBuf::from(name), text.to_string())
+    }
+
+    #[test]
+    fn loopback_connect_is_allowed() {
+        let files = vec![file(
+            "vnc.rs",
+            "let s = TcpStream::connect((\"127.0.0.1\", 5900)).await;",
+        )];
+        assert!(loopback_violations(&files).is_empty());
+    }
+
+    #[test]
+    fn lan_connect_is_rejected() {
+        let files = vec![file(
+            "vnc.rs",
+            "let s = TcpStream::connect((\"192.168.1.5\", 5900)).await;",
+        )];
+        assert_eq!(loopback_violations(&files).len(), 1);
+    }
+
+    #[test]
+    fn connect_without_loopback_literal_is_rejected() {
+        let files = vec![file(
+            "vnc.rs",
+            "let s = TcpStream::connect((host, port)).await;",
+        )];
+        assert_eq!(loopback_violations(&files).len(), 1);
+    }
+
+    #[test]
+    fn multiline_connect_with_loopback_literal_is_allowed() {
+        let files = vec![file(
+            "vnc.rs",
+            "let s = tokio::net::TcpStream::connect((\n    \"127.0.0.1\",\n    5900,\n))\n.await;",
+        )];
+        assert!(loopback_violations(&files).is_empty());
+    }
+
+    #[test]
+    fn files_without_connect_are_ignored() {
+        let files = vec![
+            file("api.rs", "async fn list_scenes() {}"),
+            file("gig.rs", "pub fn render_sheet() {}"),
+        ];
+        assert!(loopback_violations(&files).is_empty());
     }
 }
