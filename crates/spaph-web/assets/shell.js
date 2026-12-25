@@ -776,6 +776,9 @@ function shellApp() {
           this.vnc.connected = true;
           this.vnc.connecting = false;
           this.notify('ok', 'VNC connected');
+          // Recapture Display's fit scale now that negotiation set it.
+          this._vncBaseScale = null;
+          this._applyVncTransform();
         });
         let authFailed = false;
         rfb.addEventListener('disconnect', (e) => {
@@ -783,6 +786,7 @@ function shellApp() {
           this.vnc.connected = false;
           this.vnc.connecting = false;
           this._rfb = null;
+          this._vncBaseScale = null;
           // A preceding securityfailure already reported the precise
           // reason; don't mask it with the generic message.
           if (!authFailed) {
@@ -828,6 +832,16 @@ function shellApp() {
       const g = this._vg;
       const el = document.getElementById('vnc-transform');
       if (el && g) el.style.transform = `translate(${g.tx}px, ${g.ty}px) scale(${g.scale})`;
+      // noVNC maps pointer coordinates via clientToElement (visual pixels,
+      // i.e. including our CSS transform) divided by Display._scale. Sync
+      // _scale with the transform so taps land where the finger pointed:
+      // _scale = fitScale * zoom. (Private field, but the client is
+      // vendored at a pinned version; scale getter is public.)
+      const disp = this._rfb?._display;
+      if (disp && g) {
+        if (this._vncBaseScale == null) this._vncBaseScale = disp.scale;
+        disp._scale = this._vncBaseScale * g.scale;
+      }
     },
     _clampVncTransform() {
       const vp = document.getElementById('vnc-viewport');
@@ -968,6 +982,16 @@ function shellApp() {
       };
       vp.addEventListener('touchstart', touchBlock, { capture: true, passive: false });
       vp.addEventListener('touchmove', touchBlock, { capture: true, passive: false });
+
+      // Orientation/resize changes make noVNC recompute its fit scale;
+      // drop our zoom and recapture so _scale stays synced with the
+      // transform (registered after noVNC's own resize handler).
+      window.addEventListener('resize', () => {
+        if (this._rfb) {
+          this._vncBaseScale = null;
+          this.resetVncView();
+        }
+      });
 
       // Desktop-browser convenience: Ctrl+wheel zooms at the cursor.
       vp.addEventListener('wheel', (e) => {
