@@ -791,17 +791,23 @@ function shellApp() {
           this.vnc.connecting = false;
           this.vnc.status = 'Connected';
         });
+        let authFailed = false;
         rfb.addEventListener('disconnect', (e) => {
           const clean = e.detail?.clean;
           this.vnc.connected = false;
           this.vnc.connecting = false;
           this._rfb = null;
-          this.vnc.status = clean
-            ? 'Disconnected'
-            : 'Connection lost — is a VNC server running on the host?';
+          // A preceding securityfailure already set the precise reason;
+          // don't mask it with the generic message.
+          if (!authFailed) {
+            this.vnc.status = clean
+              ? 'Disconnected'
+              : 'Connection lost — is a VNC server running on the host?';
+          }
           this.resetVncView();
         });
         rfb.addEventListener('securityfailure', (e) => {
+          authFailed = true;
           this.vnc.status = 'Authentication failed' + (e.detail?.reason ? `: ${e.detail.reason}` : '');
         });
         rfb.addEventListener('credentialsrequired', () => {

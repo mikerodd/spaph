@@ -1167,6 +1167,14 @@ async fn serves_web_client_static_files() {
         .await
         .unwrap();
     assert!(rfb.contains("class RFB"));
+    // Transitive imports of rfb.js (pako inflate/deflate) must be served
+    // too, or the dynamic import fails in the browser.
+    let pako = client
+        .get("http://127.0.0.1:18192/vendor/novnc/vendor/pako/lib/zlib/zstream.js")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pako.status(), 200);
 }
 
 #[tokio::test]
@@ -1520,5 +1528,120 @@ async fn vnc_proxy_relays_binary_to_loopback() {
     assert_eq!(
         echoed,
         tokio_tungstenite::tungstenite::Message::Binary(b"hello-vnc".to_vec().into())
+    );
+}
+
+/// The relay must survive a framebuffer-style flood: a bulk server-side
+/// blast (like TightVNC's first full update) followed by echo traffic,
+/// with bytes intact in both directions.
+#[tokio::test]
+async fn vnc_proxy_survives_bulk_flood() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("vncflood");
+    write_index(&dir);
+
+    let pattern: Vec<u8> = (0..(512 * 1024) as u32).map(|i| (i % 251) as u8).collect();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server_pattern = pattern.clone();
+    tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            if stream.write_all(&server_pattern).await.is_err() {
+                return;
+            }
+            let mut buf = vec![0u8; 4096];
+            loop {
+                match stream.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if stream.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let cfg = json!({
+        "plugin_dirs": [],
+        "script_dirs": ["scripts"],
+        "scene_dirs": ["scenes"],
+        "preset_dirs": [],
+        "vnc_port": port,
+        "defaults": {"audio_output": null}
+    });
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    std::fs::write(
+        dir.join("config").join("settings.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_spaph"));
+    cmd.current_dir(&dir)
+        .arg("--config")
+        .arg(dir.join("config").join("settings.json"))
+        .arg("--web")
+        .arg("--web-port")
+        .arg("18271")
+        .arg("--osc-port")
+        .arg("19271")
+        .env("SPAPH_WEB_DIR", web_dir())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _child = ChildGuard(cmd.spawn().unwrap());
+    let mut up = false;
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", 18271)).is_ok() {
+            up = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(up, "web server did not start on port 18271");
+
+    let token = fs::read_to_string(dir.join("state").join("web-session-token")).unwrap();
+    let request = tokio_tungstenite::tungstenite::client::ClientRequestBuilder::new(
+        "ws://127.0.0.1:18271/api/v1/vnc/ws".parse().unwrap(),
+    )
+    .with_header("Authorization", format!("Bearer {}", token.trim()));
+    let (mut ws, _resp) = tokio_tungstenite::connect_async(request).await.unwrap();
+
+    let mut received: Vec<u8> = Vec::new();
+    let collect = async {
+        while received.len() < pattern.len() {
+            match ws.next().await {
+                Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(data))) => {
+                    received.extend_from_slice(&data)
+                }
+                Some(Ok(_)) => {}
+                other => panic!("stream ended early at {} bytes: {other:?}", received.len()),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), collect)
+        .await
+        .expect("bulk flood timed out");
+    assert_eq!(received, pattern, "bulk bytes corrupted in relay");
+
+    // Client->server still works after the flood.
+    ws.send(tokio_tungstenite::tungstenite::Message::Binary(
+        b"after-flood".to_vec().into(),
+    ))
+    .await
+    .unwrap();
+    let echoed = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .expect("echo timed out")
+        .expect("stream ended")
+        .unwrap();
+    assert_eq!(
+        echoed,
+        tokio_tungstenite::tungstenite::Message::Binary(b"after-flood".to_vec().into())
     );
 }
