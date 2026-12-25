@@ -21,6 +21,7 @@ function shellApp() {
     tab: 'parameters',
     view: 'host',
     gig: { screen: 'scenes', scene: null, idx: null, sheetHtml: '', warnings: [], error: '', busy: false },
+    vnc: { connected: false, connecting: false, password: '', status: 'Not connected', mode: 'cursor', openEditors: {}, editorBusy: null },
     loading: false,
     needsPairing: false,
     pairCode: '',
@@ -58,8 +59,8 @@ function shellApp() {
       const wanted = params.get('tab');
       if (['parameters', 'plugins', 'session', 'scene'].includes(wanted)) this.tab = wanted;
       const wantedView = params.get('view');
-      if (['host', 'gig'].includes(wantedView)) this.view = wantedView;
-      else if (['host', 'gig'].includes(localStorage.getItem('spaph.view'))) {
+      if (['host', 'gig', 'engines'].includes(wantedView)) this.view = wantedView;
+      else if (['host', 'gig', 'engines'].includes(localStorage.getItem('spaph.view'))) {
         this.view = localStorage.getItem('spaph.view');
       }
       await this.refreshAll();
@@ -332,6 +333,7 @@ function shellApp() {
     setView() {
       localStorage.setItem('spaph.view', this.view);
       this.closeModals();
+      if (this.view !== 'engines') this.disconnectVnc();
     },
     statusColor(status) {
       const key = (status || '').trim().toLowerCase();
@@ -746,6 +748,243 @@ function shellApp() {
       }
     },
 
+    // ---- Engines view (VNC to the host desktop) ---------------------------
+    async toggleEditor(p) {
+      const open = !this.vnc.openEditors[p.id];
+      this.vnc.editorBusy = p.id;
+      try {
+        await shellApi(`/api/v1/plugins/${p.id}/editor`, {
+          method: 'POST',
+          body: JSON.stringify({ open }),
+        });
+        this.vnc.openEditors = { ...this.vnc.openEditors, [p.id]: open };
+        this.notify('ok', open ? `Editor shown for ${p.alias || p.name}` : `Editor hidden for ${p.alias || p.name}`);
+      } catch (e) {
+        this.notify('error', e.message);
+      } finally {
+        this.vnc.editorBusy = null;
+      }
+    },
+    async connectVnc() {
+      if (this.vnc.connected || this.vnc.connecting) return;
+      const screen = document.getElementById('vnc-screen');
+      if (!screen) return;
+      this.vnc.connecting = true;
+      this.vnc.status = 'Connecting…';
+      this.resetVncView();
+      try {
+        if (!this._RFB) {
+          const mod = await import('/vendor/novnc/core/rfb.js');
+          this._RFB = mod.default;
+        }
+        const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+        const rfb = new this._RFB(screen, proto + location.host + '/api/v1/vnc/ws', {
+          credentials: { password: this.vnc.password },
+        });
+        // Fit the desktop locally; never resize the host session.
+        rfb.scaleViewport = true;
+        rfb.resizeSession = false;
+        this._rfb = rfb;
+        this.attachVncGestures();
+        rfb.addEventListener('connect', () => {
+          this.vnc.connected = true;
+          this.vnc.connecting = false;
+          this.vnc.status = 'Connected';
+        });
+        rfb.addEventListener('disconnect', (e) => {
+          const clean = e.detail?.clean;
+          this.vnc.connected = false;
+          this.vnc.connecting = false;
+          this._rfb = null;
+          this.vnc.status = clean
+            ? 'Disconnected'
+            : 'Connection lost — is a VNC server running on the host?';
+          this.resetVncView();
+        });
+        rfb.addEventListener('securityfailure', (e) => {
+          this.vnc.status = 'Authentication failed' + (e.detail?.reason ? `: ${e.detail.reason}` : '');
+        });
+        rfb.addEventListener('credentialsrequired', () => {
+          this.vnc.status = 'Password required';
+          document.getElementById('vnc-password')?.focus();
+        });
+      } catch (e) {
+        this.vnc.connecting = false;
+        this.vnc.status = 'Could not load VNC client: ' + e.message;
+      }
+    },
+    disconnectVnc() {
+      const rfb = this._rfb;
+      this._rfb = null;
+      if (rfb) {
+        try { rfb.disconnect(); } catch { /* already gone */ }
+      }
+      this.vnc.connected = false;
+      this.vnc.connecting = false;
+    },
+    setVncMode(mode) {
+      this.vnc.mode = mode;
+    },
+    _vncGestureState() {
+      if (!this._vg) {
+        this._vg = { pointers: new Map(), ignored: new Set(), scale: 1, tx: 0, ty: 0, pinch: null, pan: null, lastTap: null };
+      }
+      return this._vg;
+    },
+    _applyVncTransform() {
+      const g = this._vg;
+      const el = document.getElementById('vnc-transform');
+      if (el && g) el.style.transform = `translate(${g.tx}px, ${g.ty}px) scale(${g.scale})`;
+    },
+    _clampVncTransform() {
+      const vp = document.getElementById('vnc-viewport');
+      const g = this._vg;
+      if (!vp || !g) return;
+      const minTx = Math.min(0, vp.clientWidth - vp.clientWidth * g.scale);
+      const minTy = Math.min(0, vp.clientHeight - vp.clientHeight * g.scale);
+      g.tx = Math.max(minTx, Math.min(0, g.tx));
+      g.ty = Math.max(minTy, Math.min(0, g.ty));
+    },
+    _zoomVncAt(cx, cy, newScale) {
+      const g = this._vncGestureState();
+      const clamped = Math.max(1, Math.min(4, newScale));
+      if (clamped === g.scale) return;
+      const ratio = clamped / g.scale;
+      g.tx = cx - (cx - g.tx) * ratio;
+      g.ty = cy - (cy - g.ty) * ratio;
+      g.scale = clamped;
+      this._clampVncTransform();
+      this._applyVncTransform();
+    },
+    zoomVnc(factor) {
+      const vp = document.getElementById('vnc-viewport');
+      if (!vp) return;
+      this._zoomVncAt(vp.clientWidth / 2, vp.clientHeight / 2, this._vncGestureState().scale * factor);
+    },
+    resetVncView() {
+      const g = this._vncGestureState();
+      g.scale = 1;
+      g.tx = 0;
+      g.ty = 0;
+      g.pinch = null;
+      g.pan = null;
+      this._applyVncTransform();
+    },
+    // Two-finger pinch/pan + double-tap (pan mode) over the viewport.
+    // Single-finger input normally passes through to noVNC untouched
+    // (Cursor mode); in Pan mode a one-finger drag pans instead.
+    attachVncGestures() {
+      if (this._vncAttached) return;
+      this._vncAttached = true;
+      const vp = document.getElementById('vnc-viewport');
+      if (!vp) return;
+      const g = this._vncGestureState();
+      const pos = (e) => {
+        const r = vp.getBoundingClientRect();
+        return { x: e.clientX - r.left, y: e.clientY - r.top };
+      };
+      const suppress = (e) => { e.preventDefault(); e.stopPropagation(); };
+
+      vp.addEventListener('pointerdown', (e) => {
+        const p = pos(e);
+        g.pointers.set(e.pointerId, p);
+        const now = Date.now();
+        if (g.pointers.size === 1 && this.vnc.mode === 'pan' && g.lastTap
+            && now - g.lastTap.t < 350
+            && Math.hypot(p.x - g.lastTap.x, p.y - g.lastTap.y) < 30) {
+          g.ignored.add(e.pointerId);
+          if (g.scale > 1.05) this.resetVncView();
+          else this._zoomVncAt(p.x, p.y, 2.5);
+          suppress(e);
+          return;
+        }
+        if (g.pointers.size === 2) {
+          const pts = [...g.pointers.values()];
+          g.pinch = {
+            d0: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1,
+            cx: (pts[0].x + pts[1].x) / 2,
+            cy: (pts[0].y + pts[1].y) / 2,
+            scale: g.scale, tx: g.tx, ty: g.ty,
+          };
+          suppress(e);
+        }
+      }, { capture: true });
+
+      vp.addEventListener('pointermove', (e) => {
+        if (!g.pointers.has(e.pointerId) && !g.ignored.has(e.pointerId)) return;
+        const p = pos(e);
+        g.pointers.set(e.pointerId, p);
+        if (g.ignored.has(e.pointerId)) { suppress(e); return; }
+        if (g.pointers.size >= 2 && g.pinch) {
+          const pts = [...g.pointers.values()];
+          const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+          const cx = (pts[0].x + pts[1].x) / 2;
+          const cy = (pts[0].y + pts[1].y) / 2;
+          const ns = Math.max(1, Math.min(4, g.pinch.scale * d / g.pinch.d0));
+          const ratio = ns / g.pinch.scale;
+          g.scale = ns;
+          g.tx = cx - (g.pinch.cx - g.pinch.tx) * ratio;
+          g.ty = cy - (g.pinch.cy - g.pinch.ty) * ratio;
+          this._clampVncTransform();
+          this._applyVncTransform();
+          suppress(e);
+        } else if (g.pointers.size === 1 && this.vnc.mode === 'pan') {
+          if (!g.pan) g.pan = { x: p.x, y: p.y, moved: false };
+          const dx = p.x - g.pan.x;
+          const dy = p.y - g.pan.y;
+          if (!g.pan.moved && Math.hypot(dx, dy) > 6) g.pan.moved = true;
+          if (g.pan.moved) {
+            g.tx += dx;
+            g.ty += dy;
+            this._clampVncTransform();
+            this._applyVncTransform();
+            suppress(e);
+          }
+          g.pan.x = p.x;
+          g.pan.y = p.y;
+        }
+      }, { capture: true, passive: false });
+
+      const release = (e) => {
+        const wasPinch = g.pointers.size >= 2;
+        const wasIgnored = g.ignored.delete(e.pointerId);
+        g.pointers.delete(e.pointerId);
+        if (g.pointers.size < 2) g.pinch = null;
+        if (g.pointers.size === 0) {
+          if (!wasIgnored && this.vnc.mode === 'pan' && g.pan && !g.pan.moved) {
+            g.lastTap = { ...pos(e), t: Date.now() };
+          }
+          g.pan = null;
+        }
+        // Let a pinch-ending lift reach noVNC so its mouse-up is not lost;
+        // only fully ignored (double-tap) pointers are swallowed.
+        if (wasIgnored) suppress(e);
+        else if (wasPinch && g.pointers.size >= 1) suppress(e);
+      };
+      vp.addEventListener('pointerup', release, { capture: true });
+      vp.addEventListener('pointercancel', release, { capture: true });
+
+      // Keep noVNC's own touch gesture handling out of pinch/pan moves:
+      // it listens for touch events on the canvas, pointer events alone
+      // do not stop those.
+      const touchBlock = (e) => {
+        if (g.pointers.size >= 2 || g.ignored.size > 0
+            || (this.vnc.mode === 'pan' && g.pan?.moved)) {
+          suppress(e);
+        }
+      };
+      vp.addEventListener('touchstart', touchBlock, { capture: true, passive: false });
+      vp.addEventListener('touchmove', touchBlock, { capture: true, passive: false });
+
+      // Desktop-browser convenience: Ctrl+wheel zooms at the cursor.
+      vp.addEventListener('wheel', (e) => {
+        if (!e.ctrlKey) return;
+        e.preventDefault();
+        const p = pos(e);
+        this._zoomVncAt(p.x, p.y, g.scale * (e.deltaY < 0 ? 1.15 : 1 / 1.15));
+      }, { passive: false });
+    },
+
     // ---- live events ------------------------------------------------------
     async reloadCatalogs() {
       try {
@@ -782,6 +1021,7 @@ function shellApp() {
           const id = msg.data?.id;
           if (msg.type === 'plugin.unloaded' && id != null) {
             delete this.meters[id];
+            delete this.vnc.openEditors[id];
             if (this.presetModal.plugin?.id === id) this.closePresets();
             if (this.audioModal.plugin?.id === id) this.closeAudioModal();
             if (this.midiModal.plugin?.id === id) this.closeMidiModal();

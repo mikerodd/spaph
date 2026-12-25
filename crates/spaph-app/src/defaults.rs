@@ -8,6 +8,15 @@ pub struct Defaults {
     pub audio_output: Option<String>,
 }
 
+/// Port of the VNC server running on this host, proxied loopback-only by
+/// the Engines web view.
+pub fn vnc_port() -> u16 {
+    config()
+        .read()
+        .map(|cfg| spaph_config::vnc_port(&cfg))
+        .unwrap_or(spaph_config::DEFAULT_VNC_PORT)
+}
+
 /// Read the current defaults.
 pub fn defaults() -> Defaults {
     let cfg = config().read().unwrap();

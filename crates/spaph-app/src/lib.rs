@@ -28,7 +28,7 @@ pub use catalog::{
     resolve_plugin_ref, save_config_defaults, save_favorites, scan_plugins, scan_presets,
     web_plugin_id,
 };
-pub use defaults::{Defaults, defaults, set_defaults};
+pub use defaults::{Defaults, defaults, set_defaults, vnc_port};
 pub use editor::EditorAction;
 pub use error::{AppError, AppResult};
 pub use midi::{

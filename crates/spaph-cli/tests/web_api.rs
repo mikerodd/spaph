@@ -1154,6 +1154,19 @@ async fn serves_web_client_static_files() {
     assert!(html.contains("aria-label=\"Messages\""));
     assert!(html.contains("Host management"));
     assert!(html.contains("aria-label=\"View\""));
+    assert!(html.contains(">Engines<"));
+    assert!(shell.contains("/api/v1/vnc/ws"));
+
+    // The vendored noVNC client module is served for the Engines view.
+    let rfb = client
+        .get("http://127.0.0.1:18192/vendor/novnc/core/rfb.js")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(rfb.contains("class RFB"));
 }
 
 #[tokio::test]
@@ -1398,5 +1411,114 @@ async fn gig_relative_scene_dirs_keep_working_after_start() {
             .as_str()
             .unwrap()
             .contains("ls-line")
+    );
+}
+
+/// Engines view: the VNC WebSocket must relay binary frames to the TCP
+/// server at the configured loopback port, and the editor endpoint must
+/// 404 for unknown plugins.
+#[tokio::test]
+async fn vnc_proxy_relays_binary_to_loopback() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("vncproxy");
+    write_index(&dir);
+
+    // Stand-in VNC server: echo everything back.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                loop {
+                    match stream.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if stream.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let cfg = json!({
+        "plugin_dirs": [],
+        "script_dirs": ["scripts"],
+        "scene_dirs": ["scenes"],
+        "preset_dirs": [],
+        "vnc_port": echo_port,
+        "defaults": {"audio_output": null}
+    });
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    std::fs::write(
+        dir.join("config").join("settings.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_spaph"));
+    cmd.current_dir(&dir)
+        .arg("--config")
+        .arg(dir.join("config").join("settings.json"))
+        .arg("--web")
+        .arg("--web-port")
+        .arg("18261")
+        .arg("--osc-port")
+        .arg("19261")
+        .env("SPAPH_WEB_DIR", web_dir())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _child = ChildGuard(cmd.spawn().unwrap());
+    let mut up = false;
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", 18261)).is_ok() {
+            up = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(up, "web server did not start on port 18261");
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18261/api/v1";
+
+    // Editor endpoint: unknown plugin is a 404.
+    let res = client
+        .post(format!("{base}/plugins/999999/editor"))
+        .json(&json!({ "open": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 404);
+
+    // VNC relay: binary round-trips through the loopback echo server.
+    let token = fs::read_to_string(dir.join("state").join("web-session-token")).unwrap();
+    let request = tokio_tungstenite::tungstenite::client::ClientRequestBuilder::new(
+        "ws://127.0.0.1:18261/api/v1/vnc/ws".parse().unwrap(),
+    )
+    .with_header("Authorization", format!("Bearer {}", token.trim()));
+    let (mut ws, _resp) = tokio_tungstenite::connect_async(request).await.unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::Binary(
+        b"hello-vnc".to_vec().into(),
+    ))
+    .await
+    .unwrap();
+    let echoed = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .expect("echo timed out")
+        .expect("stream ended")
+        .unwrap();
+    assert_eq!(
+        echoed,
+        tokio_tungstenite::tungstenite::Message::Binary(b"hello-vnc".to_vec().into())
     );
 }

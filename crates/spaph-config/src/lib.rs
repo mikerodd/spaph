@@ -61,6 +61,15 @@ pub fn virtual_midi_count(cfg: &Config) -> usize {
     cfg.midi.virtual_count.unwrap_or(DEFAULT_VIRTUAL_MIDI_COUNT)
 }
 
+/// Port of the VNC server on this host, proxied loopback-only by the
+/// Engines web view. `None` = [`DEFAULT_VNC_PORT`].
+pub const DEFAULT_VNC_PORT: u16 = 5900;
+
+/// Effective VNC port: config value or the built-in default when unset.
+pub fn vnc_port(cfg: &Config) -> u16 {
+    cfg.vnc_port.unwrap_or(DEFAULT_VNC_PORT)
+}
+
 /// Parsed `spaph.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -92,6 +101,10 @@ pub struct Config {
     /// Directories holding saved preset files (`.fxp`, `.fxb`, `.vstpreset`).
     #[serde(default)]
     pub preset_dirs: Vec<PathBuf>,
+    /// Port of the VNC server running on this host, proxied by the Engines
+    /// web view (loopback only). `None` = [`DEFAULT_VNC_PORT`].
+    #[serde(default)]
+    pub vnc_port: Option<u16>,
     /// Default audio output applied on plugin load.
     #[serde(default)]
     pub defaults: Defaults,
@@ -1098,6 +1111,23 @@ mod tests {
         );
         assert_eq!(cfg.scene_dirs, vec![PathBuf::from("scenes")]);
         assert_eq!(cfg.preset_dirs, vec![PathBuf::from("presets")]);
+    }
+
+    #[test]
+    fn vnc_port_defaults_and_parses() {
+        let dir = tmp_dir("vnc_port");
+        let path = dir.join("c.json");
+        std::fs::write(&path, r#"{}"#).unwrap();
+        let cfg = load_config(&path).unwrap();
+        assert_eq!(cfg.vnc_port, None);
+        assert_eq!(vnc_port(&cfg), DEFAULT_VNC_PORT);
+        assert_eq!(DEFAULT_VNC_PORT, 5900);
+
+        std::fs::write(&path, r#"{ "vnc_port": 5910 }"#).unwrap();
+        let cfg = load_config(&path).unwrap();
+        assert_eq!(cfg.vnc_port, Some(5910));
+        assert_eq!(vnc_port(&cfg), 5910);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

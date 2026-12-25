@@ -26,6 +26,20 @@ impl WebConsole for ConsoleWebHost {
         });
     }
 
+    fn show_editor(&self, id: u32, open: bool) -> Result<(), String> {
+        crate::console::run_on_console_thread(move || {
+            if open {
+                crate::console::open_editor_window(id)?;
+                // Service once immediately so the window paints without
+                // waiting for the next console-loop tick.
+                crate::console::pump_editors();
+            } else {
+                crate::console::close_editor_window(id);
+            }
+            Ok(())
+        })?
+    }
+
     fn pump_editors(&self) {
         let _ = crate::console::run_on_console_thread(crate::console::pump_editors);
     }

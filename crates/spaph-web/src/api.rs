@@ -302,6 +302,35 @@ async fn put_plugin_gain(Path(id): Path<u32>, Json(req): Json<GainReq>) -> impl 
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditorReq {
+    open: bool,
+}
+
+/// Show or hide a plugin's editor window (Engines view). Opening creates
+/// the editor lazily, exactly like `plugin show` on the console.
+async fn post_plugin_editor(Path(id): Path<u32>, Json(req): Json<EditorReq>) -> impl IntoResponse {
+    if !spaph_app::has_plugin(id) {
+        return not_found(format!("unknown plugin id: {id}"));
+    }
+    let open = req.open;
+    match on_console_typed::<Value, String, _>(move || {
+        crate::console().show_editor(id, open)?;
+        spaph_app::plugin_view(id)
+            .map(|p| plugin_json(&p))
+            .ok_or_else(|| format!("unknown plugin id: {id}"))
+    })
+    .await
+    {
+        Ok(view) => {
+            events::plugin_changed(view.clone());
+            ok(json!({ "plugin": view, "open": open }))
+        }
+        Err(e) => internal(e),
+    }
+}
+
 fn preset_json(p: &spaph_app::PresetEntry) -> Value {
     json!({ "id": p.id, "name": p.name })
 }
@@ -1067,6 +1096,8 @@ pub(super) fn protected_routes() -> Router<WebState> {
         .route("/plugins/load", post(load_plugin))
         .route("/plugins/{id}", delete(unload_plugin))
         .route("/plugins/{id}/gain", put(put_plugin_gain))
+        .route("/plugins/{id}/editor", post(post_plugin_editor))
+        .route("/vnc/ws", get(crate::vnc::ws_vnc))
         .route(
             "/plugins/{id}/preset-files",
             get(list_preset_files).post(capture_preset),

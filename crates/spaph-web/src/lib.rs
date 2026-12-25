@@ -5,6 +5,7 @@ mod assets;
 mod auth;
 mod events;
 mod gig;
+mod vnc;
 
 use axum::{Json, Router, http::StatusCode, middleware::from_fn, routing::post};
 use serde_json::{Value, json};
@@ -27,6 +28,8 @@ pub trait WebConsole: Send + Sync + 'static {
     fn close_editor(&self, id: u32);
     /// Apply an editor effect returned by the application layer.
     fn apply_editor(&self, action: spaph_app::EditorAction);
+    /// Open or close a plugin editor window on the console thread.
+    fn show_editor(&self, id: u32, open: bool) -> Result<(), String>;
     /// Service open editor windows once.
     fn pump_editors(&self);
     /// Load a catalog session entry and finish its bookkeeping.

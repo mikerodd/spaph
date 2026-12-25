@@ -154,6 +154,7 @@ connected to the audio output at the same time. Links run on the console thread.
 | POST | `/api/v1/plugins/load` | `{ "plugin_id": "...", "alias"?: "...", "auto_connect"?: false }` | `{ "plugin": <loaded plugin>, "auto_connect"?: { "lines": [...], "warnings": [...] } }` |
 | DELETE | `/api/v1/plugins/{id}` | runtime instance id | `{ "id": number, "unloaded": true }` |
 | PUT | `/api/v1/plugins/{id}/gain` | `{ "gain": 0.8 }` | updated loaded plugin |
+| POST | `/api/v1/plugins/{id}/editor` | `{ "open": true }` | `{ "plugin": <loaded plugin>, "open": bool }` |
 
 Available plugin item:
 
@@ -200,6 +201,18 @@ Load behavior:
   the `midi1` virtual bus when that bus is bound to a real device. The response's
   `auto_connect.warnings` reports skipped or failed connections.
 - The CLI equivalent is `plugin load <path> auto`.
+
+### Engines (VNC)
+
+| Method | Path | Request | `data` |
+|---|---|---|---|
+| GET | `/api/v1/vnc/ws` | WebSocket upgrade | Binary relay to the host VNC server at `127.0.0.1:<vnc_port>` (config `vnc_port`, default 5900); loopback only |
+
+The Engines view shows the host desktop (including plugin editor windows)
+in the browser via noVNC over this socket. spaph only relays bytes: it
+never starts or configures the VNC server, and the VNC password is entered
+in the view per session and never stored. `resizeSession` stays off in
+the client so a tablet cannot reconfigure the host display.
 
 ### Presets
 
