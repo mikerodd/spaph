@@ -860,28 +860,7 @@
     <!-- Working area (Engines view: host desktop via VNC) -->
     <main x-show="!needsPairing && view === 'engines'">
       <section class="panel">
-        <h2>Engines</h2>
-        <p class="hint">The host PC desktop, including plugin editor windows. The VNC password is used for this connection only and never stored.</p>
-
-        <h3 class="section-title" style="margin-top:0">Plugin editors</h3>
-        <div class="list" style="margin-top:0">
-          <template x-for="p in loaded" :key="p.id">
-            <div class="list-row">
-              <div class="grow">
-                <div class="title" x-text="p.alias || p.name"></div>
-              </div>
-              <button class="btn small" @click="toggleEditor(p)"
-                      :disabled="vnc.editorBusy === p.id"
-                      x-text="vnc.openEditors[p.id] ? 'Hide' : 'Show'"></button>
-            </div>
-          </template>
-          <div class="empty-state" x-show="loaded.length === 0">
-            <strong>No plugins loaded</strong>
-            <span>Load a plugin in the Host management view first.</span>
-          </div>
-        </div>
-
-        <h3 class="section-title">Host desktop (VNC)</h3>
+        <h3 class="section-title" style="margin-top:0">Host desktop (VNC)</h3>
         <div class="vnc-controls">
           <input class="input" id="vnc-password" type="password" x-model="vnc.password"
                  placeholder="VNC password" autocomplete="off"
@@ -898,15 +877,9 @@
           <button class="btn" type="button" @click="zoomVnc(1 / 1.4)" :disabled="!vnc.connected">Zoom −</button>
           <button class="btn" type="button" @click="resetVncView()" :disabled="!vnc.connected">Reset view</button>
         </div>
-        <p class="note" x-text="vnc.status"></p>
         <div class="vnc-viewport" id="vnc-viewport" x-show="vnc.connected || vnc.connecting">
           <div class="vnc-transform" id="vnc-transform"><div id="vnc-screen"></div></div>
         </div>
-        <div class="empty-state" x-show="!vnc.connected && !vnc.connecting">
-          <strong>Not connected</strong>
-          <span>Enter the VNC password and tap Connect. A VNC server must be running on the host (port <code>vnc_port</code> in <code>spaph.json</code>, default 5900).</span>
-        </div>
-        <p class="note">Pinch to zoom, drag to pan when zoomed (Pan mode) or drag to operate the remote mouse (Cursor mode).</p>
       </section>
     </main>
 

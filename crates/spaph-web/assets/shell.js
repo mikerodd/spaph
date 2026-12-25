@@ -21,7 +21,7 @@ function shellApp() {
     tab: 'parameters',
     view: 'host',
     gig: { screen: 'scenes', scene: null, idx: null, sheetHtml: '', warnings: [], error: '', busy: false },
-    vnc: { connected: false, connecting: false, password: '', status: 'Not connected', mode: 'cursor', openEditors: {}, editorBusy: null },
+    vnc: { connected: false, connecting: false, password: '', mode: 'cursor' },
     loading: false,
     needsPairing: false,
     pairCode: '',
@@ -749,28 +749,14 @@ function shellApp() {
     },
 
     // ---- Engines view (VNC to the host desktop) ---------------------------
-    async toggleEditor(p) {
-      const open = !this.vnc.openEditors[p.id];
-      this.vnc.editorBusy = p.id;
-      try {
-        await shellApi(`/api/v1/plugins/${p.id}/editor`, {
-          method: 'POST',
-          body: JSON.stringify({ open }),
-        });
-        this.vnc.openEditors = { ...this.vnc.openEditors, [p.id]: open };
-        this.notify('ok', open ? `Editor shown for ${p.alias || p.name}` : `Editor hidden for ${p.alias || p.name}`);
-      } catch (e) {
-        this.notify('error', e.message);
-      } finally {
-        this.vnc.editorBusy = null;
-      }
-    },
+    // All user feedback goes through notify() (the footer message band);
+    // views do not render their own status/message areas.
     async connectVnc() {
       if (this.vnc.connected || this.vnc.connecting) return;
       const screen = document.getElementById('vnc-screen');
       if (!screen) return;
       this.vnc.connecting = true;
-      this.vnc.status = 'Connecting…';
+      this.notify('info', 'Connecting…');
       this.resetVncView();
       try {
         if (!this._RFB) {
@@ -789,7 +775,7 @@ function shellApp() {
         rfb.addEventListener('connect', () => {
           this.vnc.connected = true;
           this.vnc.connecting = false;
-          this.vnc.status = 'Connected';
+          this.notify('ok', 'VNC connected');
         });
         let authFailed = false;
         rfb.addEventListener('disconnect', (e) => {
@@ -797,26 +783,27 @@ function shellApp() {
           this.vnc.connected = false;
           this.vnc.connecting = false;
           this._rfb = null;
-          // A preceding securityfailure already set the precise reason;
-          // don't mask it with the generic message.
+          // A preceding securityfailure already reported the precise
+          // reason; don't mask it with the generic message.
           if (!authFailed) {
-            this.vnc.status = clean
-              ? 'Disconnected'
-              : 'Connection lost — is a VNC server running on the host?';
+            this.notify(
+              clean ? 'info' : 'error',
+              clean ? 'Disconnected' : 'Connection lost — is a VNC server running on the host?',
+            );
           }
           this.resetVncView();
         });
         rfb.addEventListener('securityfailure', (e) => {
           authFailed = true;
-          this.vnc.status = 'Authentication failed' + (e.detail?.reason ? `: ${e.detail.reason}` : '');
+          this.notify('error', 'Authentication failed' + (e.detail?.reason ? `: ${e.detail.reason}` : ''));
         });
         rfb.addEventListener('credentialsrequired', () => {
-          this.vnc.status = 'Password required';
+          this.notify('warn', 'Password required');
           document.getElementById('vnc-password')?.focus();
         });
       } catch (e) {
         this.vnc.connecting = false;
-        this.vnc.status = 'Could not load VNC client: ' + e.message;
+        this.notify('error', 'Could not load VNC client: ' + e.message);
       }
     },
     disconnectVnc() {
@@ -1027,7 +1014,6 @@ function shellApp() {
           const id = msg.data?.id;
           if (msg.type === 'plugin.unloaded' && id != null) {
             delete this.meters[id];
-            delete this.vnc.openEditors[id];
             if (this.presetModal.plugin?.id === id) this.closePresets();
             if (this.audioModal.plugin?.id === id) this.closeAudioModal();
             if (this.midiModal.plugin?.id === id) this.closeMidiModal();

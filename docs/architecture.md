@@ -58,6 +58,9 @@ façade; they add no server routing of their own.
   in `spaph-web` (track-sheet rendering in `gig.rs` is the precedent) and
   calls the façade or the `WebConsole` port — never an engine crate
   directly (enforced by the rules above).
+- User feedback goes through the shared footer message band (`notify()`
+  in `shell.js`); views do not render their own status/message areas
+  (modal-local form errors are the exception).
 - The single-file frontend is accepted debt for now; split into per-view
   Alpine components / lazy scripts when another view makes the monolith
   painful. See `docs/adr/0002-web-ui-views.md`.
