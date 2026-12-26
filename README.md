@@ -12,9 +12,9 @@ spaph (Simple Portable Audio Plugin Host) is an audio plugin host dedicated to l
 
 To achieve this, the plugin container is separated from the graphical interface.
 All actions (loading a plugin, connecting it to MIDI, etc.) can be executed:
-- on the container locally, via a command line
+- on the container locally, via a command line, everything is possible !
 - through an OSC (Open Sound Control) call
-- via a web API and a dedicated graphical interface (very simple for now, not all actions are available)
+- via a web API and a dedicated graphical interface (not all actions are available)
 
 Plugin parameters can be saved, as well as the container state (which plugins are loaded, what their connections are, etc.)
 
@@ -28,6 +28,20 @@ It is developed in Rust.
 
 
 ## How to use 
+
+### Web
+
+Start with `--web --web-port 8080` and open `http://host:8080`. From the browser you can:
+scan available plugins, load/unload, manage favorites, set defaults (MIDI input / audio
+output, applied live), and view loaded plugins and their connections. The web client files
+are served from `<exe>/web` (override with `SPAPH_WEB_DIR` or `web_dir` in config).
+
+<img width="478" height="436" alt="Capture d’écran du 2026-12-26 22-58-21" src="https://github.com/user-attachments/assets/6be107ee-ded7-4662-b325-95b9864c4270" />
+<img width="478" height="436" alt="Capture d’écran du 2026-12-26 22-58-46" src="https://github.com/user-attachments/assets/2b948387-47a4-4d28-94d1-59d48b6aed80" />
+<img width="478" height="436" alt="Capture d’écran du 2026-12-26 22-58-55" src="https://github.com/user-attachments/assets/170685dd-a1ae-492e-8e9b-ed93eacacfe0" />
+<img width="478" height="436" alt="Capture d’écran du 2026-12-26 22-59-13" src="https://github.com/user-attachments/assets/4f0aa1ea-57a8-4850-abf5-cb24b8342c71" />
+
+
 
 ### Commande line interface
 
@@ -59,12 +73,6 @@ session load mysession
 - `session save <name>` saves the session (`<name>.zip` → zip, otherwise a directory); `session overwrite <name>` replaces; `session load <name>` restores.
 - `plugin list`, `plugin list avail [pattern]`, `plugin list fav [pattern]` list loaded/available/favorite plugins.
 
-### Web
-
-Start with `--web --web-port 8080` and open `http://host:8080`. From the browser you can:
-scan available plugins, load/unload, manage favorites, set defaults (MIDI input / audio
-output, applied live), and view loaded plugins and their connections. The web client files
-are served from `<exe>/web` (override with `SPAPH_WEB_DIR` or `web_dir` in config).
 
 ### OSC
 
