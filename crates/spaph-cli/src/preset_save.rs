@@ -161,8 +161,30 @@ fn sfz_slug(name: &str) -> String {
     out.trim().to_string()
 }
 
-/// Locate the SFZ file for a preset below the sforzando `samples/` dir:
-/// the job's bank folder first, then every other `<bank>_sf2` folder.
+/// Collect every `.sfz` below `dir`, recursively (converted banks may nest
+/// presets in subdirectories), sorted for deterministic preference.
+fn collect_sfz_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_sfz_files(&path, out);
+        } else if path
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| x.eq_ignore_ascii_case("sfz"))
+        {
+            out.push(path);
+        }
+    }
+}
+
+/// Locate the SFZ file for a preset below a sforzando samples root. The
+/// exact `<bank>/<file>` path wins, then slug matches anywhere below the
+/// root (recursively), preferring files inside the job's bank folder.
 pub(crate) fn find_sfz(
     samples_dir: &Path,
     bank_dir: Option<&str>,
@@ -175,40 +197,22 @@ pub(crate) fn find_sfz(
             return Some(candidate);
         }
     }
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(dir) = bank_dir {
-        dirs.push(samples_dir.join(dir));
-    }
-    if let Ok(entries) = std::fs::read_dir(samples_dir) {
-        let mut subdirs: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        subdirs.sort();
-        let fresh: Vec<PathBuf> = subdirs.into_iter().filter(|d| !dirs.contains(d)).collect();
-        dirs.extend(fresh);
-    }
     let wanted = sfz_slug(preset);
-    for dir in dirs {
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for e in entries.flatten() {
-                let path = e.path();
-                let is_sfz = path
-                    .extension()
-                    .and_then(|x| x.to_str())
-                    .is_some_and(|x| x.eq_ignore_ascii_case("sfz"));
-                if is_sfz
-                    && path
-                        .file_stem()
-                        .is_some_and(|s| sfz_slug(&s.to_string_lossy()) == wanted)
-                {
-                    return Some(path);
-                }
-            }
-        }
+    let mut files = Vec::new();
+    collect_sfz_files(samples_dir, &mut files);
+    files.retain(|p| {
+        p.file_stem()
+            .is_some_and(|s| sfz_slug(&s.to_string_lossy()) == wanted)
+    });
+    if let Some(dir) = bank_dir {
+        files.sort_by_key(|p| {
+            let in_bank = p
+                .components()
+                .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(dir));
+            (if in_bank { 0 } else { 1 }, p.clone())
+        });
     }
-    None
+    files.into_iter().next()
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -376,7 +380,7 @@ fn dry_run(jobs: &JobsFile) -> i32 {
                     None => "no source file".to_string(),
                 }),
                 "load-sfz" => notes.push(format!(
-                    "samples/{}/{}",
+                    "samples/ARIAConverted/{}/{}",
                     job.sfz_bank_dir.as_deref().unwrap_or("?"),
                     job.sfz_file.as_deref().unwrap_or("<preset>.sfz")
                 )),
@@ -549,7 +553,11 @@ fn interactive(jobs: &JobsFile) -> i32 {
                 return 1;
             }
         };
+        // Canonical SFZ root: the ARIA engine keeps its converted layout
+        // under samples/ARIAConverted/. Plain samples/ remains a fallback
+        // so banks placed (or already saved from) there keep working.
         let samples_dir = dir.join("samples");
+        let aria_samples_dir = samples_dir.join("ARIAConverted");
         println!("  preset library folder: {}", dir.display());
 
         if members.iter().any(|j| j.kind == "syx-slot")
@@ -601,11 +609,19 @@ fn interactive(jobs: &JobsFile) -> i32 {
             let instruction: String;
             if job.kind == "load-sfz" {
                 match find_sfz(
-                    &samples_dir,
+                    &aria_samples_dir,
                     job.sfz_bank_dir.as_deref(),
                     job.sfz_file.as_deref(),
                     &job.preset,
-                ) {
+                )
+                .or_else(|| {
+                    find_sfz(
+                        &samples_dir,
+                        job.sfz_bank_dir.as_deref(),
+                        job.sfz_file.as_deref(),
+                        &job.preset,
+                    )
+                }) {
                     Some(sfz) => {
                         instruction = format!(
                             "load SFZ {} in the sforzando UI, then select preset {:?}",
@@ -614,7 +630,7 @@ fn interactive(jobs: &JobsFile) -> i32 {
                         );
                     }
                     None => {
-                        let expected = samples_dir
+                        let expected = aria_samples_dir
                             .join(job.sfz_bank_dir.as_deref().unwrap_or("<bank>_sf2"))
                             .join(job.sfz_file.as_deref().unwrap_or("<preset>.sfz"));
                         println!(
@@ -864,6 +880,12 @@ mod tests {
         let hit = find_sfz(&samples, Some("unknown_sf2"), None, "Bright Yamaha Grand");
         assert_eq!(hit, Some(bank.join("007_Bright_Yamaha_Grand.sfz")));
         assert!(find_sfz(&samples, Some("FluidPianos_sf2"), None, "No Such Preset").is_none());
+        // Nested below a bank subdirectory (ARIAConverted-style layout).
+        let deep = bank.join("sub").join("deeper");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("009_Flute.sfz"), b"x").unwrap();
+        let hit = find_sfz(&samples, Some("FluidPipes_sf2"), None, "Flute");
+        assert_eq!(hit, Some(deep.join("009_Flute.sfz")));
         let _ = std::fs::remove_dir_all(&root);
     }
 
