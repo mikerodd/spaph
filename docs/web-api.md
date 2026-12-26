@@ -69,8 +69,9 @@ and editor windows. That keeps a plugin loaded from the web behaving like one lo
 |---|---|---|---|
 | GET | `/api/v1/kinds` | - | `[{ "id": "rig", "label": "Rigs", "count": 3 }, ...]` |
 | GET | `/api/v1/scripts?kind=` | optional kind filter | `[{ "id": "...", "name": "...", "description": null, "kind": "rig", "params": [], "error": null }]` |
-| GET | `/api/v1/scenes` | - | `[{ "id": "...", "name": "...", "description": null, "sessions": [{ "id": "...", "name": "...", "exists": true }], "error": null }]` |
+| GET | `/api/v1/scenes` | - | `[{ "id": "...", "name": "...", "description": null, "entries": [{ "name": "...", "notes": null, "status": null, "session_id": "...", "session_exists": true, "sheet": false, "sheet_exists": null, "error": null }], "error": null }]` |
 | GET | `/api/v1/scenes/{id}` | - | one scene object |
+| POST | `/api/v1/scenes/{id}/entries/{idx}/open` | - | Gig-view tap: loads the entry's session (if any) and renders its sheet; `{ status, entry, session_error, sheet: { html, warnings } \| null, sheet_error }` |
 
 Scripts come from `script_dirs`; scenes come from `scene_dirs` and match
 `*.scene.json`. IDs are opaque; filesystem paths are not returned.
@@ -153,6 +154,7 @@ connected to the audio output at the same time. Links run on the console thread.
 | POST | `/api/v1/plugins/load` | `{ "plugin_id": "...", "alias"?: "...", "auto_connect"?: false }` | `{ "plugin": <loaded plugin>, "auto_connect"?: { "lines": [...], "warnings": [...] } }` |
 | DELETE | `/api/v1/plugins/{id}` | runtime instance id | `{ "id": number, "unloaded": true }` |
 | PUT | `/api/v1/plugins/{id}/gain` | `{ "gain": 0.8 }` | updated loaded plugin |
+| POST | `/api/v1/plugins/{id}/editor` | `{ "open": true }` | `{ "plugin": <loaded plugin>, "open": bool }` |
 
 Available plugin item:
 
@@ -199,6 +201,18 @@ Load behavior:
   the `midi1` virtual bus when that bus is bound to a real device. The response's
   `auto_connect.warnings` reports skipped or failed connections.
 - The CLI equivalent is `plugin load <path> auto`.
+
+### Engines (VNC)
+
+| Method | Path | Request | `data` |
+|---|---|---|---|
+| GET | `/api/v1/vnc/ws` | WebSocket upgrade | Binary relay to the host VNC server at `127.0.0.1:<vnc_port>` (config `vnc_port`, default 5900); loopback only |
+
+The Engines view shows the host desktop (including plugin editor windows)
+in the browser via noVNC over this socket. spaph only relays bytes: it
+never starts or configures the VNC server, and the VNC password is entered
+in the view per session and never stored. `resizeSession` stays off in
+the client so a tablet cannot reconfigure the host display.
 
 ### Presets
 

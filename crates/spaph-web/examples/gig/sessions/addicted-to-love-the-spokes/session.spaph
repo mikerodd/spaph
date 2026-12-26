@@ -1,0 +1,86 @@
+# spaph: kind=session
+# spaph: name=Addicted To Love (The Spokes)
+# track: Addicted To Love (The Spokes)
+# notes: Robert Palmer | 112 BPM
+# status: Rehearsed
+# live config: config-the-spokes.json
+# Zynthian ZS3 title: Addicted to love
+# Zynthian global transpose: 0
+plugin unload all
+
+# Zynthian main mix level: 0.8450000000000001
+# audio master 0.8450000000000001
+
+midi transpose 0
+
+# Unmapped Zynthian engines (TODO, no plugin load emitted):
+#   GxEcho (e.g. short name "JV/GxEcho-Stereo")
+
+# --- Chain 1 ---
+plugin load "C:/Program Files/VSTPlugins/Pianoteq 8.dll" as pianoteq_chain1
+# plugin preset load pianoteq_chain1 plugin_1.fxp
+plugin gain pianoteq_chain1 0.6136
+# Zynthian preset: AmbientMikeRhodes (bank: Vintage Tines MKII)
+
+# --- Chain 3 ---
+plugin load "C:/Program Files/Common Files/VST3/Dexed.vst3" as dexed_chain3
+# plugin preset load dexed_chain3 plugin_2.vstpreset
+# Zynthian preset: PianoBrite (bank: DX7II_FD-Voice64-A)
+
+# --- Chain 4 ---
+plugin load "c:/Program Files/Common Files/VST3/sforzando.vst3" as fluidsynth_chain4
+# plugin preset load fluidsynth_chain4 plugin_3.vstpreset
+plugin gain fluidsynth_chain4 0.7559
+# Zynthian preset: BrassSect (bank: BollandBrassSection)
+
+# --- Chain 6 ---
+plugin load "C:/Program Files/VSTPlugins/VstPlugins/amsynth.dll" as amsynth_chain6
+# plugin preset load amsynth_chain6 plugin_4.fxp
+# Zynthian preset: 123: WarmBrass (bank: BriansBank08)
+
+# --- Chain 7 ---
+plugin load "c:/Program Files/Common Files/VST3/sforzando.vst3" as fluidsynth_chain7
+# plugin preset load fluidsynth_chain7 plugin_5.vstpreset
+plugin gain fluidsynth_chain7 0.7559
+# Zynthian preset: Heavy Chord (bank: Heavy Guitars)
+
+# --- Chain 8 ---
+plugin load "C:/Program Files/Common Files/VST3/Surge Synth Team/Surge XT.vst3" as surge_xt_chain8
+# plugin preset load surge_xt_chain8 plugin_6.vstpreset
+# Zynthian preset: Bluelight/Rotary Blue (bank: Keys)
+
+# --- Chain 9 ---
+plugin load "C:/Program Files/Common Files/VST3/OB-Xd.vst3" as obxd_chain9
+# plugin preset load obxd_chain9 plugin_7.vstpreset
+plugin gain obxd_chain9 0.5445
+# Zynthian preset: Billie Brass (bank: 001-J3PO_Factory)
+
+# --- Chain 10 ---
+# TODO: unmapped Zynthian engine "GxEcho" (short name: JV/GxEcho-Stereo, chain 10) -- no plugin load emitted
+
+# MIDI routing (replace the port with your controller port or name)
+midi connect "midi2" pianoteq_chain1 only D#-1-B4 2
+midi connect "midi1" dexed_chain3 only A5-C7 1 transpose -24
+midi connect "midi1" fluidsynth_chain4 only C4-G#5 1 transpose -12
+midi connect "midi1" amsynth_chain6 only C4-G#5 1 transpose -12
+midi connect "midi1" fluidsynth_chain7 only B-1-B3 1 transpose 12
+midi connect "midi1" surge_xt_chain8 only B-1-B3 1 transpose 12
+midi connect "midi1" obxd_chain9 only A5-C7 1 transpose -24
+
+# Audio routing
+audio connect pianoteq_chain1
+audio connect dexed_chain3
+audio connect fluidsynth_chain4
+audio connect amsynth_chain6
+audio connect fluidsynth_chain7
+audio connect surge_xt_chain8
+audio connect obxd_chain9
+
+# Preset save commands (uncomment once the presets are set up)
+# plugin preset save pianoteq_chain1 scenes/sessions/addicted-to-love-the-spokes/plugin_1.fxp
+# plugin preset save dexed_chain3 scenes/sessions/addicted-to-love-the-spokes/plugin_2.vstpreset
+# plugin preset save fluidsynth_chain4 scenes/sessions/addicted-to-love-the-spokes/plugin_3.vstpreset
+# plugin preset save amsynth_chain6 scenes/sessions/addicted-to-love-the-spokes/plugin_4.fxp
+# plugin preset save fluidsynth_chain7 scenes/sessions/addicted-to-love-the-spokes/plugin_5.vstpreset
+# plugin preset save surge_xt_chain8 scenes/sessions/addicted-to-love-the-spokes/plugin_6.vstpreset
+# plugin preset save obxd_chain9 scenes/sessions/addicted-to-love-the-spokes/plugin_7.vstpreset

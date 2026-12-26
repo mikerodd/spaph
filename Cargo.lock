@@ -2789,6 +2789,7 @@ version = "0.14.0"
 dependencies = [
  "anyhow",
  "clap",
+ "futures-util",
  "libc",
  "reqwest",
  "rosc",
@@ -2807,6 +2808,7 @@ dependencies = [
  "spaph-vst3",
  "spaph-web",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "winapi",

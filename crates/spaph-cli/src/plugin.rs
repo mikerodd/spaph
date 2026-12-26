@@ -22,32 +22,12 @@ pub(crate) fn apply_editor_action(action: spaph_app::EditorAction) {
     }
 }
 
-pub(crate) fn load_plugin(
-    path: &Path,
-    class_id: Option<&str>,
-    alias: Option<&str>,
-    auto: bool,
-) -> std::result::Result<LoadedPlugin, CommandError> {
-    let mut out = OutputBuffer::default();
-    let info = spaph_app::load_plugin(path, class_id, alias)?;
-    let id = info.id;
-    if info.from_pool {
-        out.line(format!(
-            "armed plugin #{}{}",
-            id,
-            alias.map(|a| format!(" as {}", a)).unwrap_or_default()
-        ));
-        return Ok(LoadedPlugin { output: out });
-    }
-    out.line(format!("Loaded plugin #{}: {}", id, info.name));
-    out.line(format!("Vendor:  {}", info.vendor));
-    out.line(format!("Format:  {:?}", info.format));
-    out.line(format!("Inputs:  {}", info.num_inputs));
-    out.line(format!("Outputs: {}", info.num_outputs));
-    out.line(format!("Params:  {}", info.num_params));
+/// Apply a load's editor effect, reporting the outcome on the output.
+/// Shared by fresh and pooled loads, which behave the same.
+fn apply_editor_output(action: spaph_app::EditorAction, out: &mut OutputBuffer) {
     // Show the plugin editor by default, like `plugin show`. Failure (no GUI, or no display)
     // must not fail the load itself.
-    match info.editor {
+    match action {
         spaph_app::EditorAction::Open(pid) => match open_editor_window(pid) {
             Ok(()) => {
                 // Service the new window once immediately so it is painted without waiting for the
@@ -68,6 +48,33 @@ pub(crate) fn load_plugin(
         }
         spaph_app::EditorAction::None => {}
     }
+}
+
+pub(crate) fn load_plugin(
+    path: &Path,
+    class_id: Option<&str>,
+    alias: Option<&str>,
+    auto: bool,
+) -> std::result::Result<LoadedPlugin, CommandError> {
+    let mut out = OutputBuffer::default();
+    let info = spaph_app::load_plugin(path, class_id, alias)?;
+    let id = info.id;
+    if info.from_pool {
+        out.line(format!(
+            "armed plugin #{}{}",
+            id,
+            alias.map(|a| format!(" as {}", a)).unwrap_or_default()
+        ));
+        apply_editor_output(info.editor, &mut out);
+        return Ok(LoadedPlugin { output: out });
+    }
+    out.line(format!("Loaded plugin #{}: {}", id, info.name));
+    out.line(format!("Vendor:  {}", info.vendor));
+    out.line(format!("Format:  {:?}", info.format));
+    out.line(format!("Inputs:  {}", info.num_inputs));
+    out.line(format!("Outputs: {}", info.num_outputs));
+    out.line(format!("Params:  {}", info.num_params));
+    apply_editor_output(info.editor, &mut out);
     // Auto-connect defaults only when explicitly requested (`auto`), so scripts and
     // interactive loads are consistent: connections are opt-in.
     if auto {
@@ -346,6 +353,16 @@ pub(crate) fn run_plugin_unload(parts: &[String]) -> CommandResult {
             "invalid plugin id or alias".to_string(),
         ));
     };
+    // In scene mode, unload means "take out of service": park the instance
+    // in the pool for a later session load, like `unload all` does. The
+    // instance is only destroyed outside scene mode (or at scene end).
+    if state::scene().is_active() {
+        if spaph_app::move_to_pool(id) {
+            close_editor_window(id);
+            return Ok(vec![format!("moved {} to pool", id)].to_output());
+        }
+        return Err(CommandError::failed(format!("plugin {} not found", id)));
+    }
     unload_plugin(id).map_err(|e| CommandError::failed(format!("error: {}", e)))?;
     Ok(vec![format!("unloaded {}", id)].to_output())
 }

@@ -1,0 +1,20 @@
+{
+    "inherit": "addicted-to-love.json",
+    "display": [
+	"leadsheet",
+	"split",
+	"structure",
+	"html"
+    ],
+    "structure": {
+	"headers": ["Intro","Verse (no v.)","Verse","Verse","Chorus","Verse","Verse","Chorus","Verse","Verse", "Solo x2","Verse","Chorus","Verse x2"
+		   ],
+	"rows": [
+	    {"cells": [1   , 0             , 0     , 0     , 0      , 1     , 1     , 0      , 1     , 1     , 1        , 1     , 0      , 1   ]},
+	    {"cells": [0   , 0             , 1     , 1     , 0      , 0     , 1     , 1      , 0     , 0     , 0        , 1     , 1      , 1    ]},
+	    {"cells": [0   , 0             , 0     , 0     , 1      , 0     , 0     , 1      , 0     , 0     , 0        , 0     , 1      , 0    ]},
+	    {"cells": [0   , 0             , 0     , 0     , 1      , 0     , 0     , 1      , 0     , 0     , 1        , 0     , 1      , 0    ]}
+	]
+    }
+    
+}

@@ -167,7 +167,7 @@ async fn scripts_and_scenes_catalog_contract() {
     .unwrap();
     std::fs::write(
         dir.join("scenes").join("rehearsal.scene.json"),
-        r#"{"name":"Rehearsal","sessions":["sessions/warmup.spaph"]}"#,
+        r#"{"name":"Rehearsal","entries":["sessions/warmup.spaph"]}"#,
     )
     .unwrap();
     let _child = spawn_web(&dir, 18194).await;
@@ -214,8 +214,8 @@ async fn scripts_and_scenes_catalog_contract() {
         .unwrap();
     assert_eq!(v["data"].as_array().unwrap().len(), 1);
     assert_eq!(v["data"][0]["name"], "Rehearsal");
-    assert_eq!(v["data"][0]["sessions"][0]["name"], "Warmup");
-    assert_eq!(v["data"][0]["sessions"][0]["exists"], true);
+    assert_eq!(v["data"][0]["entries"][0]["name"], "Warmup");
+    assert_eq!(v["data"][0]["entries"][0]["session_exists"], true);
     let scene_id = v["data"][0]["id"].as_str().unwrap().to_string();
 
     let v: Value = client
@@ -1152,4 +1152,612 @@ async fn serves_web_client_static_files() {
     assert!(html.contains(">Session<"));
     assert!(html.contains(">Scene<"));
     assert!(html.contains("aria-label=\"Messages\""));
+    assert!(html.contains("Host management"));
+    assert!(html.contains("aria-label=\"View\""));
+    assert!(html.contains(">Engines<"));
+    assert!(shell.contains("/api/v1/vnc/ws"));
+
+    // The vendored noVNC client module is served for the Engines view.
+    let rfb = client
+        .get("http://127.0.0.1:18192/vendor/novnc/core/rfb.js")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(rfb.contains("class RFB"));
+    // Transitive imports of rfb.js (pako inflate/deflate) must be served
+    // too, or the dynamic import fails in the browser.
+    let pako = client
+        .get("http://127.0.0.1:18192/vendor/novnc/vendor/pako/lib/zlib/zstream.js")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pako.status(), 200);
+}
+
+#[tokio::test]
+async fn gig_open_entry_loads_session_and_renders_sheet() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("gigopen");
+    write_config(&dir);
+    write_index(&dir);
+    std::fs::create_dir_all(dir.join("scenes").join("sessions")).unwrap();
+    std::fs::create_dir_all(dir.join("scenes").join("tracks")).unwrap();
+    std::fs::write(
+        dir.join("scenes").join("sessions").join("dummy.spaph"),
+        "# spaph: kind=session\n# spaph: name=Dummy\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scenes").join("tracks").join("song.json"),
+        r#"{"display":["leadsheet","split","structure"],
+            "leadsheet":[{"label":"Intro","chords":"|< A | % >|","voltas":"1.,_","beat":"4/4,_"}],
+            "structure":{"headers":["Intro"],"rows":[{"cells":["x"]}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scenes").join("gigtest.scene.json"),
+        r#"{"name":"GigTest","entries":[
+            {"session":"sessions/dummy.spaph","sheet":"tracks/song.json",
+             "notes":"Artist | 100 BPM","status":"Rehearsed"},
+            {"sheet":"tracks/song.json","name":"Chart only"}
+        ]}"#,
+    )
+    .unwrap();
+    let _child = spawn_web(&dir, 18231).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18231/api/v1";
+
+    let v: Value = client
+        .get(format!("{base}/scenes"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let scene = &v["data"][0];
+    assert_eq!(scene["name"], "GigTest");
+    assert_eq!(scene["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(scene["entries"][0]["name"], "Dummy");
+    assert_eq!(scene["entries"][0]["status"], "Rehearsed");
+    assert_eq!(scene["entries"][0]["sheet"], true);
+    assert_eq!(scene["entries"][0]["session_exists"], true);
+    assert_eq!(scene["entries"][1]["name"], "Chart only");
+    assert!(scene["entries"][1]["session_id"].is_null());
+    let scene_id = scene["id"].as_str().unwrap().to_string();
+
+    // Out-of-range entry and unknown scene are 404s.
+    let res = client
+        .post(format!("{base}/scenes/{scene_id}/entries/9/open"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 404);
+    let res = client
+        .post(format!("{base}/scenes/nope/entries/0/open"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 404);
+
+    // Start the scene (preloads nothing: the dummy session has no plugins).
+    let v: Value = client
+        .post(format!("{base}/scenes/{scene_id}/start"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["data"]["scene"]["name"], "GigTest");
+
+    // Entry 0: session loads and the sheet renders (split -> warning).
+    let v: Value = client
+        .post(format!("{base}/scenes/{scene_id}/entries/0/open"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["data"]["session_error"].is_null(), "{v}");
+    assert!(v["data"]["sheet_error"].is_null(), "{v}");
+    let html = v["data"]["sheet"]["html"].as_str().unwrap();
+    assert!(html.contains("ls-line"), "{html}");
+    assert!(html.contains("ls-label"), "{html}");
+    assert!(html.contains("track-table"), "{html}");
+    assert!(
+        v["data"]["sheet"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("split block is not supported"))
+    );
+    assert_eq!(v["data"]["status"]["session"]["name"], "Dummy");
+
+    // Entry 1: sheet-only; no session touched, still renders.
+    let v: Value = client
+        .post(format!("{base}/scenes/{scene_id}/entries/1/open"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["data"]["session_error"].is_null());
+    assert!(
+        v["data"]["sheet"]["html"]
+            .as_str()
+            .unwrap()
+            .contains("ls-line")
+    );
+}
+
+/// Regression test: relative `scene_dirs` (the usual Windows config shape)
+/// must keep resolving after a scene has started. Catalog scans anchor to
+/// the startup working directory, never the process CWD, which a loaded
+/// plugin may have changed — with CWD-relative scans the scene list came
+/// back empty after start and entry opens failed with "unknown scene id".
+#[tokio::test]
+async fn gig_relative_scene_dirs_keep_working_after_start() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("gigrel");
+    write_index(&dir);
+    let cfg = json!({
+        "plugin_dirs": [],
+        "script_dirs": ["scripts"],
+        "scene_dirs": ["scenes"],
+        "preset_dirs": [],
+        "defaults": {"audio_output": null}
+    });
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    std::fs::write(
+        dir.join("config").join("settings.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("scenes").join("sessions")).unwrap();
+    std::fs::create_dir_all(dir.join("scenes").join("tracks")).unwrap();
+    std::fs::write(
+        dir.join("scenes").join("sessions").join("dummy.spaph"),
+        "# spaph: kind=session\n# spaph: name=Dummy\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scenes").join("tracks").join("song.json"),
+        r#"{"display":["leadsheet"],"leadsheet":[{"label":"Intro","chords":"| A |"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scenes").join("gigtest.scene.json"),
+        r#"{"name":"GigRel","entries":[
+            {"session":"sessions/dummy.spaph","sheet":"tracks/song.json"}
+        ]}"#,
+    )
+    .unwrap();
+
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_spaph"));
+    cmd.current_dir(&dir)
+        .arg("--config")
+        .arg(dir.join("config").join("settings.json"))
+        .arg("--working-dir")
+        .arg(&dir)
+        .arg("--web")
+        .arg("--web-port")
+        .arg("18247")
+        .arg("--osc-port")
+        .arg("19247")
+        .env("SPAPH_WEB_DIR", web_dir())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _child = ChildGuard(cmd.spawn().unwrap());
+    let mut up = false;
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", 18247)).is_ok() {
+            up = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(up, "web server did not start on port 18247");
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18247/api/v1";
+
+    let v: Value = client
+        .get(format!("{base}/scenes"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"].as_array().unwrap().len(), 1, "{v}");
+    let scene_id = v["data"][0]["id"].as_str().unwrap().to_string();
+
+    let v: Value = client
+        .post(format!("{base}/scenes/{scene_id}/start"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+
+    // The scene must still be listed (same id) after starting.
+    let v: Value = client
+        .get(format!("{base}/scenes"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["data"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["data"][0]["id"], scene_id, "{v}");
+
+    // And opening its entry must still resolve it.
+    let v: Value = client
+        .post(format!("{base}/scenes/{scene_id}/entries/0/open"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["data"]["session_error"].is_null(), "{v}");
+    assert!(
+        v["data"]["sheet"]["html"]
+            .as_str()
+            .unwrap()
+            .contains("ls-line")
+    );
+}
+
+/// Engines view: the VNC WebSocket must relay binary frames to the TCP
+/// server at the configured loopback port, and the editor endpoint must
+/// 404 for unknown plugins.
+#[tokio::test]
+async fn vnc_proxy_relays_binary_to_loopback() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("vncproxy");
+    write_index(&dir);
+
+    // Stand-in VNC server: echo everything back.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                loop {
+                    match stream.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if stream.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let cfg = json!({
+        "plugin_dirs": [],
+        "script_dirs": ["scripts"],
+        "scene_dirs": ["scenes"],
+        "preset_dirs": [],
+        "vnc_port": echo_port,
+        "defaults": {"audio_output": null}
+    });
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    std::fs::write(
+        dir.join("config").join("settings.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_spaph"));
+    cmd.current_dir(&dir)
+        .arg("--config")
+        .arg(dir.join("config").join("settings.json"))
+        .arg("--web")
+        .arg("--web-port")
+        .arg("18261")
+        .arg("--osc-port")
+        .arg("19261")
+        .env("SPAPH_WEB_DIR", web_dir())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _child = ChildGuard(cmd.spawn().unwrap());
+    let mut up = false;
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", 18261)).is_ok() {
+            up = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(up, "web server did not start on port 18261");
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18261/api/v1";
+
+    // Editor endpoint: unknown plugin is a 404.
+    let res = client
+        .post(format!("{base}/plugins/999999/editor"))
+        .json(&json!({ "open": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 404);
+
+    // VNC relay: binary round-trips through the loopback echo server.
+    let token = fs::read_to_string(dir.join("state").join("web-session-token")).unwrap();
+    let request = tokio_tungstenite::tungstenite::client::ClientRequestBuilder::new(
+        "ws://127.0.0.1:18261/api/v1/vnc/ws".parse().unwrap(),
+    )
+    .with_header("Authorization", format!("Bearer {}", token.trim()));
+    let (mut ws, _resp) = tokio_tungstenite::connect_async(request).await.unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::Binary(
+        b"hello-vnc".to_vec().into(),
+    ))
+    .await
+    .unwrap();
+    let echoed = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .expect("echo timed out")
+        .expect("stream ended")
+        .unwrap();
+    assert_eq!(
+        echoed,
+        tokio_tungstenite::tungstenite::Message::Binary(b"hello-vnc".to_vec().into())
+    );
+}
+
+/// The relay must survive a framebuffer-style flood: a bulk server-side
+/// blast (like TightVNC's first full update) followed by echo traffic,
+/// with bytes intact in both directions.
+#[tokio::test]
+async fn vnc_proxy_survives_bulk_flood() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("vncflood");
+    write_index(&dir);
+
+    let pattern: Vec<u8> = (0..(512 * 1024) as u32).map(|i| (i % 251) as u8).collect();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server_pattern = pattern.clone();
+    tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            if stream.write_all(&server_pattern).await.is_err() {
+                return;
+            }
+            let mut buf = vec![0u8; 4096];
+            loop {
+                match stream.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if stream.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let cfg = json!({
+        "plugin_dirs": [],
+        "script_dirs": ["scripts"],
+        "scene_dirs": ["scenes"],
+        "preset_dirs": [],
+        "vnc_port": port,
+        "defaults": {"audio_output": null}
+    });
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    std::fs::write(
+        dir.join("config").join("settings.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_spaph"));
+    cmd.current_dir(&dir)
+        .arg("--config")
+        .arg(dir.join("config").join("settings.json"))
+        .arg("--web")
+        .arg("--web-port")
+        .arg("18271")
+        .arg("--osc-port")
+        .arg("19271")
+        .env("SPAPH_WEB_DIR", web_dir())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _child = ChildGuard(cmd.spawn().unwrap());
+    let mut up = false;
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", 18271)).is_ok() {
+            up = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(up, "web server did not start on port 18271");
+
+    let token = fs::read_to_string(dir.join("state").join("web-session-token")).unwrap();
+    let request = tokio_tungstenite::tungstenite::client::ClientRequestBuilder::new(
+        "ws://127.0.0.1:18271/api/v1/vnc/ws".parse().unwrap(),
+    )
+    .with_header("Authorization", format!("Bearer {}", token.trim()));
+    let (mut ws, _resp) = tokio_tungstenite::connect_async(request).await.unwrap();
+
+    let mut received: Vec<u8> = Vec::new();
+    let collect = async {
+        while received.len() < pattern.len() {
+            match ws.next().await {
+                Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(data))) => {
+                    received.extend_from_slice(&data)
+                }
+                Some(Ok(_)) => {}
+                other => panic!("stream ended early at {} bytes: {other:?}", received.len()),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), collect)
+        .await
+        .expect("bulk flood timed out");
+    assert_eq!(received, pattern, "bulk bytes corrupted in relay");
+
+    // Client->server still works after the flood.
+    ws.send(tokio_tungstenite::tungstenite::Message::Binary(
+        b"after-flood".to_vec().into(),
+    ))
+    .await
+    .unwrap();
+    let echoed = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .expect("echo timed out")
+        .expect("stream ended")
+        .unwrap();
+    assert_eq!(
+        echoed,
+        tokio_tungstenite::tungstenite::Message::Binary(b"after-flood".to_vec().into())
+    );
+}
+
+/// In scene mode, DELETE /plugins/{id} parks the instance in the pool
+/// (like console `plugin unload`), so the session can load it again.
+#[tokio::test]
+async fn web_unload_parks_in_scene_mode() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("scenepark");
+    write_config(&dir);
+    write_index(&dir);
+    std::fs::create_dir_all(dir.join("scenes").join("sessions").join("s1")).unwrap();
+    std::fs::write(
+        dir.join("scenes")
+            .join("sessions")
+            .join("s1")
+            .join("session.spaph"),
+        format!("plugin unload all\nplugin load \"{plugin}\" as tone\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scenes").join("test.scene.json"),
+        r#"{"name":"ParkTest","entries":["sessions/s1"]}"#,
+    )
+    .unwrap();
+    let _child = spawn_web(&dir, 18281).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18281/api/v1";
+
+    let v: Value = client
+        .get(format!("{base}/scenes"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let scene_id = v["data"][0]["id"].as_str().unwrap().to_string();
+    let v: Value = client
+        .post(format!("{base}/scenes/{scene_id}/start"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+
+    let v: Value = client
+        .get(format!("{base}/sessions"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let session = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["scenes"] == json!(["ParkTest"]))
+        .expect("scene session listed");
+    let session_id = session["id"].as_str().unwrap().to_string();
+
+    let v: Value = client
+        .post(format!("{base}/sessions/{session_id}/load"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+
+    let v: Value = client
+        .get(format!("{base}/plugins/loaded"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tone = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["alias"] == "tone")
+        .expect("tone loaded");
+    let tone_id = tone["id"].as_u64().unwrap();
+
+    // Unload in scene mode parks instead of destroying.
+    let v: Value = client
+        .delete(format!("{base}/plugins/{tone_id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["data"]["pooled"], true, "{v}");
+
+    // The parked instance can be loaded again by the same session.
+    let v: Value = client
+        .post(format!("{base}/sessions/{session_id}/load"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
 }

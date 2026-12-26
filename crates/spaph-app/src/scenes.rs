@@ -4,7 +4,7 @@ use crate::{config, opaque_id, scripts::display_name};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// A session referenced by a scene manifest.
+/// A session referenced by a scene manifest entry.
 #[derive(Clone, Debug)]
 pub struct SessionInfo {
     pub id: String,
@@ -13,16 +13,70 @@ pub struct SessionInfo {
     pub exists: bool,
 }
 
-/// A scene manifest with its metadata and sessions.
+/// A track-sheet file referenced by a scene entry.
+#[derive(Clone, Debug)]
+pub struct SheetRef {
+    pub id: String,
+    pub path: PathBuf,
+    pub exists: bool,
+}
+
+/// One setlist entry: an optional session to load and/or an optional sheet
+/// to display, with optional display metadata. A plain string in the
+/// manifest is shorthand for an entry with only `session`.
+#[derive(Clone, Debug, Default)]
+pub struct SceneEntry {
+    pub session: Option<SessionInfo>,
+    pub sheet: Option<SheetRef>,
+    pub name: Option<String>,
+    pub notes: Option<String>,
+    pub status: Option<String>,
+    /// Set when this entry is malformed; the entry is still listed.
+    pub error: Option<String>,
+}
+
+impl SceneEntry {
+    /// Display name: explicit `name`, then the session's name, then the
+    /// sheet's file stem.
+    pub fn display_name(&self) -> String {
+        if let Some(name) = self.name.as_ref().filter(|n| !n.is_empty()) {
+            return name.clone();
+        }
+        if let Some(session) = &self.session {
+            return session.name.clone();
+        }
+        if let Some(sheet) = &self.sheet {
+            return sheet
+                .path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+        }
+        String::new()
+    }
+}
+
+/// A scene manifest with its metadata and setlist entries.
 #[derive(Clone, Debug)]
 pub struct SceneInfo {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
     pub path: PathBuf,
-    pub sessions: Vec<SessionInfo>,
-    /// Set when the manifest is invalid; the scene is still listed.
+    pub entries: Vec<SceneEntry>,
+    /// Set when the manifest (or an entry in it) is invalid; the scene is
+    /// still listed.
     pub error: Option<String>,
+}
+
+impl SceneInfo {
+    /// Sessions referenced by entries that have one, in entry order.
+    pub fn sessions(&self) -> Vec<&SessionInfo> {
+        self.entries
+            .iter()
+            .filter_map(|e| e.session.as_ref())
+            .collect()
+    }
 }
 
 fn is_scene_file(path: &Path) -> bool {
@@ -84,6 +138,68 @@ fn session_info(manifest_dir: &Path, raw: &str) -> SessionInfo {
     }
 }
 
+fn sheet_info(manifest_dir: &Path, raw: &str) -> SheetRef {
+    let path = manifest_dir.join(raw);
+    let exists = path.exists();
+    let path = if exists {
+        std::fs::canonicalize(&path).unwrap_or(path.clone())
+    } else {
+        path.clone()
+    };
+    SheetRef {
+        id: opaque_id(&path.to_string_lossy()),
+        path,
+        exists,
+    }
+}
+
+fn entry_from_value(manifest_dir: &Path, item: &serde_json::Value) -> SceneEntry {
+    if let Some(raw) = item.as_str() {
+        return SceneEntry {
+            session: Some(session_info(manifest_dir, raw)),
+            ..Default::default()
+        };
+    }
+    let Some(obj) = item.as_object() else {
+        return SceneEntry {
+            error: Some("invalid scene entry".to_string()),
+            ..Default::default()
+        };
+    };
+    let mut entry = SceneEntry::default();
+    let mut error: Option<String> = None;
+    match obj.get("session") {
+        None => {}
+        Some(v) => match v.as_str() {
+            Some(raw) => entry.session = Some(session_info(manifest_dir, raw)),
+            None => error = Some("invalid session path".to_string()),
+        },
+    }
+    match obj.get("sheet") {
+        None => {}
+        Some(v) => match v.as_str() {
+            Some(raw) => entry.sheet = Some(sheet_info(manifest_dir, raw)),
+            None => {
+                error.get_or_insert_with(|| "invalid sheet path".to_string());
+            }
+        },
+    }
+    entry.name = obj.get("name").and_then(|v| v.as_str()).map(str::to_string);
+    entry.notes = obj
+        .get("notes")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    entry.status = obj
+        .get("status")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    if entry.session.is_none() && entry.sheet.is_none() {
+        error.get_or_insert_with(|| "entry has neither session nor sheet".to_string());
+    }
+    entry.error = error;
+    entry
+}
+
 pub fn scene_from_path(path: &Path) -> SceneInfo {
     let id = opaque_id(&path.to_string_lossy());
     let fallback = scene_stem(path);
@@ -95,7 +211,7 @@ pub fn scene_from_path(path: &Path) -> SceneInfo {
                 name: fallback,
                 description: None,
                 path: path.to_path_buf(),
-                sessions: Vec::new(),
+                entries: Vec::new(),
                 error: Some(e.to_string()),
             };
         }
@@ -108,7 +224,7 @@ pub fn scene_from_path(path: &Path) -> SceneInfo {
                 name: fallback,
                 description: None,
                 path: path.to_path_buf(),
-                sessions: Vec::new(),
+                entries: Vec::new(),
                 error: Some(e.to_string()),
             };
         }
@@ -123,25 +239,26 @@ pub fn scene_from_path(path: &Path) -> SceneInfo {
         .and_then(|v| v.as_str())
         .map(str::to_string);
     let manifest_dir = path.parent().unwrap_or(Path::new("."));
-    let mut sessions = Vec::new();
+    let mut entries = Vec::new();
     let mut error = None;
-    match value.get("sessions").and_then(|v| v.as_array()) {
+    match value.get("entries").and_then(|v| v.as_array()) {
         Some(list) => {
             for item in list {
-                match item.as_str() {
-                    Some(raw) => sessions.push(session_info(manifest_dir, raw)),
-                    None => error = Some("invalid session path".to_string()),
+                let entry = entry_from_value(manifest_dir, item);
+                if error.is_none() {
+                    error = entry.error.clone();
                 }
+                entries.push(entry);
             }
         }
-        None => error = Some("scene manifest missing sessions".to_string()),
+        None => error = Some("scene manifest missing entries".to_string()),
     }
     SceneInfo {
         id,
         name,
         description,
         path: path.to_path_buf(),
-        sessions,
+        entries,
         error,
     }
 }
@@ -166,9 +283,14 @@ pub fn scan_scenes(dirs: &[PathBuf]) -> Vec<SceneInfo> {
 
 /// All scenes from the configured `scene_dirs`.
 pub fn scene_catalog() -> Vec<SceneInfo> {
-    let dirs = config()
+    let dirs: Vec<PathBuf> = config()
         .read()
-        .map(|cfg| cfg.scene_dirs.clone())
+        .map(|cfg| {
+            cfg.scene_dirs
+                .iter()
+                .map(|d| crate::catalog::resolve_scan_dir(d))
+                .collect::<Vec<PathBuf>>()
+        })
         .unwrap_or_default();
     scan_scenes(&dirs)
 }
@@ -191,17 +313,24 @@ mod tests {
     }
 
     #[test]
-    fn scan_reads_names_and_sessions() {
+    fn scan_reads_names_and_entries() {
         let dir = temp_dir("scan");
         std::fs::create_dir_all(dir.join("sessions")).unwrap();
+        std::fs::create_dir_all(dir.join("tracks")).unwrap();
         std::fs::write(
             dir.join("sessions").join("warmup.spaph"),
             "# spaph: kind=session\n# spaph: name=Warmup\n",
         )
         .unwrap();
+        std::fs::write(dir.join("tracks").join("warmup.json"), "{}").unwrap();
         std::fs::write(
             dir.join("the-spokes.scene.json"),
-            r#"{"name":"The Spokes","description":"Rehearsal","sessions":["sessions/warmup.spaph","sessions/missing.spaph"]}"#,
+            r#"{"name":"The Spokes","description":"Rehearsal","entries":[
+                "sessions/warmup.spaph",
+                {"session":"sessions/missing.spaph","sheet":"tracks/warmup.json",
+                 "name":"Warmup (take 2)","notes":"Artist | 120 BPM","status":"Rehearsed"},
+                {"sheet":"tracks/gone.json"}
+            ]}"#,
         )
         .unwrap();
         std::fs::write(dir.join("not-a-scene.json"), "{}").unwrap();
@@ -212,10 +341,47 @@ mod tests {
         assert_eq!(scene.name, "The Spokes");
         assert_eq!(scene.description.as_deref(), Some("Rehearsal"));
         assert!(scene.error.is_none());
-        assert_eq!(scene.sessions.len(), 2);
-        assert_eq!(scene.sessions[0].name, "Warmup");
-        assert!(scene.sessions[0].exists);
-        assert!(!scene.sessions[1].exists);
+        assert_eq!(scene.entries.len(), 3);
+        // String shorthand: session only.
+        let first = &scene.entries[0];
+        assert_eq!(first.session.as_ref().unwrap().name, "Warmup");
+        assert!(first.session.as_ref().unwrap().exists);
+        assert!(first.sheet.is_none());
+        assert_eq!(first.display_name(), "Warmup");
+        // Full object entry.
+        let second = &scene.entries[1];
+        let session = second.session.as_ref().unwrap();
+        assert!(!session.exists);
+        assert!(second.sheet.as_ref().unwrap().exists);
+        assert_eq!(second.notes.as_deref(), Some("Artist | 120 BPM"));
+        assert_eq!(second.status.as_deref(), Some("Rehearsed"));
+        assert_eq!(second.display_name(), "Warmup (take 2)");
+        // Sheet-only entry with a missing file.
+        let third = &scene.entries[2];
+        assert!(third.session.is_none());
+        assert!(!third.sheet.as_ref().unwrap().exists);
+        assert_eq!(third.display_name(), "gone");
+        // Derived session list skips the sheet-only entry.
+        let sessions = scene.sessions();
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].name, "Warmup");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_entries_are_listed_with_errors() {
+        let dir = temp_dir("entries");
+        std::fs::write(
+            dir.join("bad.scene.json"),
+            r#"{"name":"Bad","entries":[{"notes":"no session or sheet"},42]}"#,
+        )
+        .unwrap();
+        let scenes = scan_scenes(std::slice::from_ref(&dir));
+        assert_eq!(scenes.len(), 1);
+        let scene = &scenes[0];
+        assert_eq!(scene.entries.len(), 2, "entries are never dropped");
+        assert!(scene.entries.iter().all(|e| e.error.is_some()));
+        assert!(scene.error.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

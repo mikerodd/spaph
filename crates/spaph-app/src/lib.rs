@@ -28,7 +28,7 @@ pub use catalog::{
     resolve_plugin_ref, save_config_defaults, save_favorites, scan_plugins, scan_presets,
     web_plugin_id,
 };
-pub use defaults::{Defaults, defaults, set_defaults};
+pub use defaults::{Defaults, defaults, set_defaults, vnc_port};
 pub use editor::EditorAction;
 pub use error::{AppError, AppResult};
 pub use midi::{
@@ -55,7 +55,9 @@ pub use rig::{
     snapshot as snapshot_rig,
 };
 pub use scene::{scene_end, scene_start};
-pub use scenes::{SceneInfo, SessionInfo, scan_scenes, scene_by_id, scene_catalog};
+pub use scenes::{
+    SceneEntry, SceneInfo, SessionInfo, SheetRef, scan_scenes, scene_by_id, scene_catalog,
+};
 pub use scripts::{
     ScriptInfo, display_name, kind_label, scan_scripts, script_catalog, scripts_of_kind,
 };

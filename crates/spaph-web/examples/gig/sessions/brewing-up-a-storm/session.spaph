@@ -1,0 +1,51 @@
+# spaph: kind=session
+# spaph: name=Brewing up a storm
+# track: Brewing up a storm
+# notes: The Stunning | 154 BPM
+# status: Rehearsed
+# live config: config-the-spokes.json
+# Zynthian global transpose: 0
+plugin unload all
+
+# Zynthian main mix level: 0.6888668785571737
+# audio master 0.6888668785571737
+
+midi transpose 0
+
+# Unmapped Zynthian engines (TODO, no plugin load emitted):
+#   GxEcho (e.g. short name "JV/GxEcho-Stereo")
+
+# --- Chain 4 ---
+plugin load "c:/Program Files/Common Files/VST3/sforzando.vst3" as fluidsynth_chain4
+# plugin preset load fluidsynth_chain4 plugin_1.vstpreset
+plugin gain fluidsynth_chain4 0.7559
+# Zynthian preset: Overdrive GU (bank: Guitars Universal 1.4)
+
+# --- Chain 7 ---
+plugin load "c:/Program Files/Common Files/VST3/sforzando.vst3" as fluidsynth_chain7
+# plugin preset load fluidsynth_chain7 plugin_2.vstpreset
+plugin gain fluidsynth_chain7 0.7559
+# Zynthian preset: Muted Guitar GU (bank: Guitars Universal 1.4)
+
+# --- Chain 8 ---
+plugin load "C:/Program Files/Common Files/VST3/Surge Synth Team/Surge XT.vst3" as surge_xt_chain8
+# plugin preset load surge_xt_chain8 plugin_3.vstpreset
+# Zynthian preset: Boll (bank: Leads)
+
+# --- Chain 10 ---
+# TODO: unmapped Zynthian engine "GxEcho" (short name: JV/GxEcho-Stereo, chain 10) -- no plugin load emitted
+
+# MIDI routing (replace the port with your controller port or name)
+midi connect "midi1" fluidsynth_chain4 only C-1-B3 1
+midi connect "midi2" fluidsynth_chain7 only C-1-E9 2 transpose -12
+midi connect "midi1" surge_xt_chain8 only C4-G9 1 transpose -12
+
+# Audio routing
+audio connect fluidsynth_chain4
+audio connect fluidsynth_chain7
+audio connect surge_xt_chain8
+
+# Preset save commands (uncomment once the presets are set up)
+# plugin preset save fluidsynth_chain4 scenes/sessions/brewing-up-a-storm/plugin_1.vstpreset
+# plugin preset save fluidsynth_chain7 scenes/sessions/brewing-up-a-storm/plugin_2.vstpreset
+# plugin preset save surge_xt_chain8 scenes/sessions/brewing-up-a-storm/plugin_3.vstpreset

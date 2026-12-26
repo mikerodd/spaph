@@ -257,16 +257,30 @@ async fn unload_plugin(Path(id): Path<u32>) -> impl IntoResponse {
     // detach it from the audio graph, drop its links, and then remove it. This also
     // closes its editor on the console thread that owns the window.
     match on_console(move || {
-        crate::console().close_editor(id);
-        spaph_app::unload_plugin(id)?;
-        Ok(())
+        if !spaph_app::has_plugin(id) {
+            return Err(spaph_app::AppError::not_found(format!(
+                "unknown plugin id: {id}"
+            )));
+        }
+        // Mirror console `plugin unload`: in scene mode the instance is
+        // parked in the pool, not destroyed.
+        let pooled = if spaph_app::scene().is_active() {
+            let parked = spaph_app::move_to_pool(id);
+            crate::console().close_editor(id);
+            parked
+        } else {
+            crate::console().close_editor(id);
+            spaph_app::unload_plugin(id)?;
+            false
+        };
+        Ok(pooled)
     })
     .await
     {
-        Ok(()) => {
+        Ok(pooled) => {
             events::plugin_unloaded(id);
             events::status_changed(status_json());
-            ok(json!({"id": id, "unloaded": true}))
+            ok(json!({"id": id, "unloaded": true, "pooled": pooled}))
         }
         Err(e) => app_error(e),
     }
@@ -299,6 +313,35 @@ async fn put_plugin_gain(Path(id): Path<u32>, Json(req): Json<GainReq>) -> impl 
             ok(view)
         }
         Err(e) => app_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditorReq {
+    open: bool,
+}
+
+/// Show or hide a plugin's editor window (Engines view). Opening creates
+/// the editor lazily, exactly like `plugin show` on the console.
+async fn post_plugin_editor(Path(id): Path<u32>, Json(req): Json<EditorReq>) -> impl IntoResponse {
+    if !spaph_app::has_plugin(id) {
+        return not_found(format!("unknown plugin id: {id}"));
+    }
+    let open = req.open;
+    match on_console_typed::<Value, String, _>(move || {
+        crate::console().show_editor(id, open)?;
+        spaph_app::plugin_view(id)
+            .map(|p| plugin_json(&p))
+            .ok_or_else(|| format!("unknown plugin id: {id}"))
+    })
+    .await
+    {
+        Ok(view) => {
+            events::plugin_changed(view.clone());
+            ok(json!({ "plugin": view, "open": open }))
+        }
+        Err(e) => internal(e),
     }
 }
 
@@ -740,16 +783,25 @@ fn script_json(script: &spaph_app::ScriptInfo) -> Value {
     })
 }
 
+fn entry_json(entry: &spaph_app::SceneEntry) -> Value {
+    json!({
+        "name": entry.display_name(),
+        "notes": entry.notes,
+        "status": entry.status,
+        "session_id": entry.session.as_ref().map(|s| s.id.clone()),
+        "session_exists": entry.session.as_ref().map(|s| s.exists),
+        "sheet": entry.sheet.is_some(),
+        "sheet_exists": entry.sheet.as_ref().map(|s| s.exists),
+        "error": entry.error,
+    })
+}
+
 fn scene_json(scene: &spaph_app::SceneInfo) -> Value {
     json!({
         "id": scene.id,
         "name": scene.name,
         "description": scene.description,
-        "sessions": scene.sessions.iter().map(|s| json!({
-            "id": s.id,
-            "name": s.name,
-            "exists": s.exists,
-        })).collect::<Vec<_>>(),
+        "entries": scene.entries.iter().map(entry_json).collect::<Vec<_>>(),
         "error": scene.error,
     })
 }
@@ -867,6 +919,62 @@ async fn end_scene() -> impl IntoResponse {
         Ok(status) => ok_status(status),
         Err(e) => app_error(e),
     }
+}
+
+/// Gig-view tap on a setlist entry: load its session (if any) on the console
+/// thread, then render its sheet (if any). A failed session load is reported
+/// in the body but never blocks the sheet, mirroring live-session's tap.
+async fn open_scene_entry(Path((scene_id, idx)): Path<(String, usize)>) -> impl IntoResponse {
+    let Some(scene) = spaph_app::scene_by_id(&scene_id) else {
+        return not_found(format!("unknown scene id: {scene_id}"));
+    };
+    let Some(entry) = scene.entries.get(idx) else {
+        return not_found(format!("scene {scene_id} has no entry {idx}"));
+    };
+    let mut session_error: Option<String> = None;
+    if let Some(session) = &entry.session {
+        if session.exists {
+            match spaph_app::session_by_id(&session.id) {
+                Some(session_entry) => {
+                    match on_console(move || {
+                        crate::console().load_session(session_entry)?;
+                        Ok(())
+                    })
+                    .await
+                    {
+                        Ok(()) => events::status_changed(status_json()),
+                        Err(e) => session_error = Some(e.to_string()),
+                    }
+                }
+                None => session_error = Some("session not found in catalog".to_string()),
+            }
+        } else {
+            session_error = Some("session file not found".to_string());
+        }
+    }
+    let (mut sheet, mut sheet_error) = (None::<Value>, None::<String>);
+    if let Some(sheet_ref) = &entry.sheet {
+        if sheet_ref.exists {
+            match super::gig::render_sheet(&sheet_ref.path) {
+                Ok(rendered) => {
+                    sheet = Some(json!({
+                        "html": rendered.html,
+                        "warnings": rendered.warnings,
+                    }));
+                }
+                Err(e) => sheet_error = Some(e),
+            }
+        } else {
+            sheet_error = Some("sheet file not found".to_string());
+        }
+    }
+    ok(json!({
+        "status": status_json(),
+        "entry": entry_json(entry),
+        "session_error": session_error,
+        "sheet": sheet,
+        "sheet_error": sheet_error,
+    }))
 }
 
 async fn get_status() -> impl IntoResponse {
@@ -1009,6 +1117,8 @@ pub(super) fn protected_routes() -> Router<WebState> {
         .route("/plugins/load", post(load_plugin))
         .route("/plugins/{id}", delete(unload_plugin))
         .route("/plugins/{id}/gain", put(put_plugin_gain))
+        .route("/plugins/{id}/editor", post(post_plugin_editor))
+        .route("/vnc/ws", get(crate::vnc::ws_vnc))
         .route(
             "/plugins/{id}/preset-files",
             get(list_preset_files).post(capture_preset),
@@ -1039,6 +1149,7 @@ pub(super) fn protected_routes() -> Router<WebState> {
         .route("/scenes/end", post(end_scene))
         .route("/scenes/{id}", get(get_scene))
         .route("/scenes/{id}/start", post(start_scene))
+        .route("/scenes/{id}/entries/{idx}/open", post(open_scene_entry))
         .route("/sessions", get(list_sessions))
         .route("/sessions/save", post(save_session))
         .route("/sessions/{id}/load", post(load_session))

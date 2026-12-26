@@ -1075,7 +1075,7 @@ fn scene_start_and_end_reset_midi_transpose() {
     std::fs::create_dir_all(&sess_dir).unwrap();
     std::fs::write(sess_dir.join("session.spaph"), "# no plugins\n").unwrap();
     let manifest = dir.join("scene.json");
-    std::fs::write(&manifest, r#"{"name":"test","sessions":["sess"]}"#).unwrap();
+    std::fs::write(&manifest, r#"{"name":"test","entries":["sess"]}"#).unwrap();
     std::fs::write(
         dir.join("s.spaph"),
         format!(
@@ -1124,7 +1124,7 @@ fn scene_start_unloads_plugins_left_by_session_load() {
     )
     .unwrap();
     let manifest = dir.join("scene.json");
-    std::fs::write(&manifest, r#"{"name":"test","sessions":["sess"]}"#).unwrap();
+    std::fs::write(&manifest, r#"{"name":"test","entries":["sess"]}"#).unwrap();
     std::fs::write(
         dir.join("s.spaph"),
         format!(
@@ -1168,6 +1168,68 @@ fn scene_start_unloads_plugins_left_by_session_load() {
         text.matches("midi transpose: 0").count(),
         2,
         "scene start and scene end must reset transpose: {text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scene_mode_unload_parks_and_session_load_reopens_editor() {
+    let plugin = "/usr/lib/vst/amsynth_vst.so";
+    if !std::path::Path::new(plugin).exists() {
+        eprintln!("skipped: {plugin} not installed");
+        return;
+    }
+    let dir = scratch("sceneunloadpark");
+    let sess_dir = dir.join("sess");
+    std::fs::create_dir_all(&sess_dir).unwrap();
+    std::fs::write(
+        sess_dir.join("session.spaph"),
+        format!("plugin unload all\nplugin load \"{plugin}\" as tone\n"),
+    )
+    .unwrap();
+    let manifest = dir.join("scene.json");
+    std::fs::write(&manifest, r#"{"name":"test","entries":["sess"]}"#).unwrap();
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!(
+            "scene start {}\nsession load {}\nplugin unload tone\nsession load {}\nscene end\n",
+            manifest.display(),
+            sess_dir.display(),
+            sess_dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "s.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    let text = String::from_utf8_lossy(&out.stdout);
+    let combined = format!("{text}\n{err}");
+    assert_eq!(out.status.code(), Some(0), "{combined}");
+    // Single unload in scene mode parks the instance instead of destroying it.
+    assert!(
+        text.contains("to pool"),
+        "unload must park in scene mode: {combined}"
+    );
+    assert!(
+        !combined.contains("no pooled plugin"),
+        "reload after unload must pop the parked instance: {combined}"
+    );
+    // Each pop now attempts to open the editor (opened, or a warning when
+    // headless) — twice: first load and the reload after parking.
+    let attempts = combined.matches("editor opened for plugin").count()
+        + combined.matches("could not open editor").count();
+    assert!(
+        attempts >= 2,
+        "pool pops in scene mode must attempt editor open: {combined}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

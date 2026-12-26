@@ -22,16 +22,29 @@ pub fn scene_start(manifest: &Path, mut close_editor: impl FnMut(u32)) -> AppRes
     let text = std::fs::read_to_string(&manifest).map_err(|e| AppError::internal(e.to_string()))?;
     let v: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| AppError::invalid(e.to_string()))?;
-    let sessions_arr = v
-        .get("sessions")
+    let entries_arr = v
+        .get("entries")
         .and_then(|x| x.as_array())
-        .ok_or_else(|| AppError::invalid("scene manifest missing sessions"))?;
+        .ok_or_else(|| AppError::invalid("scene manifest missing entries"))?;
     let manifest_dir = manifest.parent().unwrap_or(Path::new("."));
     let mut sessions = Vec::new();
-    for s in sessions_arr {
-        let s = s
-            .as_str()
-            .ok_or_else(|| AppError::invalid("invalid session path"))?;
+    for item in entries_arr {
+        // Entries may be a plain session path or an object; only entries
+        // with a session take part in preloading.
+        let raw = match item.as_str() {
+            Some(s) => Some(s),
+            None => match item.as_object() {
+                Some(obj) => match obj.get("session") {
+                    None => None,
+                    Some(v) => Some(
+                        v.as_str()
+                            .ok_or_else(|| AppError::invalid("invalid session path"))?,
+                    ),
+                },
+                None => return Err(AppError::invalid("invalid scene entry")),
+            },
+        };
+        let Some(s) = raw else { continue };
         let p = manifest_dir.join(s);
         let p = if p.is_dir() {
             p.join("session.spaph")
