@@ -279,6 +279,13 @@
     .form-error { color: var(--error); font-size: .82rem; margin: 8px 0 0; }
     .preset-row { width: 100%; text-align: left; font: inherit; color: var(--text); }
     .preset-row:disabled { opacity: .5; }
+    .rig-apply {
+      flex: 1; min-width: 0; min-height: 40px; padding: 0; text-align: left;
+      font: inherit; color: var(--text); background: transparent; border: 0;
+    }
+    .rig-apply .title { display: block; }
+    .rig-apply:disabled, .rig-delete:disabled { opacity: .45; }
+    .rig-delete { color: var(--error); }
     .preset-session { color: var(--muted); font-weight: 400; font-size: .8rem; margin-left: 5px; }
     /* Plugin card: MIDI | name | audio | actions */
     .plugin-labels,
@@ -499,10 +506,6 @@
                     :title="b.device ? 'bound' : 'not connected'"></span>
             </div>
           </template>
-        </div>
-        <div class="row">
-          <button class="btn" @click="loadDevices()" :disabled="loading">Refresh devices</button>
-          <button class="btn" @click="openRigSave()" :disabled="loading">Save as rig…</button>
         </div>
       </section>
 
@@ -832,10 +835,15 @@
       <div class="modal-body">
         <div class="list plugin-scroll" style="max-height:50vh">
           <template x-for="r in rigs" :key="r.id">
-            <button type="button" class="list-row" @click="applyRigFromModal(r.id)"
-                    :disabled="rigLoadModal.busy">
-              <span class="grow title" x-text="r.name"></span>
-            </button>
+            <div class="list-row">
+              <button class="icon-btn rig-delete" type="button" @click="deleteRig(r)"
+                      :disabled="rigLoadModal.busy"
+                      aria-label="Delete rig" title="Delete rig">×</button>
+              <button type="button" class="rig-apply" @click="applyRigFromModal(r.id)"
+                      :disabled="rigLoadModal.busy">
+                <span class="title" x-text="r.name"></span>
+              </button>
+            </div>
           </template>
           <div class="empty-state" x-show="rigs.length === 0">
             <strong>No rigs found</strong>

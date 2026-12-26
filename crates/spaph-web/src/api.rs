@@ -915,6 +915,13 @@ async fn apply_rig(Path(id): Path<String>) -> impl IntoResponse {
     }
 }
 
+async fn delete_rig(Path(id): Path<String>) -> impl IntoResponse {
+    match spaph_app::delete_rig(&id) {
+        Ok(_) => ok(json!({ "deleted": true, "id": id })),
+        Err(e) => app_error(e),
+    }
+}
+
 async fn list_rigs() -> impl IntoResponse {
     ok(json!(
         spaph_app::rig_catalog()
@@ -1036,6 +1043,7 @@ pub(super) fn protected_routes() -> Router<WebState> {
         .route("/sessions/save", post(save_session))
         .route("/sessions/{id}/load", post(load_session))
         .route("/rigs", get(list_rigs).post(save_rig))
+        .route("/rigs/{id}", delete(delete_rig))
         .route("/rigs/{id}/apply", post(apply_rig))
         .route("/status", get(get_status))
         .route("/events", get(ws_events))

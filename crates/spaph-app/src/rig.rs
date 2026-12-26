@@ -82,6 +82,22 @@ pub fn save_rig(name: &str) -> crate::AppResult<PathBuf> {
     Ok(path)
 }
 
+/// Delete the rig script with catalog `id`, removing its file. Live
+/// bindings/device stay as they are; if the deleted rig was the applied
+/// one, the performance state no longer references it.
+pub fn delete_rig(id: &str) -> crate::AppResult<PathBuf> {
+    use crate::AppError;
+    let Some(rig) = rig_catalog().into_iter().find(|r| r.id == id) else {
+        return Err(AppError::not_found(format!("unknown rig id: {}", id)));
+    };
+    std::fs::remove_file(&rig.path)
+        .map_err(|e| AppError::internal(format!("{}: {}", rig.path.display(), e)))?;
+    if crate::performance().rig().is_some_and(|r| r.id == id) {
+        crate::performance().set_rig(None);
+    }
+    Ok(rig.path)
+}
+
 /// The rig state a failed rig script should restore: MIDI bindings, audio
 /// output, master gain and global transpose.
 #[derive(Clone, Debug)]

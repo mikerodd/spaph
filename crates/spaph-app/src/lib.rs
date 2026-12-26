@@ -51,7 +51,8 @@ pub use presets::{
     validate_preset_name,
 };
 pub use rig::{
-    RigSnapshot, restore as restore_rig, rig_catalog, save_rig, snapshot as snapshot_rig,
+    RigSnapshot, delete_rig, restore as restore_rig, rig_catalog, save_rig,
+    snapshot as snapshot_rig,
 };
 pub use scene::{scene_end, scene_start};
 pub use scenes::{SceneInfo, SessionInfo, scan_scenes, scene_by_id, scene_catalog};

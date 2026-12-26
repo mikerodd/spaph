@@ -42,6 +42,7 @@ function shellApp() {
     },
     pluginsModal: { open: false, error: '' },
     rigModal: { open: false, name: '', busy: false, error: '' },
+    rigLoadModal: { open: false, busy: false, error: '' },
     sessionModal: { open: false, name: '', overwrite: false, busy: false, error: '' },
     audioModal: { open: false, plugin: null, connectTo: '', busy: false, error: '' },
     midiModal: {
@@ -126,6 +127,11 @@ function shellApp() {
       if (!s || !('midi_bindings' in s)) return;
       this.status = s;
       if (s.version) this.version = s.version;
+      // The Audio device dropdown shows the live device: mirror it from
+      // status so a rig load (which sets the device live, without touching
+      // persisted defaults) is reflected immediately.
+      this.defaults.audio_output = (!s.audio_output || s.audio_output === 'default')
+        ? '' : s.audio_output;
     },
 
     // ---- devices and defaults --------------------------------------------
@@ -144,7 +150,11 @@ function shellApp() {
     },
     async loadDefaults() {
       const d = await shellApi('/api/v1/defaults');
-      this.defaults = { audio_output: d.audio_output || '' };
+      // Once status has synced the live device into defaults, don't let
+      // the persisted value (loaded concurrently by refreshAll) clobber it.
+      if (this.status.audio_output == null) {
+        this.defaults = { audio_output: d.audio_output || '' };
+      }
     },
     async saveDefaults() {
       try {
@@ -193,19 +203,43 @@ function shellApp() {
     async loadRigs() {
       this.rigs = await shellApi('/api/v1/rigs');
     },
-    async applyRig(id) {
+    openRigLoad() {
+      this.closeModals('rigLoadModal');
+      this.rigLoadModal = { open: true, busy: false, error: '' };
+      this.loadRigs().catch(e => this.notify('error', e.message));
+    },
+    closeRigLoad() {
+      this.rigLoadModal.open = false;
+    },
+    async applyRigFromModal(id) {
       if (!id) return;
-      this.loading = true;
+      this.rigLoadModal.busy = true;
+      this.rigLoadModal.error = '';
       try {
         const status = await shellApi('/api/v1/rigs/' + encodeURIComponent(id) + '/apply', { method: 'POST' });
         this.applyStatus(status);
         this.notify('ok', `Rig “${status.rig?.name || id}” applied`);
-        await Promise.all([this.loadSessions(), this.loadScenes()]);
+        this.rigLoadModal.open = false;
+        await Promise.all([this.loadSessions(), this.loadScenes(), this.loadDevices()]);
       } catch (e) {
-        this.notify('error', e.message);
-        await this.loadStatus();
+        this.rigLoadModal.error = e.message;
       } finally {
-        this.loading = false;
+        this.rigLoadModal.busy = false;
+      }
+    },
+    async deleteRig(r) {
+      if (!r?.id || this.rigLoadModal.busy) return;
+      if (!confirm(`Delete rig “${r.name}”? This removes its script file.`)) return;
+      this.rigLoadModal.busy = true;
+      this.rigLoadModal.error = '';
+      try {
+        await shellApi('/api/v1/rigs/' + encodeURIComponent(r.id), { method: 'DELETE' });
+        this.notify('ok', `Rig “${r.name}” deleted`);
+        await Promise.all([this.loadRigs(), this.loadStatus()]);
+      } catch (e) {
+        this.rigLoadModal.error = e.message;
+      } finally {
+        this.rigLoadModal.busy = false;
       }
     },
     openRigSave() {
@@ -312,12 +346,12 @@ function shellApp() {
 
     // ---- plugins ----------------------------------------------------------
     closeModals(keep) {
-      for (const key of ['presetModal', 'pluginsModal', 'rigModal', 'sessionModal', 'audioModal', 'midiModal']) {
+      for (const key of ['presetModal', 'pluginsModal', 'rigModal', 'rigLoadModal', 'sessionModal', 'audioModal', 'midiModal']) {
         if (key !== keep) this[key].open = false;
       }
     },
     modalOpen() {
-      return [this.presetModal, this.pluginsModal, this.rigModal, this.sessionModal, this.audioModal, this.midiModal]
+      return [this.presetModal, this.pluginsModal, this.rigModal, this.rigLoadModal, this.sessionModal, this.audioModal, this.midiModal]
         .some(m => m.open);
     },
     pluginLabel(id) {
