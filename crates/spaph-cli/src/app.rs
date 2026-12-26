@@ -80,6 +80,19 @@ pub(crate) struct Cli {
     /// Internal: child side of --probe
     #[arg(long, hide = true)]
     pub(crate) probe_child: bool,
+
+    /// Interactive preset migration: open each plugin from the jobs file, pick the
+    /// preset in its UI, press Enter to save it into the preset library
+    #[arg(long, value_name = "FILE")]
+    pub(crate) preset_save: Option<PathBuf>,
+
+    /// With --preset-save: copy saved masters into the session slot files (no picking)
+    #[arg(long)]
+    pub(crate) preset_distribute: bool,
+
+    /// With --preset-save: only list the jobs, without loading any plugin
+    #[arg(long)]
+    pub(crate) preset_dry_run: bool,
 }
 
 impl LogLevel {
@@ -549,6 +562,22 @@ pub(crate) fn run_main() {
 
     init_logging(cfg.log_level.as_deref().unwrap_or("none"));
     tracing::debug!("config loaded: {:?}", config_path);
+    // Preset-migration mode: runs on this (console) thread so plugin editors can be
+    // opened and pumped here, like the interactive shell. Exits before any script,
+    // audio stream or web server starts.
+    if let Some(jobs) = cli.preset_save.as_deref() {
+        if cli.preset_distribute && cli.preset_dry_run {
+            eprintln!("error: --preset-distribute and --preset-dry-run cannot be combined");
+            shutdown(2);
+        }
+        let code =
+            crate::preset_save::run_preset_save(jobs, cli.preset_distribute, cli.preset_dry_run);
+        shutdown(code);
+    }
+    if cli.preset_distribute || cli.preset_dry_run {
+        eprintln!("error: --preset-distribute/--preset-dry-run require --preset-save <jobs.json>");
+        shutdown(2);
+    }
     if let Err(e) = spaph_audio::set_backend(cfg.audio.backend.as_deref()) {
         eprintln!("error: {}", e);
         std::process::exit(1);
@@ -640,6 +669,23 @@ mod tests {
         assert_eq!(cli.probe_class.as_deref(), Some("ABCD"));
         assert!(cli.probe_com);
         assert!(!cli.probe_child);
+    }
+    #[test]
+    fn preset_save_options_parse() {
+        use clap::Parser;
+        let cli = Cli::try_parse_from(["spaph", "--preset-save", "jobs.json", "--preset-dry-run"])
+            .unwrap();
+        assert_eq!(
+            cli.preset_save.as_deref(),
+            Some(std::path::Path::new("jobs.json"))
+        );
+        assert!(cli.preset_dry_run);
+        assert!(!cli.preset_distribute);
+        let cli =
+            Cli::try_parse_from(["spaph", "--preset-save", "jobs.json", "--preset-distribute"])
+                .unwrap();
+        assert!(cli.preset_distribute);
+        assert!(!cli.preset_dry_run);
     }
     #[cfg(unix)]
     #[test]

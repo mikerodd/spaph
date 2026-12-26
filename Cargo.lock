@@ -2794,6 +2794,7 @@ dependencies = [
  "reqwest",
  "rosc",
  "rustyline",
+ "serde",
  "serde_json",
  "spaph-app",
  "spaph-audio",

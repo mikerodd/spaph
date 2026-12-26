@@ -9,6 +9,7 @@ mod grammar;
 mod help;
 mod midi;
 mod plugin;
+mod preset_save;
 #[cfg(feature = "web")]
 mod rig;
 mod scene;
