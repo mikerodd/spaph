@@ -335,8 +335,21 @@ fn candidate_plugin_ids(
     out
 }
 
+/// Whether a preset-root entry name is a library folder for this plugin
+/// name: `<slug>-<16 hex id>`. The trailing-dash-plus-hex check keeps
+/// `ob-xd-…` folders from matching an `ob-xd-3-…` plugin (and vice versa).
+fn folder_matches_slug(dir_name: &str, plugin_name: &str) -> bool {
+    let Some(rest) = dir_name.strip_prefix(&format!("{}-", slug(plugin_name))) else {
+        return false;
+    };
+    rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Every library folder this plugin's presets may live in, in preference
-/// order (current-load id first).
+/// order (current-load id first). Folders whose id no path spelling
+/// reproduces (e.g. a scan root spelled `VstPlugins` where the tool path
+/// said `VSTPlugins`) are appended by slug match, so their presets stay
+/// visible regardless of how the id was derived.
 fn plugin_dirs(id: u32) -> crate::AppResult<(PluginView, Vec<PathBuf>)> {
     let view = plugin_view(id)
         .ok_or_else(|| crate::AppError::not_found(format!("no plugin with id {}", id)))?;
@@ -359,11 +372,28 @@ fn plugin_dirs(id: u32) -> crate::AppResult<(PluginView, Vec<PathBuf>)> {
         );
     }
     let mut seen = HashSet::new();
-    let dirs: Vec<PathBuf> = ids
+    let mut dirs: Vec<PathBuf> = ids
         .into_iter()
         .filter(|i| seen.insert(i.clone()))
         .map(|i| root.join(folder_name(&view.name, &i)))
         .collect();
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        let mut extra: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_dir()
+                    && p.file_name()
+                        .is_some_and(|n| folder_matches_slug(&n.to_string_lossy(), &view.name))
+            })
+            .collect();
+        extra.sort();
+        for dir in extra {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
     Ok((view, dirs))
 }
 
@@ -545,6 +575,20 @@ mod tests {
             "c:/program files/x.dll"
         ));
         assert!(!same_plugin_path("/opt/A.dll", "/opt/a.dll"));
+    }
+
+    #[test]
+    fn folder_matches_slug_checks_the_id_suffix() {
+        assert!(folder_matches_slug(
+            "pianoteq-8-8d5aed253f475978",
+            "Pianoteq 8"
+        ));
+        assert!(folder_matches_slug("ob-xd-0123456789abcdef", "OB-Xd"));
+        // A longer plugin name sharing the slug prefix must not match.
+        assert!(!folder_matches_slug("ob-xd-3-0123456789abcdef", "OB-Xd"));
+        assert!(!folder_matches_slug("ob-xd-0123456789abcdef", "OB-Xd 3"));
+        assert!(!folder_matches_slug("pianoteq-8-xyz", "Pianoteq 8"));
+        assert!(!folder_matches_slug(" dexed-0123456789abcdef", "Dexed"));
     }
 
     #[test]
