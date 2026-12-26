@@ -29,6 +29,8 @@ It is developed in Rust.
 
 ## How to use 
 
+[a quick setup here](docs/fist_steps.md)
+
 ### Web
 
 Start with `--web --web-port 8080` and open `http://host:8080`. From the browser you can:
@@ -83,31 +85,8 @@ over OSC, and `midi listen` is skipped.
 
 
 ## Build requirements
+[Compilation instructions here](docs/COMPILING.md)
 
-- Rust 1.93 or newer (edition 2024) via rustup
-- Linux: `libasound2-dev`, `libxcb1-dev` (required); `libjack-jackd2-dev` (optional, for JACK); `libpipewire-0.3-dev` + `clang` (optional, for native PipeWire backend)
-- Windows: WASAPI is built in; optional ASIO needs the Steinberg ASIO SDK
-- macOS: CoreAudio (future)
-
-## Build
-
-Web UI support is an optional feature:
-
-```sh
-cargo build --release --features web
-```
-
-Native PipeWire backend (optional):
-```sh
-cargo build --release --features web,spaph-audio/pipewire
-```
-(requires `libpipewire-0.3-dev` and `clang`).
-
-ASIO (Windows, optional, manual build):
-```sh
-cargo build --release --features web,spaph-audio/asio
-```
-(requires the Steinberg ASIO SDK; download from https://www.steinberg.net/asiosdk and set `CPAL_ASIO_DIR`).
 
 ## Run
 
