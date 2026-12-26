@@ -360,8 +360,15 @@ fn app_error(e: spaph_app::AppError) -> (StatusCode, Json<Value>) {
 }
 
 async fn list_preset_files(Path(id): Path<u32>) -> Response {
+    tracing::info!("preset-files: request for plugin #{}", id);
     match spaph_app::list_plugin_presets(id) {
         Ok(items) => {
+            tracing::info!(
+                "preset-files: plugin #{} -> {} librar{} preset(s)",
+                id,
+                items.len(),
+                if items.len() == 1 { "y" } else { "ies" }
+            );
             let library: Vec<Value> = items.iter().map(preset_json).collect();
             let session = spaph_app::session_plugin_preset(id).map(|p| preset_json(&p));
             ok(json!({ "session": session, "library": library })).into_response()

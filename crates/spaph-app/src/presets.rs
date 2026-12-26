@@ -335,21 +335,10 @@ fn candidate_plugin_ids(
     out
 }
 
-/// Whether a preset-root entry name is a library folder for this plugin
-/// name: `<slug>-<16 hex id>`. The trailing-dash-plus-hex check keeps
-/// `ob-xd-…` folders from matching an `ob-xd-3-…` plugin (and vice versa).
-fn folder_matches_slug(dir_name: &str, plugin_name: &str) -> bool {
-    let Some(rest) = dir_name.strip_prefix(&format!("{}-", slug(plugin_name))) else {
-        return false;
-    };
-    rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// Every library folder this plugin's presets may live in, in preference
-/// order (current-load id first). Folders whose id no path spelling
-/// reproduces (e.g. a scan root spelled `VstPlugins` where the tool path
-/// said `VSTPlugins`) are appended by slug match, so their presets stay
-/// visible regardless of how the id was derived.
+/// order (current-load id first). Folders are strictly per plugin path:
+/// the VST2 and VST3 builds of a plugin have different paths (and preset
+/// formats), so their libraries never merge.
 fn plugin_dirs(id: u32) -> crate::AppResult<(PluginView, Vec<PathBuf>)> {
     let view = plugin_view(id)
         .ok_or_else(|| crate::AppError::not_found(format!("no plugin with id {}", id)))?;
@@ -363,6 +352,15 @@ fn plugin_dirs(id: u32) -> crate::AppResult<(PluginView, Vec<PathBuf>)> {
         .find(|s| s.id == id)
     {
         let raw = summary.path.to_string_lossy().into_owned();
+        tracing::info!(
+            "preset dirs: plugin #{} name={:?} format={} plugin_id={} path={} class_id={:?}",
+            id,
+            view.name,
+            view.format,
+            view.plugin_id,
+            raw,
+            summary.class_id.as_deref()
+        );
         let index_ids = index_plugin_ids(&raw, summary.class_id.as_deref());
         ids = candidate_plugin_ids(
             &view.plugin_id,
@@ -372,28 +370,17 @@ fn plugin_dirs(id: u32) -> crate::AppResult<(PluginView, Vec<PathBuf>)> {
         );
     }
     let mut seen = HashSet::new();
-    let mut dirs: Vec<PathBuf> = ids
+    let dirs: Vec<PathBuf> = ids
         .into_iter()
         .filter(|i| seen.insert(i.clone()))
         .map(|i| root.join(folder_name(&view.name, &i)))
         .collect();
-    if let Ok(entries) = std::fs::read_dir(&root) {
-        let mut extra: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_dir()
-                    && p.file_name()
-                        .is_some_and(|n| folder_matches_slug(&n.to_string_lossy(), &view.name))
-            })
-            .collect();
-        extra.sort();
-        for dir in extra {
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
-        }
-    }
+    tracing::info!(
+        "preset dirs: root={} checked={} existing={:?}",
+        root.display(),
+        dirs.len(),
+        dirs.iter().filter(|d| d.is_dir()).collect::<Vec<_>>()
+    );
     Ok((view, dirs))
 }
 
@@ -428,21 +415,42 @@ pub fn list_plugin_presets(id: u32) -> crate::AppResult<Vec<PresetEntry>> {
     let mut out = Vec::new();
     let mut seen_names: HashSet<String> = HashSet::new();
     for dir in &dirs {
+        let mut matched_files = 0usize;
+        let mut skipped: Vec<String> = Vec::new();
         if let Ok(entries) = std::fs::read_dir(dir) {
             for e in entries.flatten() {
                 let path = e.path();
-                if path.is_file()
-                    && path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+                if !path.is_file() {
+                    continue;
+                }
+                if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case(ext))
                 {
+                    matched_files += 1;
                     let entry = entry(path);
                     if seen_names.insert(entry.name.to_lowercase()) {
                         out.push(entry);
                     }
+                } else {
+                    skipped.push(
+                        path.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
                 }
             }
+        }
+        if dir.is_dir() {
+            tracing::info!(
+                "preset list: dir={} ext={} matched_files={} skipped_non_ext={:?}",
+                dir.display(),
+                ext,
+                matched_files,
+                skipped
+            );
         }
     }
     out.sort_by(|a, b| {
@@ -451,6 +459,14 @@ pub fn list_plugin_presets(id: u32) -> crate::AppResult<Vec<PresetEntry>> {
             .cmp(&b.name.to_lowercase())
             .then_with(|| a.name.cmp(&b.name))
     });
+    tracing::info!(
+        "preset list: plugin #{} name={:?} format={} ext={} total={}",
+        id,
+        view.name,
+        view.format,
+        ext,
+        out.len()
+    );
     Ok(out)
 }
 
@@ -575,20 +591,6 @@ mod tests {
             "c:/program files/x.dll"
         ));
         assert!(!same_plugin_path("/opt/A.dll", "/opt/a.dll"));
-    }
-
-    #[test]
-    fn folder_matches_slug_checks_the_id_suffix() {
-        assert!(folder_matches_slug(
-            "pianoteq-8-8d5aed253f475978",
-            "Pianoteq 8"
-        ));
-        assert!(folder_matches_slug("ob-xd-0123456789abcdef", "OB-Xd"));
-        // A longer plugin name sharing the slug prefix must not match.
-        assert!(!folder_matches_slug("ob-xd-3-0123456789abcdef", "OB-Xd"));
-        assert!(!folder_matches_slug("ob-xd-0123456789abcdef", "OB-Xd 3"));
-        assert!(!folder_matches_slug("pianoteq-8-xyz", "Pianoteq 8"));
-        assert!(!folder_matches_slug(" dexed-0123456789abcdef", "Dexed"));
     }
 
     #[test]
