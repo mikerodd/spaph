@@ -757,10 +757,19 @@
         </div>
         <div class="cards">
           <template x-for="sc in scenes" :key="sc.id">
-            <div class="card" :class="{ active: status.scene?.id === sc.id }">
-              <div class="title" x-text="sc.name"></div>
-              <div class="meta" x-text="sc.entries.length + (sc.entries.length === 1 ? ' entry' : ' entries')"></div>
-              <div class="row">
+            <div class="card row-card" :class="{ active: status.scene?.id === sc.id }">
+              <div class="card-main">
+                <div class="title">
+                  <span x-text="sc.name"></span>
+                  <span class="badge ok" x-show="status.scene?.id === sc.id">active</span>
+                </div>
+                <div class="meta">
+                  <span x-show="sc.description" x-text="sc.description"></span>
+                  <span x-text="sc.entries.length + (sc.entries.length === 1 ? ' entry' : ' entries')"></span>
+                </div>
+                <div class="meta form-error" x-show="sc.error" x-text="sc.error"></div>
+              </div>
+              <div class="card-actions">
                 <button class="btn small primary" @click="startScene(sc)"
                         :disabled="loading || !!sc.error">Start</button>
               </div>
