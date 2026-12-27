@@ -170,12 +170,19 @@ const SHUTDOWN_TIMEOUT_SECS: u64 = 6;
 
 /// Stop everything and unload all plugins, then exit with `code`.
 ///
-/// Runs on a helper thread with a timeout, so a plugin whose teardown hangs cannot freeze
-/// the program: after the timeout a warning is printed and the process exits anyway.
+/// Plugins are dropped on the console thread, as `plugin unload all` does: a plugin with an
+/// open editor (Pianoteq 9) hangs its teardown on any other thread. The remaining shutdown
+/// steps run on a helper thread with a timeout, so a hung step cannot freeze the program:
+/// after the timeout a warning is printed and the process exits anyway.
 pub(crate) fn shutdown(code: i32) -> ! {
     // Editor windows must be closed on the console thread that created them, so do it here
     // rather than inside the timed helper thread below.
     close_all_editor_windows();
+    spaph_audio::disarm_all();
+    let plugins = manager().lock().unwrap().take_all();
+    tracing::debug!("shutdown: unloading {} plugin(s)", plugins.len());
+    drop(plugins);
+    tracing::debug!("shutdown: plugins unloaded");
     let finished = spaph_app::run_with_timeout(
         || {
             cleanup_connections();
@@ -186,10 +193,6 @@ pub(crate) fn shutdown(code: i32) -> ! {
             tracing::debug!("shutdown: stopping output stream");
             spaph_audio::stop_stream();
             tracing::debug!("shutdown: output stream stopped");
-            let plugins = manager().lock().unwrap().take_all();
-            tracing::debug!("shutdown: unloading {} plugin(s)", plugins.len());
-            drop(plugins);
-            tracing::debug!("shutdown: plugins unloaded");
         },
         std::time::Duration::from_secs(SHUTDOWN_TIMEOUT_SECS),
     );
