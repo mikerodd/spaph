@@ -612,8 +612,13 @@ fn validate_compatibility(
         let mut old_class_ids = Vec::with_capacity(mapping.old_class_ids.len());
         for (old_index, old) in mapping.old_class_ids.into_iter().enumerate() {
             let old_class_id = normalize_uid(&format!("{prefix}.Old[{old_index}]"), &old)?;
+            // Pianoteq 9 lists a class as its own predecessor. Nothing is retired by that,
+            // so the id is dropped rather than failing the whole module.
             if old_class_id == new_class_id {
-                return invalid(format!("{prefix}.Old contains its own replacement id"));
+                log::warn!(
+                    "{prefix}.Old lists {old_class_id} as its own replacement; ignoring it"
+                );
+                continue;
             }
             if !entry_seen.insert(old_class_id.clone()) {
                 return invalid(format!("{prefix}.Old duplicates {old_class_id}"));
@@ -990,6 +995,23 @@ mod tests {
             PathBuf::from("moduleinfo.json"),
         )
         .expect("a repeated mapping does not fail the module")
+        .expect("module info");
+        assert_eq!(info.resolve_class_id(OLD_UID), Some(CURRENT_UID));
+        assert_eq!(info.replaced_class_ids(CURRENT_UID), [OLD_UID]);
+    }
+
+    /// Pianoteq 9 lists a class among its own old ids. That self-mapping is ignored, and the
+    /// module still loads with its other mappings.
+    #[test]
+    fn ignores_an_old_id_equal_to_the_new_one() {
+        let info = validate(
+            raw_module(vec![RawCompatibility {
+                new_class_id: CURRENT_UID.to_string(),
+                old_class_ids: vec![CURRENT_UID.to_string(), OLD_UID.to_string()],
+            }]),
+            PathBuf::from("moduleinfo.json"),
+        )
+        .expect("a self-referencing mapping does not fail the module")
         .expect("module info");
         assert_eq!(info.resolve_class_id(OLD_UID), Some(CURRENT_UID));
         assert_eq!(info.replaced_class_ids(CURRENT_UID), [OLD_UID]);
