@@ -29,7 +29,7 @@ It is developed in Rust.
 
 ## How to use 
 
-[a quick setup here](docs/fist_steps.md)
+[a quick setup here](docs/first_steps.md)
 
 ### Web
 

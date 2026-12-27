@@ -30,7 +30,7 @@ the folder layout above).
 Edit `config/spaph.json` next to the executable (spaph looks there first,
 then in `./config/spaph.json`; `--config <file>` overrides). The packaged
 zip already contains a starter file — the only edit you normally need is
-`plugin_dirs`, the folders scanned for VST2/VST3/LV2 plugins:
+`plugin_dirs`, the folders scanned for VST2/VST3 plugins:
 
 ```json
 {
@@ -94,6 +94,9 @@ On startup with `--web`, the console prints a line like:
 ```text
 web: http://192.168.1.20:8090  pairing code: 123456
 ```
+<img width="955" height="448" alt="Capture d’écran du 2026-12-27 14-26-18" src="https://github.com/user-attachments/assets/4d76eda7-147d-47fa-ada5-2ffd062e40aa" />
+
+
 
 Open that URL in the browser and enter the 6-digit code. The code is valid
 for the whole run; the browser then keeps a long-lived cookie (one year), so
@@ -101,6 +104,9 @@ you pair once per browser. The UI opens on the **Host** view; the
 **Parameters** tab handles devices, **Plugins** the loaded stack.
 
 ## 5. Bind devices in Parameters
+
+<img width="956" height="873" alt="Capture d’écran du 2026-12-26 22-58-21" src="https://github.com/user-attachments/assets/1c62e496-ec6b-4a5b-97c4-bd159e2db902" />
+
 
 In the **Parameters** tab:
 
@@ -119,8 +125,10 @@ you can reapply it later with **Load rig…**.
 
 ## 6. Load your first plugin (auto mode)
 
+<img width="955" height="917" alt="Capture d’écran du 2026-12-27 14-30-33" src="https://github.com/user-attachments/assets/19db8ec9-5d2f-4fe5-b378-dd53a1f4ae19" />
+
 1. Open the **Plugins** tab and tap **Add plugin…**.
-2. Search by name. Entries show their format (`VST2`/`VST3`/`LV2`) — note
+2. Search by name. Entries show their format (`VST2`/`VST3`) — note
    that the VST2 and VST3 builds of the same plugin are *different* entries
    with separate preset libraries; load the variant whose presets/settings
    you intend to use.
