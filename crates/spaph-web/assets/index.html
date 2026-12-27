@@ -518,8 +518,6 @@
       .pc-in { grid-area: midi; border-left: 0; padding-left: 0; }
       .pc-out { grid-area: audio; }
       .pc-actions { grid-area: actions; border-left: 0; padding-left: 0; }
-      .backing-controls { flex-wrap: wrap; }
-      .backing-controls .backing-slider { flex: 1 1 120px; }
       .pc-mix { grid-area: mix; }
     }
     @media (max-width: 520px) {
@@ -539,10 +537,7 @@
     .backing-transport { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
     .backing-transport .btn { padding: 0 8px; }
     .backing-transport .btn.primary { flex: none; }
-    .backing-controls { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
-    .backing-slider { flex: 1 1 0; min-width: 0; }
-    .backing-slider .backing-progress { margin-top: 0; }
-    .backing-controls .backing-transport { margin-top: 0; flex: 0 1 auto; }
+    .backing-slider .backing-progress { margin-top: 6px; }
     .backing-track-select {
       width: 100%; min-height: 40px; padding: 0 8px; font: inherit;
       color: var(--text); background: var(--panel);
@@ -683,36 +678,17 @@
                 <div><span class="pc-title">Play along</span>
                   <span class="badge" :class="{ ok: backing.status.state === 'Playing' }"
                         x-text="backing.countInLeft != null ? 'count-in' : backing.status.state"></span></div>
-                <div class="form-error" style="margin-top:2px" x-show="!backing.status.dir_configured">No backing_dir in config</div>
-                <div class="form-error" style="margin-top:2px"
-                     x-show="!backing.status.file && backingComboItem() && !backingComboItem().exists">Track file not found — check backing_dir</div>
-                <div class="backing-controls">
-                  <div class="backing-slider">
-                    <input class="fader backing-progress" type="range" min="0" step="0.1"
-                           :max="backing.status.duration_secs || 0"
-                           :value="backingProgress()"
-                           @input="backingSeekInput($event.target.value)"
-                           @change="backingSeekCommit($event.target.value)"
-                           :disabled="!backing.status.file || !backing.status.duration_secs"
-                           aria-label="Playalong position">
-                    <div class="backing-times">
-                      <span x-text="fmtTime(backingProgress())"></span>
-                      <span x-show="backingRemaining() != null" x-text="'-' + fmtTime(backingRemaining())"></span>
-                    </div>
-                  </div>
-                  <div class="row backing-transport">
-                    <button class="btn small" type="button" @click="backingBegin()"
-                            :disabled="!backing.status.file || backing.busy">Begin</button>
-                    <button class="btn small" type="button" @click="backingSeekDelta(-10)"
-                            :disabled="!backing.status.file || backing.busy">−10s</button>
-                    <button class="btn small primary" type="button" @click="backingPlayPause()"
-                            :disabled="!backingCanPlay() || backing.busy"
-                            x-text="backing.countInLeft != null ? ('Starts in ' + Math.ceil(backing.countInLeft) + 's …')
-                                    : (backing.status.state === 'Playing' ? 'Pause' : 'Play')"></button>
-                    <button class="btn small" type="button" @click="backingSeekDelta(10)"
-                            :disabled="!backing.status.file || backing.busy">+10s</button>
-                    <button class="btn small" type="button" @click="backingStop()"
-                            :disabled="!backing.status.file || backing.busy">Stop</button>
+                <div class="backing-slider">
+                  <input class="fader backing-progress" type="range" min="0" step="0.1"
+                         :max="backing.status.duration_secs || 0"
+                         :value="backingProgress()"
+                         @input="backingSeekInput($event.target.value)"
+                         @change="backingSeekCommit($event.target.value)"
+                         :disabled="!backing.status.file || !backing.status.duration_secs"
+                         aria-label="Playalong position">
+                  <div class="backing-times">
+                    <span x-text="fmtTime(backingProgress())"></span>
+                    <span x-show="backingRemaining() != null" x-text="'-' + fmtTime(backingRemaining())"></span>
                   </div>
                 </div>
               </div>
@@ -721,7 +697,14 @@
                   <span class="pc-out-line" x-text="'audio out: ' + (status.audio_output || 'default')"></span>
                 </span>
               </div>
-              <div class="pc-actions"></div>
+              <div class="pc-actions">
+                <button class="btn small" type="button" @click="backingPlayPause()"
+                        :disabled="!backingCanPlay() || backing.busy"
+                        x-text="backing.countInLeft != null ? ('Starts in ' + Math.ceil(backing.countInLeft) + 's …')
+                                : (backing.status.state === 'Playing' ? 'Pause' : 'Play')"></button>
+                <button class="btn small" type="button" @click="backingStop()"
+                        :disabled="!backing.status.file || backing.busy">Stop</button>
+              </div>
               <div class="pc-mix">
                 <div class="vu" aria-hidden="true">
                   <div class="vu-rms"

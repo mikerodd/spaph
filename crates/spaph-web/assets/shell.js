@@ -58,6 +58,7 @@ function shellApp() {
       tracks: [],
       playAlong: localStorage.getItem('spaph.backingPlayAlong') !== '0',
       countInLeft: null, countInTimer: null, seekPos: null, volumePos: null, busy: false,
+      notifiedProblem: null, loaded: false,
     },
 
     async init() {
@@ -148,6 +149,7 @@ function shellApp() {
       // persisted defaults) is reflected immediately.
       this.defaults.audio_output = (!s.audio_output || s.audio_output === 'default')
         ? '' : s.audio_output;
+      this.notifyBackingProblems();
     },
 
     // ---- devices and defaults --------------------------------------------
@@ -209,6 +211,8 @@ function shellApp() {
         ]);
         this.backing.tracks = tracks || [];
         if (status) this.backing.status = status;
+        this.backing.loaded = true;
+        this.notifyBackingProblems();
       } catch (e) {
         if (e.status !== 401) this.notify('error', e.message);
       }
@@ -229,6 +233,33 @@ function shellApp() {
     backingComboItem() {
       const file = this.backingComboValue();
       return this.sessionBackingEntry()?.play_along.find(i => i.file === file) || null;
+    },
+    // Per docs/architecture.md, user feedback goes through the footer message
+    // band (notify()), not view-rendered areas. Report a missing backing setup
+    // once per distinct problem; re-arm when it clears.
+    notifyBackingProblems() {
+      if (!this.backing.loaded) return; // avoid alarming on the pre-fetch default status
+      const st = this.backing.status;
+      let key = null, level = 'error', text = null;
+      if (!st.file) {
+        if (!st.dir_configured) {
+          key = 'backing:no-dir';
+          level = 'warn';
+          text = 'No backing_dir in config — playalong tracks cannot be found';
+        } else {
+          const item = this.backingComboItem();
+          if (item && !item.exists) {
+            key = 'backing:missing:' + item.file;
+            text = `Playalong track not found: ${item.file} (check backing_dir)`;
+          }
+        }
+      }
+      if (key) {
+        if (key !== this.backing.notifiedProblem) this.notify(level, text);
+        this.backing.notifiedProblem = key;
+      } else {
+        this.backing.notifiedProblem = null;
+      }
     },
     // Play is usable when a track is loaded, or when the combo's track can be loaded by pressing it.
     backingCanPlay() {
