@@ -54,6 +54,19 @@ pub fn meters() -> Vec<(u32, MeterReading)> {
     out
 }
 
+static BACKING_METER: OnceLock<Arc<Meter>> = OnceLock::new();
+
+/// Level meter for the backing-track contribution (fed by the audio thread
+/// with the block statistics returned by `spaph_backing::mix_into`).
+pub fn backing_meter() -> Arc<Meter> {
+    BACKING_METER.get_or_init(|| Arc::new(Meter::new())).clone()
+}
+
+/// Current backing-track level reading.
+pub fn backing_meter_reading() -> MeterReading {
+    backing_meter().reading()
+}
+
 /// Level reading for one plugin, if it is in the audio graph.
 pub fn meter(id: u32) -> Option<MeterReading> {
     meters_map()

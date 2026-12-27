@@ -54,6 +54,10 @@ pub(super) fn meters(readings: Value) {
     emit("meters", readings);
 }
 
+pub(super) fn backing_changed(status: Value) {
+    emit("backing.changed", status);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

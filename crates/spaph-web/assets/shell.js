@@ -53,6 +53,12 @@ function shellApp() {
       form: { bus: '', channel: '', noteMin: '', noteMax: '', filter: 'all', transpose: '' },
     },
     midiChannels: Array.from({ length: 16 }, (_, i) => i + 1),
+    backing: {
+      status: { file: null, state: 'Stopped', position_secs: 0, duration_secs: null, volume_db: 0, dir_configured: false },
+      tracks: [],
+      playAlong: localStorage.getItem('spaph.backingPlayAlong') !== '0',
+      countInLeft: null, countInTimer: null, seekPos: null, volumePos: null, busy: false,
+    },
 
     async init() {
       const params = new URLSearchParams(location.search);
@@ -115,6 +121,7 @@ function shellApp() {
           this.loadSessions(),
           this.loadScenes(),
           this.loadPlugins(),
+          this.loadBacking(),
         ]);
         this.needsPairing = false;
       } catch (e) {
@@ -186,6 +193,182 @@ function shellApp() {
     setAutoConnect(value) {
       this.autoConnect = value;
       localStorage.setItem('spaph.autoConnect', value ? '1' : '0');
+    },
+
+    // ---- backing tracks (playalong) --------------------------------------
+    fmtTime(secs) {
+      if (secs == null || !isFinite(secs)) return '–:--';
+      const s = Math.max(0, Math.round(secs));
+      return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    },
+    async loadBacking() {
+      try {
+        const [tracks, status] = await Promise.all([
+          shellApi('/api/v1/backing/tracks'),
+          shellApi('/api/v1/backing'),
+        ]);
+        this.backing.tracks = tracks || [];
+        if (status) this.backing.status = status;
+      } catch (e) {
+        if (e.status !== 401) this.notify('error', e.message);
+      }
+    },
+    // The scene entry attached to the loaded session, if it has playalong tracks.
+    sessionBackingEntry() {
+      const sid = this.status.session?.id;
+      if (!sid) return null;
+      return (this.status.scene?.entries || [])
+        .find(e => e.session_id === sid && (e.play_along || []).length > 0) || null;
+    },
+    backingComboValue() {
+      const entry = this.sessionBackingEntry();
+      if (!entry) return null;
+      const file = this.backing.status.file;
+      return entry.play_along.some(i => i.file === file) ? file : entry.play_along[0].file;
+    },
+    backingComboItem() {
+      const file = this.backingComboValue();
+      return this.sessionBackingEntry()?.play_along.find(i => i.file === file) || null;
+    },
+    // Play is usable when a track is loaded, or when the combo's track can be loaded by pressing it.
+    backingCanPlay() {
+      return !!this.backing.status.file || !!this.backingComboItem()?.exists;
+    },
+    async backingComboChange(file) {
+      const item = this.sessionBackingEntry()?.play_along.find(i => i.file === file);
+      if (item) await this.backingLoadVersion(item);
+    },
+    // With count-in on, a freshly loaded session starts its playalong track
+    // (already-loaded track, else the entry's first version) after the count-in.
+    async maybeAutoplayBacking() {
+      if (!this.backing.playAlong) return;
+      const entry = this.sessionBackingEntry();
+      if (!entry) return;
+      const item = entry.play_along.find(i => i.file === this.backing.status.file) || entry.play_along[0];
+      if (!item.exists) return;
+      this.cancelCountIn();
+      if (this.backing.status.file !== item.file) {
+        const loaded = await this.backingPost('/api/v1/backing/load', { file: item.file });
+        if (!loaded) return;
+      }
+      await this.backingPost('/api/v1/backing/begin');
+      this.startCountIn();
+    },
+    backingFileLabel(file) {
+      return (file || '').split('/').pop().replace(/\.[^.]+$/, '');
+    },
+    backingProgress() {
+      return this.backing.seekPos ?? this.backing.status.position_secs ?? 0;
+    },
+    backingRemaining() {
+      const d = this.backing.status.duration_secs;
+      return d == null ? null : Math.max(0, d - this.backingProgress());
+    },
+    async backingPost(path, body) {
+      this.backing.busy = true;
+      try {
+        const data = await shellApi(path, {
+          method: 'POST',
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        if (data) this.backing.status = data;
+        return data;
+      } catch (e) {
+        this.notify('error', e.message);
+      } finally {
+        this.backing.busy = false;
+      }
+    },
+    cancelCountIn() {
+      if (this.backing.countInTimer) {
+        clearInterval(this.backing.countInTimer);
+        this.backing.countInTimer = null;
+      }
+      this.backing.countInLeft = null;
+    },
+    startCountIn() {
+      this.cancelCountIn();
+      this.backing.countInLeft = 2; // fixed 2s count-in
+      this.backing.countInTimer = setInterval(() => {
+        this.backing.countInLeft = Math.max(0, this.backing.countInLeft - 0.2);
+        if (this.backing.countInLeft <= 0) {
+          this.cancelCountIn();
+          this.backingPost('/api/v1/backing/play');
+        }
+      }, 200);
+    },
+    async backingPlayPause() {
+      if (this.backing.countInLeft != null) {
+        this.cancelCountIn();
+        return;
+      }
+      if (this.backing.status.state === 'Playing') {
+        await this.backingPost('/api/v1/backing/pause');
+        return;
+      }
+      if (!this.backing.status.file) {
+        // Nothing loaded yet (e.g. single-track combo, already selected): load the combo
+        // track first, then play it (with count-in, as it starts at the beginning).
+        const item = this.backingComboItem();
+        if (!item?.exists) return;
+        const loaded = await this.backingPost('/api/v1/backing/load', { file: item.file });
+        if (!loaded) return;
+        if (this.backing.playAlong) {
+          this.startCountIn();
+          return;
+        }
+        await this.backingPost('/api/v1/backing/play');
+        return;
+      }
+      // Count-in only when starting from the beginning; resuming mid-song is immediate.
+      if (this.backing.playAlong && this.backingProgress() <= 0) {
+        this.startCountIn();
+        return;
+      }
+      await this.backingPost('/api/v1/backing/play');
+    },
+    async backingStop() {
+      this.cancelCountIn();
+      await this.backingPost('/api/v1/backing/stop');
+    },
+    async backingBegin() {
+      this.cancelCountIn();
+      await this.backingPost('/api/v1/backing/begin');
+    },
+    async backingSeekDelta(delta) {
+      this.cancelCountIn();
+      await this.backingPost('/api/v1/backing/seek', { delta_secs: delta });
+    },
+    backingSeekInput(value) {
+      this.backing.seekPos = Number(value);
+    },
+    async backingSeekCommit(value) {
+      this.backing.seekPos = null;
+      this.cancelCountIn();
+      await this.backingPost('/api/v1/backing/seek', { position_secs: Number(value) });
+    },
+    // The volume slider keeps a local value while dragging: periodic
+    // backing.changed status pushes would otherwise snap it back mid-drag.
+    backingVolume() {
+      return this.backing.volumePos ?? this.backing.status.volume_db;
+    },
+    backingVolumeInput(value) {
+      this.backing.volumePos = Number(value);
+    },
+    async backingSetGain(value) {
+      this.backing.volumePos = Number(value);
+      await this.backingPost('/api/v1/backing/gain', { db: Number(value) });
+      this.backing.volumePos = null;
+    },
+    async backingLoadVersion(item) {
+      if (!item.exists) return;
+      this.cancelCountIn();
+      await this.backingPost('/api/v1/backing/load', { file: item.file });
+    },
+    setBackingPlayAlong(value) {
+      this.backing.playAlong = value;
+      localStorage.setItem('spaph.backingPlayAlong', value ? '1' : '0');
+      if (!value) this.cancelCountIn();
     },
 
     // ---- MIDI bus bindings ----------------------------------------------
@@ -288,6 +471,7 @@ function shellApp() {
         this.applyStatus(status);
         this.notify('ok', `Session “${s.name}” loaded`);
         await this.loadLoaded();
+        await this.maybeAutoplayBacking();
       } catch (e) {
         this.notify('error', e.message);
       } finally {
@@ -417,6 +601,7 @@ function shellApp() {
         if (data.session_error) this.notify('warn', data.session_error);
         else if (data.entry?.session_id) this.notify('ok', `Session “${data.entry.name}” loaded`);
         await this.loadLoaded().catch(() => {});
+        if (data.entry?.session_id && !data.session_error) await this.maybeAutoplayBacking();
       } catch (e) {
         this.notify('error', e.message);
       } finally {
@@ -1054,6 +1239,9 @@ function shellApp() {
           this.defaults = { audio_output: msg.data.audio_output || '' };
         } else if (msg.type === 'meters') {
           this.meters = msg.data || {};
+        } else if (msg.type === 'backing.changed') {
+          this.backing.status = { ...this.backing.status, ...msg.data };
+          if (msg.data?.state !== 'Playing') this.backing.seekPos = null;
         } else if (msg.type === 'plugin.changed') {
           const current = this.loaded.find(x => x.id === msg.data?.id);
           if (current) Object.assign(current, msg.data);

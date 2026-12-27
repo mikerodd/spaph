@@ -34,6 +34,8 @@ pub struct Source {
     emitted: u64,
     /// Output frames per input frame.
     ratio: f64,
+    /// Total length of the track in seconds, when the container reports it.
+    duration_secs: Option<f64>,
 }
 
 fn resampler_skip(resampler: Option<&SincFixedIn<f32>>) -> usize {
@@ -44,8 +46,24 @@ fn audio_err<E: std::fmt::Display>(e: E) -> SpaphError {
     SpaphError::Audio(e.to_string())
 }
 
-/// Open `path` for playback at `out_rate`. Only stereo files are accepted.
-pub fn open(path: &Path, out_rate: u32) -> Result<Source> {
+fn track_duration(params: &symphonia::core::codecs::CodecParameters) -> Option<f64> {
+    let rate = params.sample_rate?;
+    params.n_frames.map(|frames| frames as f64 / rate as f64)
+}
+
+/// Probe the container of `path` (headers only, no decoding) for its duration.
+pub fn probe_duration(path: &Path) -> Result<Option<f64>> {
+    let (_format, _track_id, params) = open_format(path)?;
+    Ok(track_duration(&params))
+}
+
+fn open_format(
+    path: &Path,
+) -> Result<(
+    Box<dyn symphonia::core::formats::FormatReader>,
+    u32,
+    symphonia::core::codecs::CodecParameters,
+)> {
     let file = File::open(path)?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -66,6 +84,13 @@ pub fn open(path: &Path, out_rate: u32) -> Result<Source> {
         .ok_or_else(|| SpaphError::Audio(format!("{}: no audio track", path.display())))?;
     let track_id = track.id;
     let params = track.codec_params.clone();
+    Ok((format, track_id, params))
+}
+
+/// Open `path` for playback at `out_rate`. Only stereo files are accepted.
+pub fn open(path: &Path, out_rate: u32) -> Result<Source> {
+    let (format, track_id, params) = open_format(path)?;
+    let duration_secs = track_duration(&params);
 
     let channels = params.channels.map(|c| c.count()).unwrap_or(0);
     if channels != 2 {
@@ -114,10 +139,16 @@ pub fn open(path: &Path, out_rate: u32) -> Result<Source> {
         fed: 0,
         emitted: 0,
         ratio: out_rate as f64 / in_rate as f64,
+        duration_secs,
     })
 }
 
 impl Source {
+    /// Total length of the track in seconds, when the container reports it.
+    pub fn duration_secs(&self) -> Option<f64> {
+        self.duration_secs
+    }
+
     /// Move to `secs` from the start of the file, dropping anything already decoded.
     pub fn seek(&mut self, secs: f64) -> Result<()> {
         let time = Time::from(secs.max(0.0));

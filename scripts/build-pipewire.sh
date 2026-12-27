@@ -40,10 +40,16 @@ $CARGO build $RELEASE_FLAG --features web,spaph-audio/pipewire
 
 OUT="dist/$PACKAGE"
 rm -rf "$OUT"
-mkdir -p "$OUT/config"
+mkdir -p "$OUT/config" "$OUT/scripts"
 cp "target/$PROFILE/spaph" "$OUT/"
 cp -R crates/spaph-web/assets "$OUT/web"
+cp -R crates/spaph-web/examples/gig "$OUT/scenes"
 cp config/spaph.linux.json "$OUT/config/spaph.json"
+if [ "$RELEASE" != true ]; then
+  # Debug package: backing_dir is relative to the config dir (dist/<pkg>/config),
+  # one level deeper than the repo config location (config/).
+  sed -i 's#\.\./persodoc/playalong#../../../persodoc/playalong#' "$OUT/config/spaph.json"
+fi
 cp packaging/linux-pipewire/start.sh "$OUT/start.sh"
 chmod +x "$OUT/start.sh"
 

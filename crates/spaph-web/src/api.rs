@@ -84,7 +84,7 @@ fn plugin_json(p: &spaph_app::PluginView) -> Value {
     })
 }
 
-/// Current level-meter readings, keyed by plugin id.
+/// Current level-meter readings, keyed by plugin id, plus the backing track under "backing".
 fn meters_json() -> Value {
     let mut out = serde_json::Map::new();
     for m in spaph_app::meter_snapshot() {
@@ -93,19 +93,52 @@ fn meters_json() -> Value {
             json!({ "rms": m.rms, "peak": m.peak, "clip": m.clip }),
         );
     }
+    let b = spaph_app::backing_meter();
+    out.insert(
+        "backing".to_string(),
+        json!({ "rms": b.rms, "peak": b.peak, "clip": b.clip }),
+    );
     Value::Object(out)
 }
 
+fn backing_view_json(v: &spaph_app::BackingStatusView) -> Value {
+    json!({
+        "file": v.file,
+        "state": v.state,
+        "position_secs": v.position_secs,
+        "duration_secs": v.duration_secs,
+        "volume_db": v.volume_db,
+        "dir_configured": v.dir_configured,
+    })
+}
+
+fn backing_json() -> Value {
+    backing_view_json(&spaph_app::backing_status())
+}
+
 /// Push meter readings over the event WebSocket while a client is listening.
+/// Backing-track snapshots ride the same tick: a few times a second while
+/// playing (for the position display) and once when playback ends.
 pub(super) fn spawn_meter_events() {
     tokio::spawn(async {
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
         let mut was_empty = true;
+        let mut tick_count: u64 = 0;
+        let mut prev_backing_state = String::new();
         loop {
             tick.tick().await;
             if !events::has_listeners() {
                 continue;
             }
+            tick_count += 1;
+            let backing = spaph_app::backing_status();
+            if backing.state == "Playing" && tick_count.is_multiple_of(5) {
+                events::backing_changed(backing_view_json(&backing));
+            }
+            if prev_backing_state == "Playing" && backing.state != "Playing" {
+                events::backing_changed(backing_view_json(&backing));
+            }
+            prev_backing_state = backing.state.clone();
             let data = meters_json();
             let empty = data.as_object().is_none_or(|m| m.is_empty());
             if empty && was_empty {
@@ -797,6 +830,10 @@ fn entry_json(entry: &spaph_app::SceneEntry) -> Value {
         "status": entry.status,
         "session_id": entry.session.as_ref().map(|s| s.id.clone()),
         "session_exists": entry.session.as_ref().map(|s| s.exists),
+        "play_along": entry.play_along.iter().map(|f| json!({
+            "file": f,
+            "exists": spaph_app::backing_track_exists(f),
+        })).collect::<Vec<_>>(),
         "sheet": entry.sheet.is_some(),
         "sheet_exists": entry.sheet.as_ref().map(|s| s.exists),
         "error": entry.error,
@@ -988,6 +1025,99 @@ async fn get_status() -> impl IntoResponse {
     ok(status_json())
 }
 
+// ---- backing tracks (playalong) -------------------------------------------
+
+#[derive(Deserialize)]
+struct BackingLoadReq {
+    file: String,
+}
+
+#[derive(Deserialize)]
+struct BackingSeekReq {
+    position_secs: Option<f64>,
+    delta_secs: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct BackingGainReq {
+    db: f32,
+}
+
+async fn run_backing_op<F>(f: F) -> Result<Value, spaph_app::AppError>
+where
+    F: FnOnce() -> spaph_app::AppResult<spaph_app::BackingStatusView> + Send + 'static,
+{
+    let view = on_console(f).await?;
+    let data = backing_view_json(&view);
+    events::backing_changed(data.clone());
+    Ok(data)
+}
+
+fn backing_result(r: Result<Value, spaph_app::AppError>) -> impl IntoResponse {
+    match r {
+        Ok(data) => ok_status(data),
+        Err(e) => app_error(e),
+    }
+}
+
+async fn get_backing() -> impl IntoResponse {
+    ok(backing_json())
+}
+
+async fn list_backing_tracks() -> impl IntoResponse {
+    let tracks = on_console(|| Ok::<_, spaph_app::AppError>(spaph_app::backing_tracks()))
+        .await
+        .unwrap_or_default();
+    ok(json!(
+        tracks
+            .iter()
+            .map(|t| json!({ "file": t.file, "duration_secs": t.duration_secs }))
+            .collect::<Vec<_>>()
+    ))
+}
+
+async fn post_backing_load(Json(req): Json<BackingLoadReq>) -> impl IntoResponse {
+    backing_result(run_backing_op(move || spaph_app::backing_load(&req.file)).await).into_response()
+}
+
+async fn post_backing_play() -> impl IntoResponse {
+    backing_result(run_backing_op(spaph_app::backing_play).await).into_response()
+}
+
+async fn post_backing_pause() -> impl IntoResponse {
+    backing_result(run_backing_op(spaph_app::backing_pause).await).into_response()
+}
+
+async fn post_backing_stop() -> impl IntoResponse {
+    backing_result(run_backing_op(spaph_app::backing_stop).await).into_response()
+}
+
+async fn post_backing_begin() -> impl IntoResponse {
+    backing_result(run_backing_op(spaph_app::backing_begin).await).into_response()
+}
+
+async fn post_backing_unload() -> impl IntoResponse {
+    backing_result(run_backing_op(spaph_app::backing_unload).await).into_response()
+}
+
+async fn post_backing_seek(Json(req): Json<BackingSeekReq>) -> impl IntoResponse {
+    let result = if let Some(pos) = req.position_secs {
+        run_backing_op(move || spaph_app::backing_seek_to(pos)).await
+    } else if let Some(delta) = req.delta_secs {
+        run_backing_op(move || spaph_app::backing_seek_relative(delta)).await
+    } else {
+        Err(spaph_app::AppError::invalid(
+            "seek needs position_secs or delta_secs",
+        ))
+    };
+    backing_result(result).into_response()
+}
+
+async fn post_backing_gain(Json(req): Json<BackingGainReq>) -> impl IntoResponse {
+    backing_result(run_backing_op(move || spaph_app::backing_set_gain(req.db)).await)
+        .into_response()
+}
+
 async fn list_sessions() -> impl IntoResponse {
     ok(json!(
         spaph_app::session_catalog()
@@ -1163,6 +1293,16 @@ pub(super) fn protected_routes() -> Router<WebState> {
         .route("/rigs", get(list_rigs).post(save_rig))
         .route("/rigs/{id}", delete(delete_rig))
         .route("/rigs/{id}/apply", post(apply_rig))
+        .route("/backing", get(get_backing))
+        .route("/backing/tracks", get(list_backing_tracks))
+        .route("/backing/load", post(post_backing_load))
+        .route("/backing/play", post(post_backing_play))
+        .route("/backing/pause", post(post_backing_pause))
+        .route("/backing/stop", post(post_backing_stop))
+        .route("/backing/begin", post(post_backing_begin))
+        .route("/backing/seek", post(post_backing_seek))
+        .route("/backing/gain", post(post_backing_gain))
+        .route("/backing/unload", post(post_backing_unload))
         .route("/status", get(get_status))
         .route("/events", get(ws_events))
         .layer(from_fn(require_auth))

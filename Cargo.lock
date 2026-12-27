@@ -2749,6 +2749,7 @@ version = "0.15.0"
 dependencies = [
  "serde_json",
  "spaph-audio",
+ "spaph-backing",
  "spaph-config",
  "spaph-midi",
  "spaph-midi-router",

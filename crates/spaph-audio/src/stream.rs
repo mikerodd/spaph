@@ -301,7 +301,9 @@ pub fn start_stream() -> Result<()> {
             }
         }
         // The backing track is added after the plugins, into the same block.
-        spaph_backing::mix_into(data, channels_c);
+        let stats = spaph_backing::mix_into(data, channels_c);
+        let dt = frames as f32 / sample_rate as f32;
+        crate::backing_meter().update(stats.peak, stats.mean_square, dt, 1.0);
     };
     let render: Render = Arc::new(render);
 

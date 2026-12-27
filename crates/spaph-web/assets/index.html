@@ -518,6 +518,8 @@
       .pc-in { grid-area: midi; border-left: 0; padding-left: 0; }
       .pc-out { grid-area: audio; }
       .pc-actions { grid-area: actions; border-left: 0; padding-left: 0; }
+      .backing-controls { flex-wrap: wrap; }
+      .backing-controls .backing-slider { flex: 1 1 120px; }
       .pc-mix { grid-area: mix; }
     }
     @media (max-width: 520px) {
@@ -528,6 +530,25 @@
         padding-bottom: calc(14px + env(safe-area-inset-bottom));
       }
     }
+    /* Playalong row in the Plugins tab */
+    .backing-progress { width: 100%; margin-top: 8px; }
+    .backing-times {
+      display: flex; justify-content: space-between;
+      color: var(--muted); font-size: .78rem; font-variant-numeric: tabular-nums;
+    }
+    .backing-transport { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+    .backing-transport .btn { padding: 0 8px; }
+    .backing-transport .btn.primary { flex: none; }
+    .backing-controls { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+    .backing-slider { flex: 1 1 0; min-width: 0; }
+    .backing-slider .backing-progress { margin-top: 0; }
+    .backing-controls .backing-transport { margin-top: 0; flex: 0 1 auto; }
+    .backing-track-select {
+      width: 100%; min-height: 40px; padding: 0 8px; font: inherit;
+      color: var(--text); background: var(--panel);
+      border: 1px solid var(--line); border-radius: 8px;
+    }
+    .check input { accent-color: var(--accent); width: 20px; height: 20px; }
     @media (min-width: 520px) {
       .settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
@@ -638,13 +659,86 @@
           <button class="btn" type="button" @click="openAvailable()">Add plugin…</button>
         </div>
 
-        <div class="plugin-labels" aria-hidden="true" x-show="loaded.length">
+        <div class="plugin-labels" aria-hidden="true" x-show="loaded.length || sessionBackingEntry()">
           <span>In</span>
           <span>Plugin</span>
           <span>Out</span>
           <span></span>
         </div>
         <div class="list" style="margin-top:8px">
+          <!-- Playalong: first row, when the loaded session's scene entry has tracks. -->
+          <template x-if="sessionBackingEntry()">
+            <div class="plugin-card">
+              <div class="pc-part pc-in">
+                <select class="backing-track-select" @change="backingComboChange($event.target.value)"
+                        :disabled="backing.busy" aria-label="Playalong track">
+                  <template x-for="item in sessionBackingEntry().play_along" :key="item.file">
+                    <option :value="item.file" :disabled="!item.exists"
+                            :selected="item.file === backingComboValue()"
+                            x-text="backingFileLabel(item.file) + (!item.exists ? ' (missing)' : '')"></option>
+                  </template>
+                </select>
+              </div>
+              <div class="pc-part pc-name">
+                <div><span class="pc-title">Play along</span>
+                  <span class="badge" :class="{ ok: backing.status.state === 'Playing' }"
+                        x-text="backing.countInLeft != null ? 'count-in' : backing.status.state"></span></div>
+                <div class="form-error" style="margin-top:2px" x-show="!backing.status.dir_configured">No backing_dir in config</div>
+                <div class="form-error" style="margin-top:2px"
+                     x-show="!backing.status.file && backingComboItem() && !backingComboItem().exists">Track file not found — check backing_dir</div>
+                <div class="backing-controls">
+                  <div class="backing-slider">
+                    <input class="fader backing-progress" type="range" min="0" step="0.1"
+                           :max="backing.status.duration_secs || 0"
+                           :value="backingProgress()"
+                           @input="backingSeekInput($event.target.value)"
+                           @change="backingSeekCommit($event.target.value)"
+                           :disabled="!backing.status.file || !backing.status.duration_secs"
+                           aria-label="Playalong position">
+                    <div class="backing-times">
+                      <span x-text="fmtTime(backingProgress())"></span>
+                      <span x-show="backingRemaining() != null" x-text="'-' + fmtTime(backingRemaining())"></span>
+                    </div>
+                  </div>
+                  <div class="row backing-transport">
+                    <button class="btn small" type="button" @click="backingBegin()"
+                            :disabled="!backing.status.file || backing.busy">Begin</button>
+                    <button class="btn small" type="button" @click="backingSeekDelta(-10)"
+                            :disabled="!backing.status.file || backing.busy">−10s</button>
+                    <button class="btn small primary" type="button" @click="backingPlayPause()"
+                            :disabled="!backingCanPlay() || backing.busy"
+                            x-text="backing.countInLeft != null ? ('Starts in ' + Math.ceil(backing.countInLeft) + 's …')
+                                    : (backing.status.state === 'Playing' ? 'Pause' : 'Play')"></button>
+                    <button class="btn small" type="button" @click="backingSeekDelta(10)"
+                            :disabled="!backing.status.file || backing.busy">+10s</button>
+                    <button class="btn small" type="button" @click="backingStop()"
+                            :disabled="!backing.status.file || backing.busy">Stop</button>
+                  </div>
+                </div>
+              </div>
+              <div class="pc-part pc-out">
+                <span class="pc-out-lines">
+                  <span class="pc-out-line" x-text="'audio out: ' + (status.audio_output || 'default')"></span>
+                </span>
+              </div>
+              <div class="pc-actions"></div>
+              <div class="pc-mix">
+                <div class="vu" aria-hidden="true">
+                  <div class="vu-rms"
+                       :style="'transform: scaleX(' + (meterPct(meterFor('backing').rms) / 100) + ')'"></div>
+                  <div class="vu-peak"
+                       :style="'left:' + Math.min(99, meterPct(meterFor('backing').peak)) + '%'"></div>
+                </div>
+                <div class="vu-clip" :class="{ on: meterFor('backing').clip }" aria-hidden="true"></div>
+                <input class="fader" style="flex:1" type="range" min="-60" max="6" step="0.5"
+                       :value="backingVolume()" @input="backingVolumeInput($event.target.value)"
+                       @change="backingSetGain($event.target.value)"
+                       :disabled="backing.busy" aria-label="Playalong volume">
+                <span class="fader-db"
+                      x-text="(Number(backingVolume()) >= 0 ? '+' : '') + Number(backingVolume()).toFixed(1) + ' dB'"></span>
+              </div>
+            </div>
+          </template>
           <template x-for="p in loaded" :key="p.id">
             <div class="plugin-card">
               <button class="pc-part pc-in pc-zone" type="button"
@@ -744,16 +838,24 @@
 
       <section class="panel" x-show="tab === 'scene'">
         <p class="hint" style="margin-top:0">A named set of sessions for a gig or rehearsal.</p>
-        <div class="card active" x-show="status.scene">
-          <div class="title" x-text="status.scene?.name"></div>
-          <div class="meta"><span class="badge ok">active</span></div>
+        <div class="card row-card active" x-show="status.scene">
+          <div class="card-main">
+            <div class="title"><span x-text="status.scene?.name"></span> <span class="badge ok">active</span></div>
+            <div class="check-row">
+              <label class="check">
+                <input type="checkbox" :checked="backing.playAlong"
+                       @change="setBackingPlayAlong($event.target.checked)">
+                Count-in delay
+              </label>
+            </div>
+          </div>
+          <div class="card-actions">
+            <button class="btn small" @click="endScene()" :disabled="loading">End scene</button>
+          </div>
         </div>
         <div class="empty-state" x-show="!status.scene">
           <strong>No scene active</strong>
           <span>Start a scene to preload its plugins and browse its sessions.</span>
-        </div>
-        <div class="row" x-show="status.scene">
-          <button class="btn" @click="endScene()" :disabled="loading">End scene</button>
         </div>
         <div class="cards">
           <template x-for="sc in scenes" :key="sc.id">

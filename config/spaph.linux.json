@@ -13,7 +13,7 @@
   },
   "log_level": "info",
   "script": null,
-  "backing_dir": null,
+  "backing_dir": "../persodoc/playalong",
   "web_dir": null,
   "script_dirs": ["scripts", "scenes"],
   "scene_dirs": ["scenes"],

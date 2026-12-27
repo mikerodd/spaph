@@ -1,6 +1,7 @@
 //! Application layer for spaph: plugin management and shared use cases.
 
 mod audio;
+mod backing;
 mod catalog;
 mod defaults;
 mod editor;
@@ -21,6 +22,11 @@ pub use audio::{
     AudioBackendView, AudioSettingsView, audio_output_name, audio_outputs, audio_settings,
     connect_plugin_to_audio, disconnect_plugin_from_audio, match_device, resolve_device_arg,
     set_audio_output,
+};
+pub use backing::{
+    BackingStatusView, BackingTrackView, backing_begin, backing_load, backing_meter, backing_pause,
+    backing_play, backing_seek_relative, backing_seek_to, backing_set_gain, backing_status,
+    backing_stop, backing_track_exists, backing_tracks, backing_unload,
 };
 pub use catalog::{
     ScanReport, ensure_web_ids, fav_add, fav_file_path, fav_list, fav_remove,

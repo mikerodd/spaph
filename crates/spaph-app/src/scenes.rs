@@ -21,13 +21,17 @@ pub struct SheetRef {
     pub exists: bool,
 }
 
-/// One setlist entry: an optional session to load and/or an optional sheet
-/// to display, with optional display metadata. A plain string in the
-/// manifest is shorthand for an entry with only `session`.
+/// One setlist entry: an optional session to load, an optional sheet
+/// to display and/or optional playalong tracks, with optional display
+/// metadata. A plain string in the manifest is shorthand for an entry
+/// with only `session`.
 #[derive(Clone, Debug, Default)]
 pub struct SceneEntry {
     pub session: Option<SessionInfo>,
     pub sheet: Option<SheetRef>,
+    /// Playalong files (names relative to `backing_dir`), in manifest order.
+    /// Several entries are various versions of the same track.
+    pub play_along: Vec<String>,
     pub name: Option<String>,
     pub notes: Option<String>,
     pub status: Option<String>,
@@ -48,6 +52,12 @@ impl SceneEntry {
         if let Some(sheet) = &self.sheet {
             return sheet
                 .path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+        }
+        if let Some(first) = self.play_along.first() {
+            return Path::new(first)
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
@@ -184,6 +194,35 @@ fn entry_from_value(manifest_dir: &Path, item: &serde_json::Value) -> SceneEntry
             }
         },
     }
+    match obj.get("play_along") {
+        None => {}
+        // A bare string is shorthand for a one-track list.
+        Some(v) => match v.as_str() {
+            Some(raw) if !raw.trim().is_empty() => {
+                entry.play_along.push(raw.to_string());
+            }
+            Some(_) => {
+                error.get_or_insert_with(|| "invalid play_along entry".to_string());
+            }
+            None => match v.as_array() {
+                Some(items) => {
+                    for item in items {
+                        match item.as_str() {
+                            Some(raw) if !raw.trim().is_empty() => {
+                                entry.play_along.push(raw.to_string())
+                            }
+                            _ => {
+                                error.get_or_insert_with(|| "invalid play_along entry".to_string());
+                            }
+                        }
+                    }
+                }
+                None => {
+                    error.get_or_insert_with(|| "invalid play_along".to_string());
+                }
+            },
+        },
+    }
     entry.name = obj.get("name").and_then(|v| v.as_str()).map(str::to_string);
     entry.notes = obj
         .get("notes")
@@ -193,8 +232,8 @@ fn entry_from_value(manifest_dir: &Path, item: &serde_json::Value) -> SceneEntry
         .get("status")
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    if entry.session.is_none() && entry.sheet.is_none() {
-        error.get_or_insert_with(|| "entry has neither session nor sheet".to_string());
+    if entry.session.is_none() && entry.sheet.is_none() && entry.play_along.is_empty() {
+        error.get_or_insert_with(|| "entry has neither session, sheet, nor play_along".to_string());
     }
     entry.error = error;
     entry
@@ -365,6 +404,41 @@ mod tests {
         let sessions = scene.sessions();
         assert_eq!(sessions.len(), 2);
         assert_eq!(sessions[0].name, "Warmup");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn play_along_entries_keep_manifest_order() {
+        let dir = temp_dir("playalong");
+        std::fs::write(
+            dir.join("band.scene.json"),
+            r#"{"name":"Band","entries":[
+                {"session":"sessions/x.spaph",
+                 "play_along":["Song - Original.flac","Song - Rehearsal.flac"]},
+                {"play_along":["Backing Only.flac"]},
+                {"session":"sessions/x.spaph","play_along":"Song.flac"},
+                {"session":"sessions/x.spaph","play_along":["Ok.flac",42]}
+            ]}"#,
+        )
+        .unwrap();
+        let scenes = scan_scenes(std::slice::from_ref(&dir));
+        let scene = &scenes[0];
+        assert_eq!(scene.entries.len(), 4);
+        assert_eq!(
+            scene.entries[0].play_along,
+            ["Song - Original.flac", "Song - Rehearsal.flac"]
+        );
+        assert!(scene.entries[0].error.is_none());
+        // A playalong-only entry is valid on its own.
+        assert_eq!(scene.entries[1].play_along, ["Backing Only.flac"]);
+        assert!(scene.entries[1].error.is_none());
+        assert_eq!(scene.entries[1].display_name(), "Backing Only");
+        // A bare string is a one-track list.
+        assert_eq!(scene.entries[2].play_along, ["Song.flac"]);
+        assert!(scene.entries[2].error.is_none());
+        // Bad items are reported but good ones are kept.
+        assert_eq!(scene.entries[3].play_along, ["Ok.flac"]);
+        assert!(scene.entries[3].error.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
