@@ -250,15 +250,25 @@ fn expand_home_with(path: &Path, home: Option<PathBuf>) -> PathBuf {
     }
 }
 
-/// Resolve the backing-track folder: relative paths are taken from the config file's folder.
+/// Resolve the backing-track folder.
+/// Like `resolve_script` (and the scan dirs, which anchor to the startup working
+/// directory): a relative path is first tried against the current directory
+/// (the executable's directory after the startup chdir, so a `playalong` folder
+/// next to the binary is found), then against the config file's folder.
 pub fn resolve_backing_dir(cfg: &Config, config_dir: Option<&Path>) -> Option<PathBuf> {
-    let dir = cfg.backing_dir.as_ref()?;
+    let dir = expand_home(cfg.backing_dir.as_ref()?);
     if dir.is_absolute() {
-        return Some(dir.clone());
+        return Some(dir);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let candidate = cwd.join(&dir);
+        if candidate.exists() {
+            return Some(candidate);
+        }
     }
     Some(match config_dir {
         Some(base) => base.join(dir),
-        None => dir.clone(),
+        None => dir,
     })
 }
 
@@ -829,6 +839,32 @@ mod tests {
     #[test]
     fn no_script_configured() {
         assert_eq!(resolve_script(&Config::default(), None), None);
+    }
+
+    #[test]
+    fn backing_dir_relative_to_config_dir() {
+        let cfg = Config {
+            backing_dir: Some(PathBuf::from("no-such-playalong-dir")),
+            ..Default::default()
+        };
+        let dir = PathBuf::from("/home/u/rig");
+        assert_eq!(
+            resolve_backing_dir(&cfg, Some(&dir)),
+            Some(PathBuf::from("/home/u/rig/no-such-playalong-dir"))
+        );
+    }
+
+    #[test]
+    fn backing_dir_absolute_path_unchanged_and_none() {
+        let cfg = Config {
+            backing_dir: Some(PathBuf::from("/music/playalong")),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_backing_dir(&cfg, Some(Path::new("/home/u/rig"))),
+            Some(PathBuf::from("/music/playalong"))
+        );
+        assert_eq!(resolve_backing_dir(&Config::default(), None), None);
     }
 
     #[test]
