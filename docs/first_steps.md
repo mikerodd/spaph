@@ -30,7 +30,7 @@ the folder layout above).
 Edit `config/spaph.json` next to the executable (spaph looks there first,
 then in `./config/spaph.json`; `--config <file>` overrides). The packaged
 zip already contains a starter file — the only edit you normally need is
-`plugin_dirs`, the folders scanned for VST2/VST3/LV2 plugins:
+`plugin_dirs`, the folders scanned for VST2/VST3 plugins:
 
 ```json
 {
@@ -120,7 +120,7 @@ you can reapply it later with **Load rig…**.
 ## 6. Load your first plugin (auto mode)
 
 1. Open the **Plugins** tab and tap **Add plugin…**.
-2. Search by name. Entries show their format (`VST2`/`VST3`/`LV2`) — note
+2. Search by name. Entries show their format (`VST2`/`VST3`) — note
    that the VST2 and VST3 builds of the same plugin are *different* entries
    with separate preset libraries; load the variant whose presets/settings
    you intend to use.
