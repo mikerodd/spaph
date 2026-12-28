@@ -5,6 +5,11 @@ Usage: cargo run --package xtask -- <command> [args...]
        cargo xtask <command> [args...]    (with the xtask cargo alias)
 
 Commands:
+  check
+      Run the CI lint/test gate locally: per-package `cargo fmt --check`,
+      `cargo clippy -- -D warnings`, check-arch, and the workspace + web
+      test suites. Fails fast on the first failing step.
+
   check-arch
       Verify crate dependency rules, adapter boundaries and source-level bans.
 
@@ -20,6 +25,7 @@ Commands:
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
+        Some("check") => check(),
         Some("check-arch") => check_arch(),
         Some("docs") => docs(args.collect()),
         Some("-h" | "--help") | None => print!("{HELP}"),
@@ -236,6 +242,72 @@ fn check_arch() {
         }
         std::process::exit(1);
     }
+}
+
+/// Run one cargo command, exiting with its status on failure.
+fn run_cargo(args: &[String]) {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    println!("==> cargo {}", args.join(" "));
+    let status = Command::new(&cargo)
+        .args(args)
+        .status()
+        .expect("failed to run cargo");
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+}
+
+fn strs(args: &[&str]) -> Vec<String> {
+    args.iter().map(|s| s.to_string()).collect()
+}
+
+/// The CI gate (`.github/workflows/build.yml`, linux job) as one local command:
+/// per-package fmt check, clippy with `-D warnings`, check-arch, then tests.
+/// The release build/package steps are not repeated; clippy and the test
+/// suites already compile everything.
+fn check() {
+    // `cargo fmt` per package, like CI: formatting `--all` would also walk
+    // path-attributed modules in vendored dependency sources.
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let metadata = Command::new(&cargo)
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .output()
+        .expect("failed to run cargo metadata");
+    if !metadata.status.success() {
+        std::process::exit(metadata.status.code().unwrap_or(1));
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(&metadata.stdout).expect("cargo metadata output is not JSON");
+    let mut fmt_args: Vec<String> = Vec::new();
+    for package in value["packages"].as_array().expect("metadata has packages") {
+        fmt_args.push("-p".into());
+        fmt_args.push(
+            package["name"]
+                .as_str()
+                .expect("package has a name")
+                .to_string(),
+        );
+    }
+    fmt_args.push("--".into());
+    fmt_args.push("--check".into());
+    let mut args = vec!["fmt".to_string()];
+    args.extend(fmt_args);
+    run_cargo(&args);
+
+    run_cargo(&strs(&[
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--features",
+        "spaph-cli/web",
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    check_arch();
+    run_cargo(&strs(&["test", "--workspace"]));
+    run_cargo(&strs(&["test", "-p", "spaph-cli", "--features", "web"]));
+    println!("all checks passed");
 }
 
 /// Build the docs with `--generate-link-to-definition`. The flag is unstable, so it needs

@@ -122,7 +122,7 @@ pub fn fav_list() -> AppResult<Vec<String>> {
     Ok(out)
 }
 
-pub fn scan_presets(dir: &PathBuf) -> Vec<String> {
+pub fn scan_presets(dir: &Path) -> Vec<String> {
     let mut files = Vec::new();
     walk_files(dir, &mut files, &|p| {
         p.extension()

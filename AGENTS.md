@@ -6,6 +6,7 @@
 - `cargo build --release --features web` (Linux). Windows ASIO: `--features web,spaph-audio/asio` + Steinberg SDK (`CPAL_ASIO_DIR`).
 - `cargo test --workspace` (all crates). `cargo test -p spaph-cli --test osc` (OSC integration, needs no audio device).
 - `cargo test -p spaph-midi` — `list_input_ports_returns_within_bounded_time` guards the Windows hang regression.
+- `cargo xtask check` — the CI gate locally (per-package `fmt --check`, `clippy -- -D warnings`, `check-arch`, workspace + web tests). Run it before committing; plain local clippy without `-D warnings` misses lint failures that only CI sees.
 - CI: `.github/workflows/build.yml` (Linux, Linux-PipeWire, Windows-ASIO, Linux-ARM64). Windows job pins ASIO SDK 2.3.3 (commit 2afd6a2); branch copies may still use unpinned URL — verify before relying on branch CI.
 
 ## Layout
