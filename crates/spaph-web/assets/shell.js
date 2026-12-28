@@ -542,6 +542,7 @@ function shellApp() {
       this.scenes = await shellApi('/api/v1/scenes');
     },
     async startScene(sc) {
+      this.cancelCountIn();
       this.loading = true;
       try {
         const status = await shellApi('/api/v1/scenes/' + encodeURIComponent(sc.id) + '/start', { method: 'POST' });
@@ -555,6 +556,7 @@ function shellApp() {
       }
     },
     async endScene() {
+      this.cancelCountIn();
       this.loading = true;
       try {
         const status = await shellApi('/api/v1/scenes/end', { method: 'POST' });

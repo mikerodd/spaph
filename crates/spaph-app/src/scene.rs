@@ -112,6 +112,10 @@ pub fn scene_start(manifest: &Path, mut close_editor: impl FnMut(u32)) -> AppRes
 /// Unload every plugin instance, sinks before sources. Used when ending a scene
 /// and when starting one (to clear state left by earlier session loads).
 fn unload_all_instances(close_editor: &mut impl FnMut(u32)) {
+    // A scene transition is a clean slate: stop any playalong left over from
+    // the previous session/scene. Its UI card is tied to the scene entry, so
+    // after the transition there would be no way to stop it from the UI.
+    let _ = crate::backing_unload();
     let mgr = manager().lock().unwrap();
     let links = mgr.links(); // (target, source): source feeds target
     let ids: Vec<u32> = mgr.list().iter().map(|p| p.id).collect();

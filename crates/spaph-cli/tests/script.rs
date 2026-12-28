@@ -1842,6 +1842,73 @@ fn midi_connect_to_unknown_virtual_bus_is_error() {
 }
 
 #[test]
+fn scene_end_unloads_backing_playalong() {
+    // A playalong started inside a scene must not keep playing (unreachable
+    // from the UI) after the scene ends.
+    let dir = scratch("sceneendbacking");
+    let sess_dir = dir.join("sess");
+    std::fs::create_dir_all(&sess_dir).unwrap();
+    std::fs::write(sess_dir.join("session.spaph"), "# no plugins\n").unwrap();
+    let manifest = dir.join("scene.json");
+    std::fs::write(&manifest, r#"{"name":"test","entries":["sess"]}"#).unwrap();
+    // Five seconds of stereo silence at 44.1 kHz.
+    let backing_dir = dir.join("backing");
+    std::fs::create_dir_all(&backing_dir).unwrap();
+    let data_len = 44100 * 5 * 4;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len as u32).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&44100u32.to_le_bytes());
+    wav.extend_from_slice(&(44100u32 * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(data_len as u32).to_le_bytes());
+    wav.resize(wav.len() + data_len, 0);
+    std::fs::write(backing_dir.join("track.wav"), wav).unwrap();
+    std::fs::write(
+        dir.join("s.spaph"),
+        format!(
+            "scene start {}\nbacking load track.wav\nbacking play\nbacking\nscene end\nbacking\n",
+            manifest.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("c.json"),
+        r#"{ "script": "s.spaph", "backing_dir": "backing" }"#,
+    )
+    .unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let playing = text
+        .find("track.wav | Playing")
+        .unwrap_or_else(|| panic!("playalong must be playing before scene end: {text}"));
+    let stopped = text
+        .find("backing: (none) | Stopped")
+        .unwrap_or_else(|| panic!("scene end must unload the playalong: {text}"));
+    assert!(playing < stopped, "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn backing_usage_error_wording_is_unchanged() {
     let (code, _, err) = run_script_text("backingusage", "backing nonsense\n");
     assert_eq!(code, Some(1));
