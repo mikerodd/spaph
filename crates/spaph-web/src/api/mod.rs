@@ -183,6 +183,7 @@ async fn handle_ws(mut socket: WebSocket, state: WebState) {
 pub(super) fn protected_routes() -> Router<WebState> {
     Router::new()
         .route("/plugins/available", get(list_available))
+        .route("/plugins/scan", post(scan_plugins))
         .route("/plugins/loaded", get(list_loaded))
         .route("/plugins/load", post(load_plugin))
         .route("/plugins/{id}", delete(unload_plugin))

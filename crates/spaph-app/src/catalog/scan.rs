@@ -6,6 +6,8 @@ use super::*;
 pub struct ScanReport {
     pub lines: Vec<String>,
     pub warning: Option<String>,
+    /// Number of plugin entries written to the index.
+    pub count: usize,
 }
 
 /// Lowercased extension of a path (`""` when it has none).
@@ -90,6 +92,7 @@ pub fn scan_plugins() -> AppResult<ScanReport> {
             warning: Some(
                 "warning: no plugin_dirs configured in spaph.json; nothing to scan".to_string(),
             ),
+            count: 0,
         });
     }
     let mut entries = Vec::new();
@@ -111,5 +114,6 @@ pub fn scan_plugins() -> AppResult<ScanReport> {
     Ok(ScanReport {
         lines,
         warning: None,
+        count,
     })
 }

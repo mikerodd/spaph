@@ -2113,3 +2113,83 @@ async fn scene_end_after_stop_emits_backing_changed_with_no_file() {
     let msg = wait_backing_file(&mut rx, None).await;
     assert_eq!(msg["data"]["state"], "Stopped", "{msg}");
 }
+
+/// `POST /plugins/scan` rebuilds the plugin index from `plugin_dirs`
+/// (the web counterpart of CLI `plugin scan`) and the available list
+/// reflects the rescanned entries.
+#[tokio::test]
+async fn plugin_scan_endpoint_rebuilds_index() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("pluginscan");
+    let plugins = dir.join("plugins");
+    fs::create_dir_all(plugins.join("FakeSynth.vst3")).unwrap();
+    fs::write(plugins.join("legacy.so"), b"not a real plugin").unwrap();
+
+    let cfg = json!({
+        "plugin_dirs": [plugins.display().to_string()],
+        "script_dirs": [],
+        "scene_dirs": [],
+        "preset_dirs": [],
+        "defaults": {"audio_output": null}
+    });
+    let config_dir = dir.join("config");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join("settings.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+    // Seed a stale index; the scan must replace it wholesale.
+    write_index(&dir);
+
+    let _child = spawn_web(&dir, 18285).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18285/api/v1";
+
+    let v: Value = client
+        .get(format!("{base}/plugins/available"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let names: Vec<&str> = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"ZamComp"), "seeded index: {names:?}");
+
+    let v: Value = client
+        .post(format!("{base}/plugins/scan"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["data"]["count"], 2, "{v}");
+    assert!(v["data"]["warning"].is_null(), "{v}");
+
+    let v: Value = client
+        .get(format!("{base}/plugins/available"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let names: Vec<&str> = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"FakeSynth"), "{names:?}");
+    assert!(names.contains(&"legacy"), "{names:?}");
+    assert!(!names.contains(&"ZamComp"), "{names:?}");
+}

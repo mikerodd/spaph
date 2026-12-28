@@ -43,7 +43,9 @@ function shellApp() {
       open: false, plugin: null, sessionPreset: null, items: [],
       captureOpen: false, captureName: '', busy: false, error: '',
     },
-    pluginsModal: { open: false, error: '' },
+    pluginsModal: { open: false, error: '', busy: false },
+    confirmModal: { open: false, title: '', message: '', confirmLabel: 'OK', danger: false },
+    _confirmResolve: null,
     rigModal: { open: false, name: '', busy: false, error: '' },
     rigLoadModal: { open: false, busy: false, error: '' },
     sessionModal: { open: false, name: '', overwrite: false, busy: false, error: '' },
@@ -462,7 +464,13 @@ function shellApp() {
     },
     async deleteRig(r) {
       if (!r?.id || this.rigLoadModal.busy) return;
-      if (!confirm(`Delete rig “${r.name}”? This removes its script file.`)) return;
+      const confirmed = await this.askConfirm({
+        title: 'Delete rig?',
+        message: `Delete rig “${r.name}”? This removes its script file.`,
+        confirmLabel: 'Delete',
+        danger: true,
+      });
+      if (!confirmed) return;
       this.rigLoadModal.busy = true;
       this.rigLoadModal.error = '';
       try {
@@ -608,7 +616,12 @@ function shellApp() {
         this.gig.sheetHtml = '';
         return;
       }
-      if (!confirm(`Start scene “${sc.name}”? Its plugins will be preloaded.`)) return;
+      const confirmed = await this.askConfirm({
+        title: 'Start scene?',
+        message: `Start scene “${sc.name}”? Its plugins will be preloaded.`,
+        confirmLabel: 'Start',
+      });
+      if (!confirmed) return;
       await this.startScene(sc);
       if (this.status.scene?.id !== sc.id) return; // start failed; already notified
       await this.loadScenes();
@@ -656,13 +669,33 @@ function shellApp() {
 
     // ---- plugins ----------------------------------------------------------
     closeModals(keep) {
+      // Closing a pending confirm programmatically cancels it, so callers
+      // awaiting askConfirm() never hang.
+      if (keep !== 'confirmModal' && this.confirmModal.open) this.closeConfirm(false);
       for (const key of ['presetModal', 'pluginsModal', 'rigModal', 'rigLoadModal', 'sessionModal', 'audioModal', 'midiModal']) {
         if (key !== keep) this[key].open = false;
       }
     },
     modalOpen() {
-      return [this.presetModal, this.pluginsModal, this.rigModal, this.rigLoadModal, this.sessionModal, this.audioModal, this.midiModal]
+      return [this.presetModal, this.pluginsModal, this.rigModal, this.rigLoadModal, this.sessionModal, this.audioModal, this.midiModal, this.confirmModal]
         .some(m => m.open);
+    },
+    // In-app replacement for window.confirm(): resolves true only on the
+    // confirm button; Cancel, ×, backdrop click and Escape resolve false.
+    askConfirm({ title, message, confirmLabel = 'OK', danger = false }) {
+      this.closeModals('confirmModal');
+      this.confirmModal = { open: true, title: title || '', message, confirmLabel, danger };
+      Alpine.nextTick(() => {
+        const el = document.getElementById(danger ? 'confirm-cancel' : 'confirm-ok');
+        el?.focus();
+      });
+      return new Promise(resolve => { this._confirmResolve = resolve; });
+    },
+    closeConfirm(confirmed) {
+      this.confirmModal.open = false;
+      const resolve = this._confirmResolve;
+      this._confirmResolve = null;
+      if (resolve) resolve(!!confirmed);
     },
     pluginLabel(id) {
       const p = this.loaded.find(x => x.id === id);
@@ -700,7 +733,7 @@ function shellApp() {
     },
     openAvailable() {
       this.closeModals('pluginsModal');
-      this.pluginsModal = { open: true, error: '' };
+      this.pluginsModal = { open: true, error: '', busy: false };
       this.loadAvailable();
       this.loadLoaded().catch(e => this.notify('error', e.message));
     },
@@ -725,6 +758,24 @@ function shellApp() {
         this.pluginsModal.error = '';
       } catch (e) {
         this.pluginsModal.error = e.message;
+      }
+    },
+    // Rescan plugin_dirs on the server, then refresh the list in place
+    // (current search/favorites filters are preserved by loadAvailable).
+    async scanPlugins() {
+      if (this.pluginsModal.busy) return;
+      this.pluginsModal.busy = true;
+      this.pluginsModal.error = '';
+      try {
+        const data = await shellApi('/api/v1/plugins/scan', { method: 'POST' });
+        if (data?.warning) this.notify('warn', data.warning);
+        else this.notify('ok', `Scanned ${data?.count ?? 0} plugins`);
+        await this.loadAvailable();
+      } catch (e) {
+        this.pluginsModal.error = e.message;
+        this.notify('error', e.message);
+      } finally {
+        this.pluginsModal.busy = false;
       }
     },
     async toggleFavorite(p) {

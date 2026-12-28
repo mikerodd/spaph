@@ -270,7 +270,7 @@ opened from the served web client on the same host and port.
 
 ## Out of scope / caveats
 
-- No scan endpoint; scanning is performed by CLI (`plugin scan`).
+- Scanning runs via `POST /plugins/scan` (web) or CLI (`plugin scan`); both rebuild the same plugin index.
 - Plain HTTP on the LAN exposes the session cookie to network sniffers; use TLS or a
   trusted network for remote access.
 - No real-time device/favorites/scan change events beyond current events.

@@ -175,6 +175,7 @@
     }
     .btn.small { min-height: 34px; padding: 0 10px; font-size: .82rem; }
     .btn.primary { background: var(--accent); border-color: var(--accent); color: #171b21; font-weight: 700; }
+    .btn.danger { background: var(--error); border-color: var(--error); color: #fff; font-weight: 700; }
     .btn:disabled { opacity: .45; }
     .cards { display: grid; gap: 8px; margin-top: 12px; }
     .card {
@@ -1242,6 +1243,27 @@
     </div>
   </div>
 
+  <!-- Confirm (generic askConfirm dialog) -->
+  <div class="modal-backdrop" x-show="confirmModal.open" x-cloak
+       x-transition.opacity
+       @click.self="closeConfirm(false)"
+       @keydown.escape.window="closeConfirm(false)">
+    <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+      <div class="modal-head">
+        <h2 id="confirm-title" x-text="confirmModal.title"></h2>
+        <button class="icon-btn" type="button" @click="closeConfirm(false)" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <p x-text="confirmModal.message"></p>
+        <div class="row" style="margin-top:12px">
+          <button class="btn" id="confirm-cancel" type="button" @click="closeConfirm(false)">Cancel</button>
+          <button class="btn" :class="confirmModal.danger ? 'danger' : 'primary'" id="confirm-ok"
+                  type="button" @click="closeConfirm(true)" x-text="confirmModal.confirmLabel"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Available plugins -->
   <div class="modal-backdrop" x-show="pluginsModal.open" x-cloak
        x-transition.opacity
@@ -1250,7 +1272,12 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="available-title">
       <div class="modal-head">
         <h2 id="available-title">Available plugins</h2>
-        <button class="icon-btn" type="button" @click="closeAvailable()" aria-label="Close">×</button>
+        <div style="display:flex;gap:8px;flex:none">
+          <button class="btn small" type="button" @click="scanPlugins()"
+                  :disabled="pluginsModal.busy"
+                  x-text="pluginsModal.busy ? 'Scanning…' : 'Scan...'"></button>
+          <button class="icon-btn" type="button" @click="closeAvailable()" aria-label="Close">×</button>
+        </div>
       </div>
       <div class="modal-body">
         <input class="input" type="search" placeholder="Search plugins" x-model="q"
@@ -1286,7 +1313,7 @@
           </template>
           <div class="empty-state" x-show="available.length === 0">
             <strong>No plugin found</strong>
-            <span>Run <code>plugin scan</code> in the console, or clear the search.</span>
+            <span>Press <code>Scan...</code> to rescan the plugin folders, or clear the search.</span>
           </div>
         </div>
       </div>

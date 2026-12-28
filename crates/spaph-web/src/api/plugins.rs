@@ -64,6 +64,19 @@ pub(super) async fn list_available(Query(q): Query<AvailableQuery>) -> impl Into
     ok(json!(out))
 }
 
+/// Rescan `plugin_dirs` and rebuild the plugin index (the web counterpart
+/// of CLI `plugin scan`). Runs on the console thread like the CLI command;
+/// the scan only walks directories and reads moduleinfo, so it stays short.
+pub(super) async fn scan_plugins() -> impl IntoResponse {
+    match on_console(spaph_app::scan_plugins).await {
+        Ok(report) => ok(json!({
+            "count": report.count,
+            "warning": report.warning,
+        })),
+        Err(e) => app_error(e),
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct LoadReq {
     plugin_id: String,
