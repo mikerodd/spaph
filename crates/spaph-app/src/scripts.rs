@@ -121,15 +121,9 @@ pub fn scan_scripts(dirs: &[PathBuf]) -> Vec<ScriptInfo> {
     out
 }
 
-/// Resolve a configured script directory. Relative entries are anchored to the
-/// startup working directory, never the process CWD (a plugin may have changed it).
+/// Resolve a configured script directory (shared config-path resolution).
 fn resolve_script_dir(dir: &Path) -> PathBuf {
-    let dir = spaph_config::expand_home(dir);
-    if dir.is_absolute() {
-        dir
-    } else {
-        crate::working_dir().map(|w| w.join(&dir)).unwrap_or(dir)
-    }
+    crate::catalog::resolve_working_path(dir)
 }
 
 /// Configured `script_dirs`, resolved for direct filesystem access.

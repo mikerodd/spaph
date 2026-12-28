@@ -106,17 +106,6 @@ pub(crate) fn working_dir() -> PathBuf {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
-/// Resolve a user-typed path against the startup working directory. Absolute paths
-/// are returned unchanged; relative ones are joined to `working_dir()`. Never uses
-/// the live CWD, which plugins (e.g. Dexed/JUCE) may have mutated.
-pub(crate) fn resolve_against_working_dir(path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        working_dir().join(path)
-    }
-}
-
 pub(crate) fn default_config_dir() -> PathBuf {
     exe_dir().join(spaph_config::CONFIG_DIR_NAME)
 }
@@ -125,9 +114,13 @@ pub(crate) fn current_script_dir() -> Option<PathBuf> {
     state::execution().current_script_dir()
 }
 
-/// Resolve a (possibly relative) path against the current script's directory when available,
-/// so session files stay portable. Absolute paths are returned unchanged.
-pub(crate) fn resolve_relative_to_script(path: &Path) -> PathBuf {
+/// Resolve a (possibly relative) path argument of an operation being executed.
+/// Absolute paths pass through. Inside a script, the script's directory is the
+/// anchor when the candidate exists there (so session/script bundles stay
+/// portable); otherwise the startup working directory anchors, as it does for
+/// interactive commands. One anchor for every operation — no global mutation
+/// of the working directory, so concurrent catalog scans are unaffected.
+pub(crate) fn resolve_op_path(path: &Path) -> PathBuf {
     if path.is_absolute() {
         return path.to_path_buf();
     }
@@ -136,10 +129,20 @@ pub(crate) fn resolve_relative_to_script(path: &Path) -> PathBuf {
         if cand.exists() {
             return cand;
         }
-        // Fall back to the script dir even if it doesn't exist yet, so save-time references resolve.
-        return cand;
     }
-    path.to_path_buf()
+    working_dir().join(path)
+}
+
+/// Like [`resolve_op_path`] for save destinations: inside a script the script's
+/// directory anchors unconditionally (the target need not exist yet).
+pub(crate) fn resolve_save_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    if let Some(sd) = current_script_dir() {
+        return sd.join(path);
+    }
+    working_dir().join(path)
 }
 
 pub(crate) fn push_script_dir(dir: Option<PathBuf>) -> bool {
@@ -557,13 +560,15 @@ pub(crate) fn run_main() {
     // config file, or the built-in default of 1); bindings are set with `midi device`.
     init_virtual_midi_devices(spaph_config::virtual_midi_count(&cfg));
 
-    let config_dir = Some(config_dir_path.as_path());
     if let Some(rate) = cfg.audio.sample_rate {
         spaph_backing::set_output_rate(rate);
     }
-    spaph_backing::set_backing_dir(spaph_config::resolve_backing_dir(&cfg, config_dir));
+    let wd = self::working_dir();
+    let backing_dir = spaph_config::resolve_backing_dir(&cfg, Some(&wd));
+    tracing::debug!("backing dir: {backing_dir:?}");
+    spaph_backing::set_backing_dir(backing_dir);
 
-    let script = spaph_config::resolve_script(&cfg, config_dir);
+    let script = spaph_config::resolve_script(&cfg, Some(&wd));
     if let Some(script) = script
         && let Err(msg) = run_script(&script, &spaph_config::ParamValues::new())
     {

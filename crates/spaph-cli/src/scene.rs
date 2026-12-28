@@ -18,7 +18,7 @@ pub(crate) fn run_scene(parts: &[String]) -> CommandResult {
                     "usage: scene start <manifest>".to_string(),
                 ));
             }
-            let manifest = resolve_against_working_dir(Path::new(&parts[2]));
+            let manifest = resolve_op_path(Path::new(&parts[2]));
             scene_start(&manifest, |id| {
                 close_editor_window(id);
             })

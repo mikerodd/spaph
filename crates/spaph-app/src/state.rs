@@ -130,10 +130,11 @@ pub fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Runtime state is a `state/` directory next to the `config/` directory.
+/// Runtime state is a `state/` directory in the startup working directory
+/// (falling back to the exe directory before the working dir is set).
 pub fn state_dir() -> PathBuf {
-    config_dir()
-        .and_then(|d| d.parent().map(|p| p.join("state")))
+    working_dir()
+        .map(|w| w.join("state"))
         .unwrap_or_else(|| exe_dir().join("state"))
 }
 

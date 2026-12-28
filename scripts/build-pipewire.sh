@@ -46,9 +46,9 @@ cp -R crates/spaph-web/assets "$OUT/web"
 cp -R crates/spaph-web/examples/gig "$OUT/scenes"
 cp config/spaph.linux.json "$OUT/config/spaph.json"
 if [ "$RELEASE" != true ]; then
-  # Debug package: backing_dir is relative to the config dir (dist/<pkg>/config),
-  # one level deeper than the repo config location (config/).
-  sed -i 's#\.\./persodoc/playalong#../../../persodoc/playalong#' "$OUT/config/spaph.json"
+  # Debug package: backing_dir is relative to the working dir (dist/<pkg>),
+  # so the repo's persodoc folder is two levels up.
+  sed -i 's#\.\./persodoc/playalong#../../persodoc/playalong#' "$OUT/config/spaph.json"
 fi
 cp packaging/linux-pipewire/start.sh "$OUT/start.sh"
 chmod +x "$OUT/start.sh"

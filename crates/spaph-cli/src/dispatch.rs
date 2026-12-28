@@ -63,21 +63,27 @@ pub(crate) fn run_exec(parts: &[String]) -> CommandResult {
     }
     let params = spaph_config::parse_param_args(&parts[2..])
         .map_err(|e| CommandError::failed(format!("exec {}: {}", parts[1], e)))?;
-    let base = state::app().config_dir();
-    let base = base.as_deref();
     // exec only works with an explicit script filename (no session/directory resolution).
     let script_path = if Path::new(&parts[1]).is_absolute() {
         PathBuf::from(&parts[1])
     } else {
-        // exec resolves relative to the current script's dir (if any) or the config dir,
-        // NOT the working dir — scripts are authored relative to the config/script location.
-        resolve_relative_to_script(Path::new(&parts[1]))
+        // Inside a script, an existing script-relative candidate wins; otherwise
+        // keep the path relative and let resolve_script anchor it to the
+        // working dir, like every other operation path.
+        match current_script_dir()
+            .map(|sd| sd.join(&parts[1]))
+            .filter(|c| c.exists())
+        {
+            Some(cand) => cand,
+            None => PathBuf::from(&parts[1]),
+        }
     };
     let cfg = spaph_config::Config {
         script: Some(script_path),
         ..Default::default()
     };
-    let Some(path) = spaph_config::resolve_script(&cfg, base) else {
+    let wd = working_dir();
+    let Some(path) = spaph_config::resolve_script(&cfg, Some(&wd)) else {
         return Err(CommandError::failed("usage: exec <script>".to_string()));
     };
     state::execution().enter_load();

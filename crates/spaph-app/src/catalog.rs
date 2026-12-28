@@ -13,20 +13,16 @@ pub fn opaque_id(seed: &str) -> String {
     format!("{:016x}", h)
 }
 
-/// Resolve a configured scan directory (plugin/scene dirs). Relative
-/// entries anchor to the startup working directory, never the process CWD
-/// — a loaded plugin may have changed it (same rule as script/preset dirs).
-pub(crate) fn resolve_scan_dir(dir: &Path) -> PathBuf {
-    resolve_scan_dir_with(working_dir().map(|p| p.as_path()), dir)
+/// Resolve a path against the startup working directory (the single anchor
+/// for config-declared paths). Never uses the process CWD — a loaded plugin
+/// may have changed it.
+pub fn resolve_working_path(dir: &Path) -> PathBuf {
+    spaph_config::resolve_working_path(dir, working_dir().map(|p| p.as_path()))
 }
 
-fn resolve_scan_dir_with(base: Option<&Path>, dir: &Path) -> PathBuf {
-    let dir = spaph_config::expand_home(dir);
-    if dir.is_absolute() {
-        dir
-    } else {
-        base.map(|b| b.join(&dir)).unwrap_or(dir)
-    }
+/// Resolve a configured scan directory (plugin/scene dirs).
+pub(crate) fn resolve_scan_dir(dir: &Path) -> PathBuf {
+    resolve_working_path(dir)
 }
 
 /// Opaque id of a plugin identity (`path` + class id).
@@ -451,19 +447,19 @@ mod tests {
         let base = Path::new("/work");
         // Absolute dirs pass through untouched.
         assert_eq!(
-            resolve_scan_dir_with(Some(base), Path::new("/abs/scenes")),
+            spaph_config::resolve_working_path(Path::new("/abs/scenes"), Some(base)),
             PathBuf::from("/abs/scenes")
         );
         // Relative dirs anchor to the startup working directory; this is
         // what keeps catalog scans working after a plugin changes the
         // process CWD (regression: relative scene_dirs vanished mid-gig).
         assert_eq!(
-            resolve_scan_dir_with(Some(base), Path::new("scenes/temposcene")),
+            spaph_config::resolve_working_path(Path::new("scenes/temposcene"), Some(base)),
             PathBuf::from("/work/scenes/temposcene")
         );
         // Without a working dir, relative dirs are left as-is.
         assert_eq!(
-            resolve_scan_dir_with(None, Path::new("scenes")),
+            spaph_config::resolve_working_path(Path::new("scenes"), None),
             PathBuf::from("scenes")
         );
     }

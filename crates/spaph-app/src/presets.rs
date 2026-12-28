@@ -2,7 +2,7 @@
 
 use crate::{
     PluginView, config, load_preset, opaque_id, plugin_view, read_plugin_index, save_preset,
-    web_plugin_id, working_dir,
+    web_plugin_id,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -66,12 +66,7 @@ fn preset_root() -> crate::AppResult<PathBuf> {
         .ok()
         .and_then(|cfg| cfg.preset_dirs.first().cloned())
         .ok_or_else(|| crate::AppError::invalid("no preset directory configured"))?;
-    let dir = spaph_config::expand_home(&dir);
-    Ok(if dir.is_absolute() {
-        dir
-    } else {
-        working_dir().map(|w| w.join(&dir)).unwrap_or(dir)
-    })
+    Ok(crate::catalog::resolve_working_path(&dir))
 }
 
 fn slug(name: &str) -> String {

@@ -26,6 +26,7 @@
 
 - `main()` calls `set_current_dir(working_dir ?? exe_dir())`. So relative paths in scripts/sessions/scenes anchor to working dir, **not** the launch shell's cwd. `--working-dir` / config `working_dir` override; default exe dir. Do not re-introduce CWD-as-anchor fallbacks.
 - Scene mode: `scene start` resolves manifest + its session entries relative to `manifest_dir` (internal). User-typed `session load <rel>` resolves against working dir only (no CONFIG_DIR or manifest-dir fallback). Allowed sessions checked by canonicalized path.
+- Relative path args of operations executed inside a script resolve script-dir-first (existing candidate) else working dir (`resolve_op_path`; saves use script dir unconditionally). Config-declared dirs (`script_dirs`, `scene_dirs`, `preset_dirs`, `plugin_dirs`, `backing_dir`, startup `script`) share one resolver: relative paths anchor to the working dir only. Runtime `state/` likewise lives in the working dir.
 - VST2 editor is created **lazily on first `plugin show`**, never at load (`crates/spaph-vst2/src/lib.rs` `EditorState`). Querying `effEditGetRect` at load crashes amsynth in `~Control` on teardown. Do not move the query back to load.
 - VST2 `resume()`/`deactivate()` are state-machine guarded (`resumed` flag): `deactivate` sends `effMainsChanged(off)`; `Drop` suspends before `effClose`. Amsynth crashes if Close reaches a resumed plugin.
 - `plugin unload all` in scene mode moves armed plugins to pool (does not drop). Non-scene mode drops all.

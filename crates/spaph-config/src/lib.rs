@@ -250,49 +250,36 @@ fn expand_home_with(path: &Path, home: Option<PathBuf>) -> PathBuf {
     }
 }
 
-/// Resolve the backing-track folder.
-/// Like `resolve_script` (and the scan dirs, which anchor to the startup working
-/// directory): a relative path is first tried against the current directory
-/// (the executable's directory after the startup chdir, so a `playalong` folder
-/// next to the binary is found), then against the config file's folder.
-pub fn resolve_backing_dir(cfg: &Config, config_dir: Option<&Path>) -> Option<PathBuf> {
-    let dir = expand_home(cfg.backing_dir.as_ref()?);
+/// Resolve a config-declared path (script/scene/preset/plugin dirs, the
+/// startup script, the backing folder): `~` is expanded, absolute paths pass
+/// through, and relative paths anchor to the startup working directory —
+/// the one anchor for the whole system (operations inside a script are the
+/// single exception, handled by the CLI's per-operation resolution).
+pub fn resolve_working_path(path: &Path, working: Option<&Path>) -> PathBuf {
+    let dir = expand_home(path);
     if dir.is_absolute() {
-        return Some(dir);
+        return dir;
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        let candidate = cwd.join(&dir);
-        if candidate.exists() {
-            return Some(candidate);
-        }
-    }
-    Some(match config_dir {
+    match working {
         Some(base) => base.join(dir),
         None => dir,
-    })
+    }
 }
 
-/// Resolve the script path: relative paths are taken from the config file's folder.
-pub fn resolve_script(cfg: &Config, config_dir: Option<&Path>) -> Option<PathBuf> {
-    let script = cfg.script.as_ref()?;
-    if script.is_absolute() {
-        return Some(script.clone());
-    }
-    // Prefer the current working directory (the executable's directory after startup chdir),
-    // so scripts placed next to the binary are found; fall back to the config directory for
-    // backwards compatibility with scripts stored alongside spaph.json.
-    // Prefer the startup anchor (WORKING_DIR) if available, otherwise CWD.
-    let anchor = std::env::current_dir().ok();
-    if let Some(cwd) = anchor {
-        let candidate = cwd.join(script);
-        if candidate.exists() {
-            return Some(candidate);
-        }
-    }
-    Some(match config_dir {
-        Some(dir) => dir.join(script),
-        None => script.clone(),
-    })
+/// Resolve the backing-track folder against the working directory (see
+/// [`resolve_working_path`]).
+pub fn resolve_backing_dir(cfg: &Config, working: Option<&Path>) -> Option<PathBuf> {
+    cfg.backing_dir
+        .as_ref()
+        .map(|dir| resolve_working_path(dir, working))
+}
+
+/// Resolve the startup script path against the working directory (see
+/// [`resolve_working_path`]).
+pub fn resolve_script(cfg: &Config, working: Option<&Path>) -> Option<PathBuf> {
+    cfg.script
+        .as_ref()
+        .map(|script| resolve_working_path(script, working))
 }
 
 /// One command read from a script, with its 1-based line number.
@@ -785,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn script_path_relative_to_config_dir() {
+    fn script_path_relative_to_working_dir() {
         let cfg = Config {
             script: Some(PathBuf::from("startup.spaph")),
             ..Default::default()
@@ -842,15 +829,20 @@ mod tests {
     }
 
     #[test]
-    fn backing_dir_relative_to_config_dir() {
+    fn backing_dir_relative_to_working_dir() {
         let cfg = Config {
-            backing_dir: Some(PathBuf::from("no-such-playalong-dir")),
+            backing_dir: Some(PathBuf::from("playalong")),
             ..Default::default()
         };
         let dir = PathBuf::from("/home/u/rig");
         assert_eq!(
             resolve_backing_dir(&cfg, Some(&dir)),
-            Some(PathBuf::from("/home/u/rig/no-such-playalong-dir"))
+            Some(PathBuf::from("/home/u/rig/playalong"))
+        );
+        // Without a working dir, the relative path is left as-is.
+        assert_eq!(
+            resolve_backing_dir(&cfg, None),
+            Some(PathBuf::from("playalong"))
         );
     }
 

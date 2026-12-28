@@ -74,10 +74,17 @@ pub(crate) fn run_session(parts: &[String]) -> CommandResult {
                     "usage: session load <name>".to_string(),
                 ));
             }
-            validate_session_name(Path::new(&parts[2]))
-                .map_err(|e| CommandError::failed(e.to_string()))?;
-            let script_path = spaph_app::prepare_session_load(Path::new(&parts[2]))
-                .map_err(CommandError::from)?;
+            let name = Path::new(&parts[2]);
+            validate_session_name(name).map_err(|e| CommandError::failed(e.to_string()))?;
+            // Inside a script, an existing script-relative candidate wins;
+            // otherwise keep the name for the app-layer resolution
+            // (working dir, then script_dirs catalog lookup).
+            let script_candidate = current_script_dir()
+                .map(|sd| sd.join(name))
+                .filter(|c| c.exists());
+            let script_path =
+                spaph_app::prepare_session_load(script_candidate.as_deref().unwrap_or(name))
+                    .map_err(CommandError::from)?;
             run_session_script(&script_path, &parts[2]).map_err(CommandError::from)?;
             Ok(Vec::new().to_output())
         }

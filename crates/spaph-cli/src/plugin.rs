@@ -200,7 +200,7 @@ pub(crate) fn run_plugin_load(parts: &[String]) -> CommandResult {
         Some((p, c)) => (p, Some(c.to_string())),
         None => (raw, None),
     };
-    let path = PathBuf::from(path_str);
+    let path = resolve_op_path(Path::new(path_str));
     let mut alias: Option<String> = None;
     let mut auto = false;
     let mut i = 3;
@@ -544,7 +544,7 @@ pub(crate) fn run_plugin_preset(parts: &[String]) -> CommandResult {
                     "usage: plugin preset scan <dir>".to_string(),
                 ));
             }
-            let dir = resolve_against_working_dir(Path::new(&parts[3]));
+            let dir = resolve_op_path(Path::new(&parts[3]));
             Ok(scan_presets(&dir).to_output())
         }
         "load" => {
@@ -558,8 +558,7 @@ pub(crate) fn run_plugin_preset(parts: &[String]) -> CommandResult {
                     "invalid plugin id or alias".to_string(),
                 ));
             };
-            let file = resolve_relative_to_script(&PathBuf::from(&parts[4]));
-            let file = resolve_against_working_dir(&file);
+            let file = resolve_op_path(&PathBuf::from(&parts[4]));
             spaph_app::load_preset(pid, &file).map_err(CommandError::from)?;
             Ok(vec![format!("loaded preset {}", file.display())].to_output())
         }
@@ -574,7 +573,7 @@ pub(crate) fn run_plugin_preset(parts: &[String]) -> CommandResult {
                     "invalid plugin id or alias".to_string(),
                 ));
             };
-            let file = resolve_against_working_dir(Path::new(&parts[4]));
+            let file = resolve_save_path(Path::new(&parts[4]));
             spaph_app::save_preset(pid, &file).map_err(CommandError::from)?;
             Ok(vec![format!("saved preset {}", file.display())].to_output())
         }
@@ -650,7 +649,7 @@ pub(crate) fn run_plugin_classes(parts: &[String]) -> CommandResult {
             "usage: plugin classes <path>".to_string(),
         ));
     }
-    let path = resolve_against_working_dir(Path::new(&parts[2]));
+    let path = resolve_op_path(Path::new(&parts[2]));
     let classes = spaph_vst3::list_classes(&path)
         .map_err(|e| CommandError::failed(format!("error: {}", e)))?;
     let mut out = vec![format!("{} classes:", classes.len())];
