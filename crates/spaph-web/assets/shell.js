@@ -275,6 +275,15 @@ function shellApp() {
       if (!this.backing.playAlong) return;
       const entry = this.sessionBackingEntry();
       if (!entry) return;
+      // A session load unloads the backing track server-side, so the cached
+      // status can claim a file that is no longer loaded (e.g. after a scene
+      // restart). Re-fetch before deciding whether the track needs loading.
+      try {
+        this.backing.status = await shellApi('/api/v1/backing');
+      } catch (e) {
+        this.notify('error', e.message);
+        return;
+      }
       const item = entry.play_along.find(i => i.file === this.backing.status.file) || entry.play_along[0];
       if (!item.exists) return;
       this.cancelCountIn();
@@ -282,7 +291,8 @@ function shellApp() {
         const loaded = await this.backingPost('/api/v1/backing/load', { file: item.file });
         if (!loaded) return;
       }
-      await this.backingPost('/api/v1/backing/begin');
+      const begun = await this.backingPost('/api/v1/backing/begin');
+      if (!begun) return;
       this.startCountIn();
     },
     backingFileLabel(file) {

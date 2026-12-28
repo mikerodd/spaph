@@ -1963,3 +1963,153 @@ async fn backing_tracks_and_transport_contract() {
     assert_eq!(v["ok"], true, "{v}");
     assert!(v["data"]["file"].is_null());
 }
+
+/// Wait for a `backing.changed` WS event whose `data.file` equals `want`.
+async fn wait_backing_file(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>,
+    want: Option<&str>,
+) -> Value {
+    let collect = async {
+        loop {
+            let msg = rx.recv().await.expect("event channel closed");
+            if msg["type"] == "backing.changed" && msg["data"]["file"] == json!(want) {
+                return msg;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), collect)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for backing.changed file={want:?}"))
+}
+
+/// Regression test: stopping the playalong and then ending the scene
+/// unloads the track server-side (Stopped -> Stopped, so no playback
+/// transition fires). Clients must still be told — via a
+/// `backing.changed` event with `file: null` — or their cached status
+/// keeps claiming the track is loaded and the next session load skips
+/// reloading it, failing with "no backing track loaded".
+#[tokio::test]
+async fn scene_end_after_stop_emits_backing_changed_with_no_file() {
+    use futures_util::StreamExt;
+
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("backingunload");
+    let backing_dir = dir.join("backing");
+    fs::create_dir_all(&backing_dir).unwrap();
+    // One second of stereo silence at 44.1 kHz.
+    let data_len: u32 = 44100 * 4;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&44100u32.to_le_bytes());
+    wav.extend_from_slice(&176400u32.to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(wav.len() + data_len as usize, 0);
+    fs::write(backing_dir.join("test-track.wav"), &wav).unwrap();
+
+    let cfg = json!({
+        "plugin_dirs": [],
+        "script_dirs": [dir.join("scripts").display().to_string()],
+        "scene_dirs": [dir.join("scenes").display().to_string()],
+        "preset_dirs": [dir.join("presets").display().to_string()],
+        "backing_dir": "backing",
+        "defaults": {"audio_output": null}
+    });
+    let config_dir = dir.join("config");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join("settings.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+    write_index(&dir);
+    fs::create_dir_all(dir.join("scenes").join("sessions")).unwrap();
+    fs::write(
+        dir.join("scenes").join("sessions").join("warmup.spaph"),
+        "# spaph: kind=session\n# spaph: name=Warmup\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("scenes").join("band.scene.json"),
+        r#"{"name":"Band","entries":[{"session":"sessions/warmup.spaph",
+            "play_along":["test-track.wav"]}]}"#,
+    )
+    .unwrap();
+
+    let _child = spawn_web(&dir, 18284).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18284/api/v1";
+
+    let v: Value = client
+        .get(format!("{base}/scenes"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let scene_id = v["data"][0]["id"].as_str().unwrap().to_string();
+
+    // Subscribe to the event stream so backing.changed pushes are visible.
+    let token = fs::read_to_string(dir.join("state").join("web-session-token")).unwrap();
+    let request = tokio_tungstenite::tungstenite::client::ClientRequestBuilder::new(
+        "ws://127.0.0.1:18284/api/v1/events".parse().unwrap(),
+    )
+    .with_header("Authorization", format!("Bearer {}", token.trim()));
+    let (ws, _resp) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        let mut ws = ws;
+        while let Some(Ok(msg)) = ws.next().await {
+            if let tokio_tungstenite::tungstenite::Message::Text(t) = msg
+                && let Ok(v) = serde_json::from_str::<Value>(&t)
+            {
+                let _ = tx.send(v);
+            }
+        }
+    });
+
+    let post = |path: &str, body: Value| {
+        let client = client.clone();
+        let base = base.to_string();
+        let path = path.to_string();
+        async move {
+            client
+                .post(format!("{base}/{path}"))
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap()
+        }
+    };
+
+    let v: Value = post(&format!("scenes/{scene_id}/start"), json!({})).await;
+    assert_eq!(v["ok"], true, "{v}");
+    let v: Value = post(&format!("scenes/{scene_id}/entries/0/open"), json!({})).await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["data"]["session_error"].is_null(), "{v}");
+
+    // Load the playalong track and stop it: file stays loaded, Stopped.
+    let v: Value = post("backing/load", json!({ "file": "test-track.wav" })).await;
+    assert_eq!(v["ok"], true, "{v}");
+    let v: Value = post("backing/stop", json!({})).await;
+    assert_eq!(v["data"]["state"], "Stopped", "{v}");
+    assert_eq!(v["data"]["file"], "test-track.wav", "{v}");
+    wait_backing_file(&mut rx, Some("test-track.wav")).await;
+
+    // Ending the scene unloads the track server-side; clients must be told.
+    let v: Value = post("scenes/end", json!({})).await;
+    assert_eq!(v["ok"], true, "{v}");
+    let msg = wait_backing_file(&mut rx, None).await;
+    assert_eq!(msg["data"]["state"], "Stopped", "{msg}");
+}

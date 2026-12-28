@@ -76,7 +76,13 @@ pub(super) async fn start_scene(Path(id): Path<String>) -> impl IntoResponse {
     })
     .await
     {
-        Ok(status) => ok_status(status),
+        // Scene transitions unload the backing track server-side; push the
+        // fresh backing status so clients don't keep believing a stale
+        // file is loaded (their autoplay shortcut would skip the reload).
+        Ok(status) => {
+            events::backing_changed(backing_json());
+            ok_status(status)
+        }
         Err(e) => app_error(e),
     }
 }
@@ -90,7 +96,10 @@ pub(super) async fn end_scene() -> impl IntoResponse {
     })
     .await
     {
-        Ok(status) => ok_status(status),
+        Ok(status) => {
+            events::backing_changed(backing_json());
+            ok_status(status)
+        }
         Err(e) => app_error(e),
     }
 }
@@ -118,7 +127,13 @@ pub(super) async fn open_scene_entry(
                     })
                     .await
                     {
-                        Ok(()) => events::status_changed(status_json()),
+                        Ok(()) => {
+                            events::status_changed(status_json());
+                            // The session load unloaded any previous
+                            // playalong; tell clients before they decide
+                            // whether the new entry's track needs loading.
+                            events::backing_changed(backing_json());
+                        }
                         Err(e) => session_error = Some(e.to_string()),
                     }
                 }

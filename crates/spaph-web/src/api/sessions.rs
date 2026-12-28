@@ -20,7 +20,11 @@ pub(super) async fn load_session(Path(id): Path<String>) -> impl IntoResponse {
     })
     .await
     {
-        Ok(status) => ok_status(status),
+        // Loading a session unloads the previous playalong server-side.
+        Ok(status) => {
+            events::backing_changed(backing_json());
+            ok_status(status)
+        }
         Err(e) => app_error(e),
     }
 }

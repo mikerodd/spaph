@@ -111,6 +111,7 @@ pub(super) fn spawn_meter_events() {
         let mut was_empty = true;
         let mut tick_count: u64 = 0;
         let mut prev_backing_state = String::new();
+        let mut prev_backing_file: Option<String> = None;
         loop {
             tick.tick().await;
             if !events::has_listeners() {
@@ -124,6 +125,13 @@ pub(super) fn spawn_meter_events() {
             if prev_backing_state == "Playing" && backing.state != "Playing" {
                 events::backing_changed(backing_view_json(&backing));
             }
+            // Catch server-side unloads/reloads that bypass the API
+            // endpoints above (console/OSC session or scene changes):
+            // clients cache the loaded file and must not keep trusting it.
+            if prev_backing_file.is_some() && backing.file != prev_backing_file {
+                events::backing_changed(backing_view_json(&backing));
+            }
+            prev_backing_file = backing.file.clone();
             prev_backing_state = backing.state.clone();
             let data = meters_json();
             let empty = data.as_object().is_none_or(|m| m.is_empty());
