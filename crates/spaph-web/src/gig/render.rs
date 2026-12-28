@@ -1,10 +1,30 @@
 //! Sheet HTML rendering: leadsheet, structure, and images blocks.
 
 use super::format::{beat_html, escape, time_fraction_html};
-use super::parse::parse_line;
+use super::parse::{BarKind, parse_line};
 use super::{base64_encode, resolve_inside};
 use serde_json::Value;
 use std::path::Path;
+
+const STROKE: &str = "<div class=\"ls-bar-stroke\"></div>";
+const DOTS: &str = "<div class=\"ls-bar-dots\"><div class=\"ls-bar-dot\"></div><div class=\"ls-bar-dot\"></div></div>";
+
+/// A barline as its own element between measures (the live-session chart
+/// layout): strokes and repeat dots in reading order, so a mid-line
+/// `>|<` shows dots on both sides.
+fn barline_html(kind: BarKind) -> String {
+    match kind {
+        BarKind::EndStartRepeat => {
+            format!("<div class=\"ls-barline\">{DOTS}{STROKE}{STROKE}{DOTS}</div>")
+        }
+        BarKind::StartRepeat => format!("<div class=\"ls-barline\">{STROKE}{DOTS}</div>"),
+        BarKind::End => format!("<div class=\"ls-barline\">{DOTS}{STROKE}</div>"),
+        BarKind::Double | BarKind::Final => {
+            format!("<div class=\"ls-barline\">{STROKE}{STROKE}</div>")
+        }
+        BarKind::Single => format!("<div class=\"ls-barline\">{STROKE}</div>"),
+    }
+}
 
 pub(super) fn render_leadsheet(data: &Value, warnings: &mut Vec<String>) -> String {
     let Some(lines) = data.as_array() else {
@@ -12,77 +32,54 @@ pub(super) fn render_leadsheet(data: &Value, warnings: &mut Vec<String>) -> Stri
         return String::new();
     };
     let mut out = String::new();
-    for (index, line) in lines.iter().enumerate() {
+    for line in lines {
         let parsed = parse_line(line);
         if parsed.measures.is_empty() {
             continue;
         }
-        out.push_str("<div class=\"ls-line\">");
         if !parsed.label.is_empty() {
             out.push_str(&format!(
-                "<div class=\"ls-label\">{}</div>",
+                "<div class=\"ls-section-label\">{}</div>",
                 escape(&parsed.label)
             ));
         }
-        out.push_str("<div class=\"ls-measures\">");
+        out.push_str("<div class=\"ls-line\">");
+        // Time signature before the start barline (`4/4 |:`); every line
+        // gets an opening bar, even a plain single one.
+        let first = &parsed.measures[0];
+        if !first.beat_label.is_empty() {
+            out.push_str(&time_fraction_html(&first.beat_label));
+        }
+        out.push_str(&barline_html(parsed.start_bar));
         for (i, measure) in parsed.measures.iter().enumerate() {
-            // Barlines are left borders: each body opens with the barline
-            // that precedes it (the start bar, or the previous measure's
-            // end bar), so the time signature sits before that barline.
-            // Only the last measure draws its end bar as a right border.
-            let mut classes = String::from("ls-body");
-            if i == 0 {
-                classes.push_str(&format!(" {}", parsed.start_bar.start_css()));
-            } else {
-                classes.push_str(&format!(" {}", parsed.measures[i - 1].end_bar.left_css()));
-            }
-            if i + 1 == parsed.measures.len() {
-                classes.push_str(&format!(" {}", measure.end_bar.css()));
-            }
-            // Beat columns are proportional: a measure grows with its beat
-            // count and each beat gets an equal share, so beat index aligns
-            // across the whole line.
-            let grow = measure.beats.len().max(1);
-            out.push_str(&format!(
-                "<div class=\"ls-measure\" style=\"flex-grow:{grow}\">"
-            ));
-            // The time signature belongs on the LEFT of the barline
-            // (`4/4 |:`), vertically centered against the measure: it sits
-            // outside the bordered body, before it.
-            if !measure.beat_label.is_empty() {
-                out.push_str(&time_fraction_html(&measure.beat_label));
-            }
-            out.push_str(&format!(
-                "<div class=\"{classes}\"><div class=\"ls-annot\">"
-            ));
+            // Volta inline before its measure, after the preceding
+            // barline — no reserved row above (or below) the chords.
             if !measure.volta.is_empty() {
                 out.push_str(&format!(
-                    "<span class=\"ls-volta\">{}</span>",
+                    "<div class=\"ls-volta\">{}</div>",
                     escape(&measure.volta)
                 ));
             }
-            out.push_str("</div><div class=\"ls-beats\">");
+            out.push_str("<div class=\"ls-measure\"><div class=\"ls-beats-row\">");
             if measure.beats.is_empty() {
-                out.push_str("<span class=\"ls-beat ls-empty\">&nbsp;</span>");
+                out.push_str(&beat_html(""));
             } else {
                 for beat in &measure.beats {
                     out.push_str(&beat_html(beat));
                 }
             }
-            out.push_str("</div>");
-            // Bottom spacer mirroring the volta row's height, so the chord
-            // row stays vertically centered inside the barlines.
-            out.push_str("<div class=\"ls-annot ls-annot-bottom\" aria-hidden=\"true\"></div>");
-            if i == 0 && parsed.start_bar.has_start_dots() {
-                out.push_str("<span class=\"ls-dots ls-dots-start\" aria-hidden=\"true\"></span>");
-            }
-            if measure.end_bar.has_repeat_dots() {
-                out.push_str("<span class=\"ls-dots\" aria-hidden=\"true\"></span>");
-            }
             out.push_str("</div></div>");
-            let _ = index;
+            // A mid-line time change annotates the next measure but sits
+            // at the end of this one, before the shared barline
+            // (`… A 2/4 | B …`).
+            if let Some(next) = parsed.measures.get(i + 1)
+                && !next.beat_label.is_empty()
+            {
+                out.push_str(&time_fraction_html(&next.beat_label));
+            }
+            out.push_str(&barline_html(measure.end_bar));
         }
-        out.push_str("</div></div>");
+        out.push_str("</div>");
     }
     out
 }

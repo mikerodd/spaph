@@ -24,52 +24,6 @@ impl BarKind {
             _ => return None,
         })
     }
-
-    /// Class for the barline at the END of a measure (its right border).
-    pub(super) fn css(self) -> &'static str {
-        match self {
-            Self::Single | Self::StartRepeat => "bar-single",
-            Self::Double => "bar-double",
-            Self::Final => "bar-final",
-            Self::End => "bar-end",
-            Self::EndStartRepeat => "bar-end-start-repeat",
-        }
-    }
-
-    /// Class for a barline drawn as the LEFT border of the following
-    /// measure: the previous measure's end bar, relocated so a time
-    /// signature can sit before it (`… 2/4 | A …`).
-    pub(super) fn left_css(self) -> &'static str {
-        match self {
-            Self::Single | Self::StartRepeat => "start-single",
-            Self::Double => "start-double",
-            Self::Final => "start-final",
-            Self::End => "start-end",
-            Self::EndStartRepeat => "start-end-start-repeat",
-        }
-    }
-
-    /// Class for the barline at the START of a line (first measure's left
-    /// border). Every line gets one, including a plain single bar.
-    pub(super) fn start_css(self) -> &'static str {
-        match self {
-            Self::Single => "start-single",
-            Self::Double => "start-double",
-            Self::Final => "start-final",
-            Self::End => "start-end",
-            Self::StartRepeat => "start-start-repeat",
-            Self::EndStartRepeat => "start-end-start-repeat",
-        }
-    }
-
-    pub(super) fn has_repeat_dots(self) -> bool {
-        matches!(self, Self::End | Self::EndStartRepeat)
-    }
-
-    /// Repeat dots just inside the barline, on the start side (`|:`).
-    pub(super) fn has_start_dots(self) -> bool {
-        matches!(self, Self::StartRepeat | Self::EndStartRepeat)
-    }
 }
 
 #[derive(Clone, Debug)]

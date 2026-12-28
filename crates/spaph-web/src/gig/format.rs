@@ -55,21 +55,21 @@ pub(super) fn format_chord(chord: &str) -> String {
 
 pub(super) fn beat_html(beat: &str) -> String {
     if beat.is_empty() {
-        "<span class=\"ls-beat ls-empty\">&nbsp;</span>".to_string()
+        "<div class=\"ls-beat empty\">-</div>".to_string()
     } else if beat == "/" {
-        "<span class=\"ls-beat ls-slash\">/</span>".to_string()
+        "<div class=\"ls-beat slash\">/</div>".to_string()
     } else {
-        format!("<span class=\"ls-beat\">{}</span>", format_chord(beat))
+        format!("<div class=\"ls-beat\">{}</div>", format_chord(beat))
     }
 }
 
 pub(super) fn time_fraction_html(label: &str) -> String {
     match label.split_once('/') {
         Some((num, den)) if !num.is_empty() && !den.is_empty() => format!(
-            "<span class=\"ls-time\"><span class=\"ls-time-num\">{}</span><span class=\"ls-time-bar\"></span><span class=\"ls-time-num\">{}</span></span>",
+            "<div class=\"ls-beat-time\"><span class=\"num\">{}</span><div class=\"bar\"></div><span class=\"num\">{}</span></div>",
             escape(num.trim()),
             escape(den.trim())
         ),
-        _ => format!("<span class=\"ls-time\">{}</span>", escape(label)),
+        _ => format!("<div class=\"ls-beat-time\">{}</div>", escape(label)),
     }
 }

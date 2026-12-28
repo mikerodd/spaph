@@ -83,7 +83,7 @@ fn render_follows_display_order_and_warns_on_split() {
 }
 
 #[test]
-fn render_beats_are_proportional_and_annotated() {
+fn render_beats_natural_width_and_annotated() {
     let dir = temp_dir("beats");
     let sheet = dir.join("song.json");
     std::fs::write(
@@ -93,10 +93,13 @@ fn render_beats_are_proportional_and_annotated() {
     )
     .unwrap();
     let html = render_sheet(&sheet).unwrap().html;
-    assert!(html.contains("flex-grow:4"), "{html}");
-    assert!(html.contains("flex-grow:1"), "{html}");
+    // No justification: measures take their natural width, separated by
+    // standalone barline elements (start, between, and end = 3 here).
+    assert!(!html.contains("flex-grow"), "{html}");
+    assert_eq!(html.matches("ls-barline").count(), 3, "{html}");
+    assert!(html.contains("ls-bar-stroke"), "{html}");
     assert!(html.contains("ls-volta"), "{html}");
-    assert!(html.contains("ls-time-num"), "{html}");
+    assert!(html.contains("ls-beat-time"), "{html}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -112,25 +115,28 @@ fn render_start_bar_repeat_dots_and_time_position() {
     )
     .unwrap();
     let html = render_sheet(&sheet).unwrap().html;
-    // Repeat start is a single bar + start dots, not a double bar.
-    assert!(html.contains("start-start-repeat"), "{html}");
-    assert!(html.contains("ls-dots-start"), "{html}");
-    assert!(!html.contains("bar-start-repeat"), "{html}");
-    // Every line gets an opening bar, even a plain single one.
-    assert!(html.contains("start-single"), "{html}");
-    // The time signature sits left of the barline (`4/4 |:`), before
-    // the bordered body; the volta row is inside the body, above the
-    // beats, with a matching spacer row below them.
-    let time_pos = html.find("ls-time\"").unwrap();
-    let body_pos = html.find("ls-body").unwrap();
+    // Repeat start is a single stroke followed by its dots; every line
+    // gets an opening barline element, even a plain single one.
+    let barline = &html[html.find("ls-barline").unwrap()..];
+    let stroke = barline.find("ls-bar-stroke").unwrap();
+    let dots = barline.find("ls-bar-dots").unwrap();
+    assert!(stroke < dots, "{html}");
+    assert!(!html.contains("ls-body"), "{html}");
+    assert!(!html.contains("ls-annot"), "{html}");
+    // The time signature sits left of the barline (`4/4 |:`); the volta
+    // sits inline after that barline, before the first chord.
+    let time_pos = html.find("ls-beat-time").unwrap();
+    let bar_pos = html.find("ls-barline").unwrap();
     let volta_pos = html.find("ls-volta").unwrap();
-    assert!(time_pos < body_pos && body_pos < volta_pos, "{html}");
-    assert!(html.contains("ls-annot-bottom"), "{html}");
+    let beat_pos = html.find("class=\"ls-beat\"").unwrap();
+    assert!(
+        time_pos < bar_pos && bar_pos < volta_pos && volta_pos < beat_pos,
+        "{html}"
+    );
 
     // Mid-line time change: `… A 2/4 | B …` — the time signature sits
-    // after the previous beats but before the shared barline, which is
-    // the following body's left border; only the last body draws a
-    // right border.
+    // after the previous beats but before the shared barline element.
+    // Barlines are standalone: start + one per measure end.
     let sheet2 = dir.join("song2.json");
     std::fs::write(
         &sheet2,
@@ -139,15 +145,12 @@ fn render_start_bar_repeat_dots_and_time_position() {
     )
     .unwrap();
     let html = render_sheet(&sheet2).unwrap().html;
-    let first_beat = html.find("ls-beat").unwrap();
-    let first_time = html.find("ls-time\"").unwrap();
-    let second_time = html[first_time + 1..].find("ls-time\"").unwrap() + first_time + 1;
-    let shared_bar = html[second_time..].find("start-single").unwrap() + second_time;
-    assert!(
-        first_beat < second_time && second_time < shared_bar,
-        "{html}"
-    );
-    assert_eq!(html.matches("bar-single").count(), 1, "{html}");
+    let times: Vec<usize> = html.match_indices("ls-beat-time").map(|(i, _)| i).collect();
+    assert_eq!(times.len(), 2, "{html}");
+    let first_beat = html.find(">NC<").unwrap();
+    let shared_bar = html[times[1]..].find("ls-barline").unwrap() + times[1];
+    assert!(first_beat < times[1] && times[1] < shared_bar, "{html}");
+    assert_eq!(html.matches("ls-barline").count(), 3, "{html}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

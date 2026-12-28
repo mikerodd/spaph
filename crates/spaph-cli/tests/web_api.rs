@@ -1273,7 +1273,7 @@ async fn gig_open_entry_loads_session_and_renders_sheet() {
     assert!(v["data"]["sheet_error"].is_null(), "{v}");
     let html = v["data"]["sheet"]["html"].as_str().unwrap();
     assert!(html.contains("ls-line"), "{html}");
-    assert!(html.contains("ls-label"), "{html}");
+    assert!(html.contains("ls-section-label"), "{html}");
     assert!(html.contains("track-table"), "{html}");
     assert!(
         v["data"]["sheet"]["warnings"]
