@@ -42,29 +42,17 @@ pub(crate) fn run_session(parts: &[String]) -> CommandResult {
         ));
     }
     match parts[1].as_str() {
-        "save" => {
+        "save" | "overwrite" => {
             if parts.len() < 3 {
-                return Err(CommandError::failed(
-                    "usage: session save <name>".to_string(),
-                ));
+                return Err(CommandError::failed(format!(
+                    "usage: session {} <name>",
+                    parts[1]
+                )));
             }
             validate_session_name(Path::new(&parts[2]))
                 .map_err(|e| CommandError::failed(e.to_string()))?;
             session_saved(
-                save_session(Path::new(&parts[2]), false)
-                    .map_err(|e| CommandError::failed(format!("error: {}", e)))?,
-            )
-        }
-        "overwrite" => {
-            if parts.len() < 3 {
-                return Err(CommandError::failed(
-                    "usage: session overwrite <name>".to_string(),
-                ));
-            }
-            validate_session_name(Path::new(&parts[2]))
-                .map_err(|e| CommandError::failed(e.to_string()))?;
-            session_saved(
-                save_session(Path::new(&parts[2]), true)
+                save_session(Path::new(&parts[2]), parts[1] == "overwrite")
                     .map_err(|e| CommandError::failed(format!("error: {}", e)))?,
             )
         }

@@ -112,54 +112,55 @@ impl MidiListener {
     }
 }
 
+/// MIDI callback shared by both open paths: trace-log the message, then forward it.
+fn forward_message(timestamp: u64, message: &[u8], sender: &mut Sender<MidiEvent>) {
+    if !message.is_empty() {
+        let st = message[0];
+        let ch = (st & 0x0F) + 1;
+        let kind = match st & 0xF0 {
+            0x90 => {
+                if message.get(2).copied().unwrap_or(0) == 0 {
+                    "NoteOff"
+                } else {
+                    "NoteOn "
+                }
+            }
+            0x80 => "NoteOff",
+            0xB0 => "CC     ",
+            0xC0 => "ProgChg",
+            0xE0 => "PitchB ",
+            _ => "Other  ",
+        };
+        let note = message.get(1).copied().unwrap_or(0);
+        tracing::debug!(
+            "MIDI IN: {} ch={} note={} data={:?}",
+            kind,
+            ch,
+            note,
+            message
+        );
+    }
+    let _ = sender.send(MidiEvent {
+        timestamp,
+        data: message.to_vec(),
+    });
+}
+
+fn connect_input(input: MidiInput, port: &midir::MidiInputPort) -> Result<MidiListener> {
+    let (tx, rx) = mpsc::channel::<MidiEvent>();
+    let conn = input
+        .connect(port, "spaph-in", forward_message, tx.clone())
+        .map_err(|e| SpaphError::Audio(e.to_string()))?;
+    Ok(MidiListener { rx, _conn: conn })
+}
+
 pub fn open_input(index: usize) -> Result<MidiListener> {
     let input = MidiInput::new("spaph").map_err(|e| SpaphError::Audio(e.to_string()))?;
     let ports = input.ports();
     let port = ports
         .get(index)
         .ok_or_else(|| SpaphError::Audio(format!("no midi input port at index {}", index)))?;
-    let (tx, rx) = mpsc::channel::<MidiEvent>();
-    let conn = input
-        .connect(
-            port,
-            "spaph-in",
-            move |timestamp, message, sender| {
-                // trace
-                if !message.is_empty() {
-                    let st = message[0];
-                    let ch = (st & 0x0F) + 1;
-                    let kind = match st & 0xF0 {
-                        0x90 => {
-                            if message.get(2).copied().unwrap_or(0) == 0 {
-                                "NoteOff"
-                            } else {
-                                "NoteOn "
-                            }
-                        }
-                        0x80 => "NoteOff",
-                        0xB0 => "CC     ",
-                        0xC0 => "ProgChg",
-                        0xE0 => "PitchB ",
-                        _ => "Other  ",
-                    };
-                    let note = message.get(1).copied().unwrap_or(0);
-                    tracing::debug!(
-                        "MIDI IN: {} ch={} note={} data={:?}",
-                        kind,
-                        ch,
-                        note,
-                        message
-                    );
-                }
-                let _ = sender.send(MidiEvent {
-                    timestamp,
-                    data: message.to_vec(),
-                });
-            },
-            tx.clone(),
-        )
-        .map_err(|e| SpaphError::Audio(e.to_string()))?;
-    Ok(MidiListener { rx, _conn: conn })
+    connect_input(input, port)
 }
 
 pub fn open_input_by_name(name: &str) -> Result<MidiListener> {
@@ -176,47 +177,7 @@ pub fn open_input_by_name(name: &str) -> Result<MidiListener> {
     }
     let port =
         found.ok_or_else(|| SpaphError::Audio(format!("midi input port not found: {}", name)))?;
-    let (tx, rx) = mpsc::channel::<MidiEvent>();
-    let conn = input
-        .connect(
-            &port,
-            "spaph-in",
-            move |timestamp, message, sender| {
-                if !message.is_empty() {
-                    let st = message[0];
-                    let ch = (st & 0x0F) + 1;
-                    let kind = match st & 0xF0 {
-                        0x90 => {
-                            if message.get(2).copied().unwrap_or(0) == 0 {
-                                "NoteOff"
-                            } else {
-                                "NoteOn "
-                            }
-                        }
-                        0x80 => "NoteOff",
-                        0xB0 => "CC     ",
-                        0xC0 => "ProgChg",
-                        0xE0 => "PitchB ",
-                        _ => "Other  ",
-                    };
-                    let note = message.get(1).copied().unwrap_or(0);
-                    tracing::debug!(
-                        "MIDI IN: {} ch={} note={} data={:?}",
-                        kind,
-                        ch,
-                        note,
-                        message
-                    );
-                }
-                let _ = sender.send(MidiEvent {
-                    timestamp,
-                    data: message.to_vec(),
-                });
-            },
-            tx.clone(),
-        )
-        .map_err(|e| SpaphError::Audio(e.to_string()))?;
-    Ok(MidiListener { rx, _conn: conn })
+    connect_input(input, &port)
 }
 
 #[cfg(test)]

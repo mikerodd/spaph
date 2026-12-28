@@ -32,14 +32,10 @@ use rustyline::error::ReadlineError;
 pub(crate) use scene::*;
 pub(crate) use session::*;
 use spaph_config::{Config, Overrides, ScriptLine};
-use spaph_midi::{self, MidiEvent};
-use spaph_midi_router::{MidiRouter, RouteFilter, midi_matches};
+use spaph_midi_router::{MidiRouter, RouteFilter};
 use spaph_types::MidiEventFilter;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 /// Binary entry point: delegates to the CLI application.
 pub fn main() {
