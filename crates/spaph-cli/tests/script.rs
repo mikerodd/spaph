@@ -34,6 +34,8 @@ fn failing_script_line_exits_nonzero_with_location() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -58,6 +60,8 @@ fn unknown_command_in_script_stops_the_program() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -80,6 +84,8 @@ fn quit_in_script_ends_script_but_not_program() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -105,6 +111,8 @@ fn midi_listen_in_script_is_skipped_with_warning() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -154,6 +162,8 @@ fn connect_audio_with_unknown_plugin_id_reports_error_without_panic() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -177,6 +187,8 @@ fn midi_disconnect_targeted_unknown_reports_error() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -199,6 +211,8 @@ fn audio_disconnect_unknown_reports_error() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -221,6 +235,8 @@ fn midi_disconnect_all_in_script_ok() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -242,6 +258,8 @@ fn plugin_show_unknown_id_reports_error_without_panic() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -265,6 +283,8 @@ fn plugin_show_without_id_prints_usage() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -287,6 +307,8 @@ fn plugin_preset_save_unknown_id_reports_error_without_panic() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -314,6 +336,8 @@ fn unknown_audio_backend_in_config_exits_with_message() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -340,6 +364,8 @@ fn plugin_hide_unknown_id_reports_error_without_panic() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -363,6 +389,8 @@ fn plugin_unload_all_with_no_plugins_succeeds() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -387,6 +415,8 @@ fn plugin_unload_without_id_prints_usage() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -413,6 +443,8 @@ fn load_runs_nested_script() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -444,6 +476,8 @@ fn load_resolves_path_from_config_dir_not_working_dir() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -471,6 +505,8 @@ fn load_failing_line_stops_parent_script() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -498,6 +534,8 @@ fn load_missing_file_reports_error_without_panic() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -521,6 +559,8 @@ fn load_without_path_prints_usage() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -543,6 +583,8 @@ fn load_recursion_is_limited_to_a_fixed_depth() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -566,6 +608,8 @@ fn quit_in_loaded_script_ends_only_that_script() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -600,6 +644,8 @@ fn script_flag_is_restored_after_load() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -626,6 +672,8 @@ fn run_load_with_params(name: &str, child: &str, call: &str) -> (Option<i32>, St
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -758,6 +806,8 @@ fn two_instances_of_one_script_get_their_own_alias() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -791,6 +841,8 @@ fn session_save_creates_directory_and_script() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -874,6 +926,8 @@ fn session_save_suffixes_duplicate_plugin_names() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -926,6 +980,8 @@ fn session_load_replaces_legacy_positional_aliases() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -965,6 +1021,8 @@ fn session_save_emits_plugin_gain_not_volume() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -1005,6 +1063,8 @@ fn session_round_trip_restores_plugin() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -1053,6 +1113,8 @@ fn midi_transpose_command_updates_and_resets() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -1090,6 +1152,8 @@ fn scene_start_and_end_reset_midi_transpose() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -1140,6 +1204,8 @@ fn scene_start_unloads_plugins_left_by_session_load() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -1205,6 +1271,8 @@ fn scene_mode_unload_parks_and_session_load_reopens_editor() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -1249,6 +1317,8 @@ fn session_save_emits_midi_transpose() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -1288,6 +1358,8 @@ fn session_round_trip_restores_gain() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -1340,6 +1412,8 @@ fn session_dir_is_portable() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -1394,6 +1468,8 @@ fn load_directory_resolves_session_spaph() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -1413,6 +1489,8 @@ fn load_directory_resolves_session_spaph() {
         .args([
             "--config",
             dir.join("c2.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -1422,6 +1500,51 @@ fn load_directory_resolves_session_spaph() {
     let text2 = String::from_utf8_lossy(&out2.stdout);
     assert_eq!(out2.status.code(), Some(0), "{err2}");
     assert!(text2.contains("amsynth"), "{text2}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn script_relative_session_load_prefers_script_dir() {
+    // A script in a subdirectory loads the session next to it, not the
+    // same-named one at the working root (per-operation script anchor).
+    let dir = scratch("scriptanchor");
+    let decoy = dir.join("mysess");
+    std::fs::create_dir_all(&decoy).unwrap();
+    std::fs::write(
+        decoy.join("session.spaph"),
+        "# spaph: kind=session\n# spaph: name=Working\naudio master 0.3\n",
+    )
+    .unwrap();
+    let real = dir.join("sub").join("mysess");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(
+        real.join("session.spaph"),
+        "# spaph: kind=session\n# spaph: name=ScriptLocal\naudio master 0.6\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub").join("start.spaph"), "session load mysess\n").unwrap();
+    std::fs::write(dir.join("c.json"), r#"{ "script": "sub/start.spaph" }"#).unwrap();
+
+    let out = spaph()
+        .args([
+            "--config",
+            dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
+            "--osc-port",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains("master volume set to 0.6"), "{text}");
+    assert!(!text.contains("master volume set to 0.3"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1448,6 +1571,8 @@ fn session_save_zip() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -1507,6 +1632,8 @@ fn midi_connect_filter_accepts_new_syntax() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -1535,6 +1662,8 @@ fn midi_connect_transpose_accepts_new_syntax() {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])
@@ -1563,6 +1692,8 @@ fn run_script_with_config(
     cmd.args([
         "--config",
         dir.join("c.json").to_str().unwrap(),
+        "--working-dir",
+        dir.to_str().unwrap(),
         "--osc-port",
         "0",
     ])
@@ -1745,6 +1876,8 @@ fn run_script_text(name: &str, text: &str) -> (Option<i32>, String, String) {
         .args([
             "--config",
             dir.join("c.json").to_str().unwrap(),
+            "--working-dir",
+            dir.to_str().unwrap(),
             "--osc-port",
             "0",
         ])

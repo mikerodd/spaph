@@ -85,6 +85,8 @@ async fn spawn_web(dir: &PathBuf, port: u16) -> ChildGuard {
     cmd.current_dir(dir)
         .arg("--config")
         .arg(dir.join("config").join("settings.json"))
+        .arg("--working-dir")
+        .arg(dir)
         .arg("--web")
         .arg("--web-port")
         .arg(port.to_string())
@@ -111,6 +113,8 @@ async fn spawn_web_pairing(dir: &PathBuf, port: u16) -> (ChildGuard, String) {
     cmd.current_dir(dir)
         .arg("--config")
         .arg(dir.join("config").join("settings.json"))
+        .arg("--working-dir")
+        .arg(dir)
         .arg("--web")
         .arg("--web-port")
         .arg(port.to_string())
@@ -1477,6 +1481,8 @@ async fn vnc_proxy_relays_binary_to_loopback() {
     cmd.current_dir(&dir)
         .arg("--config")
         .arg(dir.join("config").join("settings.json"))
+        .arg("--working-dir")
+        .arg(&dir)
         .arg("--web")
         .arg("--web-port")
         .arg("18261")
@@ -1585,6 +1591,8 @@ async fn vnc_proxy_survives_bulk_flood() {
     cmd.current_dir(&dir)
         .arg("--config")
         .arg(dir.join("config").join("settings.json"))
+        .arg("--working-dir")
+        .arg(&dir)
         .arg("--web")
         .arg("--web-port")
         .arg("18271")
@@ -1762,6 +1770,56 @@ async fn web_unload_parks_in_scene_mode() {
     assert_eq!(v["ok"], true, "{v}");
 }
 
+/// A relative SPAPH_WEB_DIR anchors to the working dir, like every other
+/// config-declared path (not to the config folder or the process CWD).
+#[tokio::test]
+async fn relative_web_dir_env_resolves_from_working_dir() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("webrel");
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    std::fs::write(
+        dir.join("config").join("settings.json"),
+        r#"{ "defaults": { "audio_output": null } }"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("web")).unwrap();
+    std::fs::write(dir.join("web").join("index.html"), "relative-web-ok").unwrap();
+
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_spaph"));
+    cmd.current_dir(&dir)
+        .arg("--config")
+        .arg(dir.join("config").join("settings.json"))
+        .arg("--working-dir")
+        .arg(&dir)
+        .arg("--web")
+        .arg("--web-port")
+        .arg("18283")
+        .arg("--osc-port")
+        .arg("19283")
+        .env("SPAPH_WEB_DIR", "web")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _child = ChildGuard(cmd.spawn().unwrap());
+    let mut up = false;
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", 18283)).is_ok() {
+            up = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(up, "web server did not start on port 18283");
+    let body = reqwest::get("http://127.0.0.1:18283/")
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(body.contains("relative-web-ok"), "{body}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn backing_tracks_and_transport_contract() {
     let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -1792,7 +1850,8 @@ async fn backing_tracks_and_transport_contract() {
         "script_dirs": [dir.join("scripts").display().to_string()],
         "scene_dirs": [dir.join("scenes").display().to_string()],
         "preset_dirs": [dir.join("presets").display().to_string()],
-        "backing_dir": backing_dir.display().to_string(),
+        // Relative on purpose: must anchor to the working dir (spawn_web passes --working-dir).
+        "backing_dir": "backing",
         "defaults": {"audio_output": null}
     });
     let config_dir = dir.join("config");

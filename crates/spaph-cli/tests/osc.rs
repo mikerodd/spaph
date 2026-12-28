@@ -58,6 +58,8 @@ impl Session {
                 dir.join("c.json").to_str().unwrap(),
                 "--osc-port",
                 &port.to_string(),
+                "--working-dir",
+                dir.to_str().unwrap(),
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -198,7 +200,7 @@ fn osc_midi_listen_is_skipped() {
 }
 
 #[test]
-fn osc_load_runs_script_from_config_dir() {
+fn osc_load_runs_script_from_working_dir() {
     let dir = scratch("load");
     std::fs::write(dir.join("child.spaph"), "audio master 0.6\n").unwrap();
     let s = Session::start(&dir);
