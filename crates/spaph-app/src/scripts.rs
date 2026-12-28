@@ -2,7 +2,6 @@
 
 use crate::{config, opaque_id};
 use spaph_config::{ParamDecl, ScriptKind, parse_script_meta};
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// A script found on disk, with its parsed metadata.
@@ -36,21 +35,16 @@ pub fn display_name(path: &Path) -> String {
     stem.to_string()
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            walk(&path, out);
-        } else if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("spaph"))
-        {
-            out.push(path);
-        }
+/// A script that could not be read or parsed, listed with its error.
+fn invalid_script(id: String, name: String, path: &Path, error: String) -> ScriptInfo {
+    ScriptInfo {
+        id,
+        path: path.to_path_buf(),
+        name,
+        description: None,
+        kind: ScriptKind::Other("invalid".into()),
+        params: Vec::new(),
+        error: Some(error),
     }
 }
 
@@ -69,25 +63,9 @@ fn script_from_path(path: &Path) -> ScriptInfo {
                 params: meta.params,
                 error: None,
             },
-            Err(error) => ScriptInfo {
-                id,
-                path: path.to_path_buf(),
-                name,
-                description: None,
-                kind: ScriptKind::Other("invalid".into()),
-                params: Vec::new(),
-                error: Some(error),
-            },
+            Err(error) => invalid_script(id, name, path, error),
         },
-        Err(error) => ScriptInfo {
-            id,
-            path: path.to_path_buf(),
-            name,
-            description: None,
-            kind: ScriptKind::Other("invalid".into()),
-            params: Vec::new(),
-            error: Some(error.to_string()),
-        },
+        Err(error) => invalid_script(id, name, path, error.to_string()),
     }
 }
 
@@ -105,20 +83,14 @@ pub fn kind_label(kind: &str) -> &'static str {
 
 /// Scan `dirs` recursively for `*.spaph`, deduplicated by canonical path.
 pub fn scan_scripts(dirs: &[PathBuf]) -> Vec<ScriptInfo> {
-    let mut files = Vec::new();
-    for dir in dirs {
-        walk(&spaph_config::expand_home(dir), &mut files);
-    }
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for path in files {
-        let canonical = std::fs::canonicalize(&path).unwrap_or(path);
-        if seen.insert(canonical.clone()) {
-            out.push(script_from_path(&canonical));
-        }
-    }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    out
+    crate::catalog::scan_files(dirs, |p| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("spaph"))
+    })
+    .iter()
+    .map(|p| script_from_path(p))
+    .collect()
 }
 
 /// Resolve a configured script directory (shared config-path resolution).

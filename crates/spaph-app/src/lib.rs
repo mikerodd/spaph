@@ -30,9 +30,9 @@ pub use backing::{
 };
 pub use catalog::{
     ScanReport, ensure_web_ids, fav_add, fav_file_path, fav_list, fav_remove,
-    find_index_entry_by_web_id, list_available, load_favorites, opaque_id, read_plugin_index,
-    resolve_plugin_ref, resolve_working_path, save_config_defaults, save_favorites, scan_plugins,
-    scan_presets, web_plugin_id,
+    find_index_entry_by_name, find_index_entry_by_web_id, list_available, load_favorites,
+    opaque_id, read_plugin_index, resolve_plugin_ref, resolve_working_path, save_config_defaults,
+    save_favorites, scan_plugins, scan_presets, web_plugin_id,
 };
 pub use defaults::{Defaults, defaults, set_defaults, vnc_port};
 pub use editor::EditorAction;

@@ -6,7 +6,8 @@
 use crate::midi::{connect_midi, midi_bindings};
 use crate::plugins::PluginIdentity;
 use crate::{
-    AppResult, EditorAction, connect_plugin_to_audio, manager, midi_router, plugin_index_path,
+    AppResult, EditorAction, connect_plugin_to_audio, find_index_entry_by_name, manager,
+    midi_router,
 };
 use spaph_midi_router::RouteFilter;
 use spaph_types::{MidiEventFilter, PluginFormat, SpaphError};
@@ -334,25 +335,15 @@ pub fn load_plugin(
     // Allow loading by name from the scanned index.
     let (path, class_id): (PathBuf, Option<String>) =
         if !path.exists() && path.components().count() == 1 {
-            let text = std::fs::read_to_string(plugin_index_path()).unwrap_or_default();
-            let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-            let mut found: Option<(PathBuf, Option<String>)> = None;
-            if let Some(entries) = v.get("entries").and_then(|e| e.as_array()) {
-                for e in entries {
-                    let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("");
-                    if name.eq_ignore_ascii_case(&path.to_string_lossy()) {
-                        let p = PathBuf::from(e.get("path").and_then(|x| x.as_str()).unwrap_or(""));
-                        let cid = e
-                            .get("class_id")
-                            .and_then(|x| x.as_str())
-                            .map(|s| s.to_string());
-                        found = Some((p, cid));
-                        break;
-                    }
+            match find_index_entry_by_name(&path.to_string_lossy()) {
+                Some(e) => {
+                    let p = PathBuf::from(e.get("path").and_then(|x| x.as_str()).unwrap_or(""));
+                    let cid = e
+                        .get("class_id")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string());
+                    (p, cid.or(class_id.map(|s| s.to_string())))
                 }
-            }
-            match found {
-                Some((p, c)) => (p, c.or(class_id.map(|s| s.to_string()))),
                 None => (path.to_path_buf(), class_id.map(|s| s.to_string())),
             }
         } else {
