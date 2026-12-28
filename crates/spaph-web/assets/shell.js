@@ -496,6 +496,7 @@ function shellApp() {
     },
     async loadSession(s) {
       if (!s.loadable) return;
+      this.cancelCountIn();
       this.loading = true;
       try {
         const status = await shellApi('/api/v1/sessions/' + encodeURIComponent(s.id) + '/load', { method: 'POST' });
@@ -619,6 +620,7 @@ function shellApp() {
     async openEntry(idx) {
       const sc = this.gig.scene;
       if (!sc || this.gig.busy) return;
+      this.cancelCountIn();
       this.gig.busy = true;
       try {
         const data = await shellApi(

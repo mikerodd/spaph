@@ -14,6 +14,10 @@ pub(crate) fn load_session_entry(entry: &spaph_app::SessionEntry) -> spaph_app::
 
 /// Run a resolved session script and finish its bookkeeping in one place.
 fn run_session_script(script: &std::path::Path, label: &str) -> spaph_app::AppResult<()> {
+    // A new session replaces the previous one entirely: stop the outgoing
+    // session's playalong whether or not the new session has one. (The web
+    // autoplay, when enabled, loads the new track after this returns.)
+    spaph_backing::unload();
     run_script(script, &spaph_config::ParamValues::new())
         .map_err(|msg| spaph_app::AppError::invalid(format!("session load {}: {}", label, msg)))?;
     spaph_app::complete_session_load(script);
