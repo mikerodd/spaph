@@ -1676,10 +1676,18 @@ impl PluginImpl {
                     log::warn!("IPluginFactory3::setHostContext failed: {result:#x}");
                 }
             }
-            let compatibility = match module_info.as_ref() {
-                Some(module_info) => module_info.compatibility.clone(),
-                None => crate::internal::module_info::read_factory_compatibility(&factory)?,
-            };
+            // A file is authoritative for compatibility mappings. Without moduleinfo.json the
+            // runtime Plugin Compatibility class is instantiated only after a component exists
+            // (deferred below): JUCE factory compatibility queries build a throwaway processor
+            // instance and busy-loop forever when no component was created first (TICK 0.6.0
+            // spins in getCompatibilityJSON before its stream write). The up-front read remains
+            // only for resolving a requested retired class id.
+            let mut compatibility: Vec<crate::discovery::ClassCompatibility> =
+                match module_info.as_ref() {
+                    Some(module_info) => module_info.compatibility.clone(),
+                    None => Vec::new(),
+                };
+            let mut compatibility_pending = module_info.is_none();
             let target_class_id = match requested_class_id.as_deref() {
                 Some(requested) if module_info.is_some() => Some(
                     module_info
@@ -1693,13 +1701,29 @@ impl PluginImpl {
                         })?
                         .to_string(),
                 ),
-                Some(requested) => Some(
-                    crate::internal::module_info::resolve_factory_audio_class_id(
+                Some(requested) => {
+                    // A current class id resolves from factory enumeration alone, without
+                    // instantiating the compatibility class.
+                    match crate::internal::module_info::resolve_factory_audio_class_id(
                         &factory,
-                        &compatibility,
+                        &[],
                         requested,
-                    )?,
-                ),
+                    ) {
+                        Ok(resolved) => Some(resolved),
+                        Err(_) => {
+                            compatibility =
+                                crate::internal::module_info::read_factory_compatibility(&factory)?;
+                            compatibility_pending = false;
+                            Some(
+                                crate::internal::module_info::resolve_factory_audio_class_id(
+                                    &factory,
+                                    &compatibility,
+                                    requested,
+                                )?,
+                            )
+                        }
+                    }
+                }
                 None => None,
             };
 
@@ -1728,6 +1752,20 @@ impl PluginImpl {
             // callbacks, so every failure below has to run the full ordered teardown before the
             // module unloads. The guard does that until the finished `PluginImpl` takes over.
             let mut initialized = InitializedComponent::new(component.clone());
+
+            // Deferred runtime compatibility read (see the note at the target-class
+            // resolution above). Advisory metadata only: a failure leaves the mappings
+            // empty rather than failing a load whose component already works.
+            if compatibility_pending {
+                match crate::internal::module_info::read_factory_compatibility(&factory) {
+                    Ok(read) => compatibility = read,
+                    Err(e) => {
+                        log::warn!(
+                            "runtime compatibility read failed; loading without mappings: {e}"
+                        )
+                    }
+                }
+            }
 
             // VST3 3.7 requires hosts to query this after initialize and before activation.
             // Older processors do not expose it; `None` selects the safe legacy context.
