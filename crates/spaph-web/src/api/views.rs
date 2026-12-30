@@ -64,6 +64,19 @@ pub(super) fn backing_json() -> Value {
     backing_view_json(&spaph_app::backing_status())
 }
 
+pub(super) fn transport_view_json(v: &spaph_app::TransportStatusView) -> Value {
+    json!({
+        "state": v.state,
+        "bpm": v.bpm,
+        "position_beats": v.position_beats,
+        "position_samples": v.position_samples,
+    })
+}
+
+pub(super) fn transport_json() -> Value {
+    transport_view_json(&spaph_app::transport_status())
+}
+
 /// Push meter readings over the event WebSocket while a client is listening.
 /// Backing-track snapshots ride the same tick: a few times a second while
 /// playing (for the position display) and once when playback ends.

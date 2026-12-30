@@ -140,6 +140,7 @@ pub fn start_stream() -> Result<()> {
             .ok_or_else(|| SpaphError::Audio("no default output device".into()))?,
     };
     let sample_rate = get_sample_rate();
+    crate::transport::transport_set_sample_rate(sample_rate as f64);
     let buffer_size = get_buffer_size();
     let default_cfg = device
         .default_output_config()
@@ -193,6 +194,26 @@ pub fn start_stream() -> Result<()> {
             })
             .collect();
         let order = topological_order(&sources);
+
+        // Advance the host transport by this block. The realtime clock bytes
+        // it produced go to every node below, and its context is applied to
+        // each instance before it processes (VST3 transport, tempo-synced DSP).
+        let (clock_bytes, transport) = crate::transport::advance_transport(frames as u64);
+        let clock_events: Vec<MidiEvent> = clock_bytes
+            .iter()
+            .map(|b| MidiEvent {
+                timestamp: 0,
+                data: vec![*b],
+            })
+            .collect();
+        let transport_ctx = spaph_plugin::TransportContext {
+            playing: transport.state == crate::transport::TransportState::Playing,
+            bpm: transport.bpm,
+            position_samples: transport.position_samples,
+            position_beats: transport.position_beats,
+            version: transport.version,
+        };
+
         if outs.len() < active.len() {
             outs.resize_with(active.len(), Vec::new);
         }
@@ -243,16 +264,22 @@ pub fn start_stream() -> Result<()> {
             let mut inst = lock_instance(&node.instance);
             // Never block the audio thread on the queue: if the MIDI thread is pushing right
             // now, play this block without new events and deliver them on the next one.
-            let events: Vec<MidiEvent> = node
+            let queued: Vec<MidiEvent> = node
                 .midi_queue
                 .try_lock()
                 .map(|mut q| std::mem::take(&mut *q))
                 .unwrap_or_default();
-            spaph_types::midi_stats::on_delivered(&events);
+            // Clock bytes are generated here, not routed: they stay out of the
+            // delivered-MIDI stats (24 per beat would swamp note counts).
+            spaph_types::midi_stats::on_delivered(&queued);
+            inst.set_transport(transport_ctx);
             // One batch per block: VST2 plugins expect all events of a block in a single
             // effProcessEvents call; sending them one by one can drop earlier events.
-            if !events.is_empty() {
-                inst.handle_midi_events(&events);
+            // Clock bytes lead the batch: they describe the start of this block.
+            if !clock_events.is_empty() || !queued.is_empty() {
+                let mut batch = clock_events.clone();
+                batch.extend(queued);
+                inst.handle_midi_events(&batch);
             }
             let in_refs: Vec<&[f32]> = ins.iter().take(nt).map(|b| &b[..frames]).collect();
             let mut out_refs: Vec<&mut [f32]> =

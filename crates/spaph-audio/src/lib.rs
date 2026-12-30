@@ -7,8 +7,10 @@ mod device;
 mod graph;
 mod meter;
 mod stream;
+mod transport;
 
 pub use device::*;
 pub use graph::*;
 pub use meter::*;
 pub use stream::*;
+pub use transport::*;

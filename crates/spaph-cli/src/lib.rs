@@ -14,6 +14,7 @@ mod rig;
 mod scene;
 mod session;
 mod state;
+mod transport;
 #[cfg(feature = "web")]
 mod web_host;
 
@@ -36,6 +37,7 @@ use spaph_midi_router::{MidiRouter, RouteFilter};
 use spaph_types::MidiEventFilter;
 use std::path::Path;
 use std::path::PathBuf;
+use transport::*;
 
 /// Binary entry point: delegates to the CLI application.
 pub fn main() {

@@ -614,7 +614,7 @@
           <label class="field">Audio device
             <select x-model="defaults.audio_output" @change="saveDefaults()">
               <option value="">(none)</option>
-              <template x-for="d in audioOutputs" :key="d">
+              <template x-for="(d, i) in audioOutputs" :key="i">
                 <option :value="d" x-text="d"></option>
               </template>
               <template x-if="defaults.audio_output && !audioOutputs.includes(defaults.audio_output)">
@@ -651,6 +651,19 @@
             </div>
           </template>
         </div>
+
+        <h3 class="section-title">Transport</h3>
+        <div class="row">
+          <button class="btn" type="button" @click="transportPost('play')"
+                  :disabled="transport.busy || transport.status.state === 'Playing'">Play</button>
+          <button class="btn" type="button" @click="transportPost('pause')"
+                  :disabled="transport.busy || transport.status.state !== 'Playing'">Pause</button>
+          <button class="btn" type="button" @click="transportPost('stop')"
+                  :disabled="transport.busy || transport.status.state === 'Stopped'">Stop</button>
+          <span class="note" style="margin:0"
+                x-text="transport.status.state + ' · ' + transport.status.bpm + ' bpm · beat ' + Number(transport.status.position_beats || 0).toFixed(1)"></span>
+        </div>
+        <p class="note">Host transport for synced plugins (VST3 transport context and MIDI clock). Tempo is set with <code>transport bpm</code> in the console.</p>
       </section>
 
       <!-- Plugins tab: armed plugins; the available list lives in a modal. -->

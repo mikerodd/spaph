@@ -1152,6 +1152,11 @@ async fn serves_web_client_static_files() {
         .unwrap();
     assert!(shell.contains("function shellApp"));
     assert!(shell.contains("/api/v1/status"));
+    assert!(shell.contains("/api/v1/transport"));
+    assert!(html.contains("transportPost('play')"));
+    // Device names can repeat ("unknown" twice under PipeWire): keying the
+    // x-for by name breaks Alpine rendering and empties the select.
+    assert!(html.contains("x-for=\"(d, i) in audioOutputs\" :key=\"i\""));
     assert!(html.contains(">Parameters<"));
     assert!(html.contains(">Session<"));
     assert!(html.contains(">Scene<"));
@@ -1962,6 +1967,56 @@ async fn backing_tracks_and_transport_contract() {
     let v: Value = post("backing/unload", json!({})).await;
     assert_eq!(v["ok"], true, "{v}");
     assert!(v["data"]["file"].is_null());
+}
+
+#[tokio::test]
+async fn transport_endpoints_contract() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("transport");
+    write_config(&dir);
+    write_index(&dir);
+    let _child = spawn_web(&dir, 18286).await;
+    let client = authed_client(&dir);
+    let base = "http://127.0.0.1:18286/api/v1";
+
+    let v: Value = client
+        .get(format!("{base}/transport"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["data"]["state"], "Stopped", "{v}");
+    assert_eq!(v["data"]["bpm"].as_f64(), Some(120.0), "{v}");
+    assert_eq!(v["data"]["position_beats"].as_f64(), Some(0.0), "{v}");
+
+    let post = |path: &'static str| {
+        let client = client.clone();
+        let base = base.to_string();
+        async move {
+            client
+                .post(format!("{base}/{path}"))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        }
+    };
+
+    let v: Value = post("transport/play").await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["data"]["state"], "Playing", "{v}");
+
+    let v: Value = post("transport/pause").await;
+    assert_eq!(v["data"]["state"], "Paused", "{v}");
+
+    let v: Value = post("transport/stop").await;
+    assert_eq!(v["data"]["state"], "Stopped", "{v}");
+    assert_eq!(v["data"]["position_beats"].as_f64(), Some(0.0), "{v}");
 }
 
 /// Wait for a `backing.changed` WS event whose `data.file` equals `want`.

@@ -200,6 +200,18 @@ fn osc_midi_listen_is_skipped() {
 }
 
 #[test]
+fn osc_transport_play_pause_stop() {
+    let dir = scratch("transport");
+    let s = Session::start(&dir);
+    s.osc_expect("transport play", "transport: Playing");
+    s.osc_expect("transport pause", "transport: Paused");
+    s.osc_expect("transport stop", "transport: Stopped");
+    let (code, _, _) = s.finish();
+    assert_eq!(code, Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn osc_load_runs_script_from_working_dir() {
     let dir = scratch("load");
     std::fs::write(dir.join("child.spaph"), "audio master 0.6\n").unwrap();

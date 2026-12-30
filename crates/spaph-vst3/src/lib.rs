@@ -2,7 +2,7 @@
 
 use spaph_plugin::{
     EditorSession, ParamInfo, PluginFactory, PluginInfo as SpaphPluginInfo,
-    PluginInstance as SpaphPluginInstance,
+    PluginInstance as SpaphPluginInstance, TransportContext,
 };
 use spaph_types::{MidiEvent, PluginFormat, Result, SpaphError};
 use std::path::Path;
@@ -151,6 +151,9 @@ impl PluginFactory for Vst3Factory {
             sample_rate: LOAD_SAMPLE_RATE,
             block_size: LOAD_BLOCK_SIZE,
             applied: (LOAD_SAMPLE_RATE, LOAD_BLOCK_SIZE),
+            // Sentinel: the first transport context always applies, so a fresh
+            // instance does not keep the host's default playing-at-120 state.
+            transport_version: u64::MAX,
         }))
     }
 }
@@ -163,6 +166,8 @@ pub struct Vst3Instance {
     block_size: usize,
     /// The (sample rate, block size) the plugin's processing setup currently uses.
     applied: (f64, usize),
+    /// Version of the last host transport context applied to the plugin.
+    transport_version: u64,
 }
 
 impl Vst3Instance {
@@ -203,13 +208,39 @@ unsafe impl Send for Vst3Instance {}
 struct Vst3Session {
     window: vst3_host::window::PluginWindow,
     plugin: std::sync::Arc<std::sync::Mutex<Vst3Plugin>>,
+    /// Lock-free run-loop servicing link, taken at open time on the loader
+    /// thread. `None` for isolated plugins (fall back to the plugin lock).
+    link: Option<vst3_host::plugin::ControlLink>,
 }
 
 impl EditorSession for Vst3Session {
     fn tick(&mut self) -> bool {
         let _ = self.window.service_platform_events();
-        if let Ok(mut p) = self.plugin.lock() {
-            p.service_run_loop();
+        // While the editor window is fully obscured, JUCE timer/message
+        // callbacks can block (its peer stops getting visibility/expose
+        // events); servicing them under the plugin lock would stall the
+        // audio thread and this console thread with it. Audio must keep
+        // flowing (compare `plugin hide`, which never stalls) — skip the
+        // run loop until the window is visible again. Native events above
+        // still drain, so the un-obscure transition is observed promptly.
+        // The lock is try-locked for the same reason: never queue the
+        // console thread behind an audio block.
+        if !self.window.window_occluded() {
+            // Prefer the lock-free control link: servicing timers/fds must
+            // never queue either thread behind the other's plugin lock.
+            match &self.link {
+                Some(link) => link.service_run_loop(),
+                None => {
+                    use std::sync::TryLockError;
+                    match self.plugin.try_lock() {
+                        Ok(mut p) => p.service_run_loop(),
+                        Err(TryLockError::Poisoned(poisoned)) => {
+                            poisoned.into_inner().service_run_loop()
+                        }
+                        Err(TryLockError::WouldBlock) => {}
+                    }
+                }
+            }
         }
         // Pump the Windows message queue so the plugin's editor (and any child
         // windows such as login dialogs) can receive input and paint.
@@ -294,6 +325,9 @@ impl SpaphPluginInstance for Vst3Instance {
         let _ = self.plugin.lock().unwrap().start_processing();
     }
     fn activate(&mut self) -> Result<()> {
+        // (Re-)attach: forget the applied transport so the next context
+        // re-applies in full, including a seek to the current position.
+        self.transport_version = u64::MAX;
         self.plugin
             .lock()
             .unwrap()
@@ -333,6 +367,52 @@ impl SpaphPluginInstance for Vst3Instance {
     fn handle_midi(&mut self, event: &MidiEvent) {
         if let Some(me) = vst3_host::midi::MidiEvent::from_midi_bytes(&event.data) {
             let _ = self.plugin.lock().unwrap().send_live_midi_event(me);
+        }
+    }
+    fn set_transport(&mut self, ctx: TransportContext) {
+        // The sentinel version means "first apply after attach": always seek
+        // to the transport position then, even mid-play, so a plugin joining
+        // late lands on the right beat/bar instead of its own stale playhead.
+        let first_apply = self.transport_version == u64::MAX;
+        if !first_apply && ctx.version == self.transport_version {
+            return;
+        }
+        self.transport_version = ctx.version;
+        tracing::debug!(
+            "apply transport to {}: playing={} bpm={} pos={} ver={}",
+            self.info.name,
+            ctx.playing,
+            ctx.bpm,
+            ctx.position_samples,
+            ctx.version
+        );
+        let mut plugin = self.plugin.lock().unwrap();
+        if let Err(e) = plugin.set_tempo(ctx.bpm) {
+            tracing::warn!("VST3 set_tempo({}) failed: {e}", ctx.bpm);
+        }
+        // Seek on first apply and whenever the transport rewinds to zero;
+        // pause/resume and tempo changes leave the host playhead exactly
+        // where the transport froze it, so they need no seek.
+        if first_apply || ctx.position_samples == 0 {
+            let position = vst3_host::TransportPosition {
+                samples: ctx.position_samples as i64,
+                quarter_notes: ctx.position_beats,
+            };
+            if let Err(e) = plugin.set_transport_position(position) {
+                tracing::warn!("VST3 transport seek failed: {e}");
+            }
+            // Bar origin for hosts that derive beat-in-bar from
+            // `barPositionMusic` (JUCE PlayHead's ppq-of-last-bar-start;
+            // TICK accents beat 1 from it). Quarter-note position of the
+            // bar containing the seek target, at the host's fixed 4/4; the
+            // vendored host advances it across bars while playing.
+            let bar = (ctx.position_beats / 4.0).floor() * 4.0;
+            if let Err(e) = plugin.set_bar_position(Some(bar)) {
+                tracing::warn!("VST3 set_bar_position({bar}) failed: {e}");
+            }
+        }
+        if let Err(e) = plugin.set_playing(ctx.playing) {
+            tracing::warn!("VST3 set_playing({}) failed: {e}", ctx.playing);
         }
     }
     fn preset_name(&self, index: usize) -> Option<String> {
@@ -379,6 +459,9 @@ impl SpaphPluginInstance for Vst3Instance {
 
     fn open_editor_session(&mut self) -> Result<Box<dyn EditorSession>> {
         use vst3_host::window::PluginWindow;
+        // Taken here, on the console thread that loaded the plugin, as
+        // `control_link` requires.
+        let link = self.plugin.lock().unwrap().control_link();
         let mut window = PluginWindow::new(self.plugin.clone());
         window
             .open()
@@ -386,6 +469,7 @@ impl SpaphPluginInstance for Vst3Instance {
         Ok(Box::new(Vst3Session {
             window,
             plugin: self.plugin.clone(),
+            link,
         }))
     }
 
@@ -467,5 +551,156 @@ mod tests {
         assert_eq!(main_bus_channels(&[]), None);
         assert_eq!(main_bus_channels(&[bus(2, false)]), None);
         assert_eq!(main_bus_channels(&[bus(0, true)]), None);
+    }
+
+    /// The installed TICK metronome follows the host transport through its
+    /// VST3 process context (playing flag, tempo, position). Skipped where
+    /// the plugin is not installed, so plugin-less test machines stay green.
+    #[test]
+    fn tick_follows_host_transport_via_process_context() {
+        use super::{PluginFormat, SpaphPluginInfo, Vst3Instance};
+        use spaph_plugin::{PluginInstance as _, TransportContext};
+        use std::path::Path;
+
+        let path = Path::new("/usr/local/lib/vst3/TICK.vst3");
+        if !path.exists() {
+            eprintln!("skipped: TICK not installed at {}", path.display());
+            return;
+        }
+        let plugin =
+            vst3_host::simple::load_plugin_with_settings(path, 48000.0, 512).expect("TICK loads");
+        let info = SpaphPluginInfo {
+            name: "TICK".into(),
+            vendor: String::new(),
+            version: String::new(),
+            format: PluginFormat::Vst3,
+            num_inputs: 2,
+            num_outputs: 2,
+            params: Vec::new(),
+            presets: Vec::new(),
+        };
+        let mut inst = Vst3Instance {
+            info,
+            plugin: std::sync::Arc::new(std::sync::Mutex::new(plugin)),
+            presets_map: Vec::new(),
+            sample_rate: 48000.0,
+            block_size: 512,
+            applied: (48000.0, 512),
+            transport_version: u64::MAX,
+        };
+        inst.activate().expect("TICK activates");
+
+        let frames = 512;
+        let ins: Vec<Vec<f32>> = vec![vec![0.0; frames]; 2];
+        let mut outs: Vec<Vec<f32>> = vec![vec![0.0; frames]; 2];
+        let mut process_blocks = |inst: &mut Vst3Instance, n: usize| {
+            for _ in 0..n {
+                let in_refs: Vec<&[f32]> = ins.iter().map(|b| b.as_slice()).collect();
+                let mut out_refs: Vec<&mut [f32]> =
+                    outs.iter_mut().map(|b| b.as_mut_slice()).collect();
+                inst.process(&in_refs, &mut out_refs, frames);
+            }
+        };
+        let position =
+            |inst: &Vst3Instance| inst.plugin.lock().unwrap().transport_position().unwrap();
+        let ctx =
+            |playing: bool, bpm: f64, position_samples: u64, position_beats: f64, version: u64| {
+                TransportContext {
+                    playing,
+                    bpm,
+                    position_samples,
+                    position_beats,
+                    version,
+                }
+            };
+
+        // Stopped: the playhead stays parked at zero instead of free-running.
+        inst.set_transport(ctx(false, 120.0, 0, 0.0, 1));
+        process_blocks(&mut inst, 4);
+        assert_eq!(
+            position(&inst).samples,
+            0,
+            "stopped transport must not advance"
+        );
+
+        // Playing at 120 BPM: 10 blocks advance samples and musical position.
+        inst.set_transport(ctx(true, 120.0, 0, 0.0, 2));
+        process_blocks(&mut inst, 10);
+        let pos = position(&inst);
+        assert_eq!(pos.samples, 5120, "{pos:?}");
+        let beats_120 = 5120.0 / 48000.0 * (120.0 / 60.0);
+        assert!((pos.quarter_notes - beats_120).abs() < 1e-6, "{pos:?}");
+
+        // Pause freezes the playhead where it stopped.
+        inst.set_transport(ctx(false, 120.0, 5120, 5120.0 / 48000.0 * 2.0, 3));
+        process_blocks(&mut inst, 4);
+        assert_eq!(
+            position(&inst).samples,
+            5120,
+            "paused transport must hold position"
+        );
+
+        // Stop seeks back to zero.
+        inst.set_transport(ctx(false, 120.0, 0, 0.0, 4));
+        process_blocks(&mut inst, 2);
+        let pos = position(&inst);
+        assert_eq!(pos.samples, 0, "{pos:?}");
+        assert_eq!(pos.quarter_notes, 0.0, "{pos:?}");
+
+        // At 60 BPM the same 10 blocks cover half the musical distance.
+        inst.set_transport(ctx(true, 60.0, 0, 0.0, 5));
+        process_blocks(&mut inst, 10);
+        let pos = position(&inst);
+        assert_eq!(pos.samples, 5120, "{pos:?}");
+        let beats_60 = 5120.0 / 48000.0 * (60.0 / 60.0);
+        assert!((pos.quarter_notes - beats_60).abs() < 1e-6, "{pos:?}");
+
+        // Attach mid-play: the first apply after activate seeks to the
+        // transport position instead of keeping the stale host playhead.
+        inst.deactivate();
+        inst.activate().expect("reactivate");
+        inst.set_transport(ctx(true, 120.0, 48000, 2.0, 6));
+        process_blocks(&mut inst, 1);
+        let pos = position(&inst);
+        assert_eq!(pos.samples, 48000 + 512, "{pos:?}");
+        let one_block_beats_120 = 512.0 / 48000.0 * (120.0 / 60.0);
+        assert!(
+            (pos.quarter_notes - (2.0 + one_block_beats_120)).abs() < 1e-6,
+            "{pos:?}"
+        );
+
+        // Re-attach with the SAME version: activate reset the sentinel, so
+        // the context applies (and seeks) again instead of being deduped.
+        inst.deactivate();
+        inst.activate().expect("reactivate again");
+        inst.set_transport(ctx(true, 120.0, 96000, 4.0, 6));
+        process_blocks(&mut inst, 1);
+        let pos = position(&inst);
+        assert_eq!(pos.samples, 96000 + 512, "{pos:?}");
+        assert!(
+            (pos.quarter_notes - (4.0 + one_block_beats_120)).abs() < 1e-6,
+            "{pos:?}"
+        );
+
+        // Regression: a second concurrent load and a reload after dropping
+        // the first instance must not crash — JUCE's factory tolerates
+        // setHostContext only once per process (the host caches factories).
+        let plugin2 = vst3_host::simple::load_plugin_with_settings(path, 48000.0, 512)
+            .expect("second concurrent TICK load");
+        drop(plugin2);
+        drop(inst);
+        let mut plugin3 = vst3_host::simple::load_plugin_with_settings(path, 48000.0, 512)
+            .expect("TICK reload after unload");
+        // The reloaded instance follows transport processing normally.
+        plugin3.start_processing().expect("start reloaded");
+        plugin3.set_tempo(120.0).expect("tempo on reloaded");
+        plugin3.set_playing(true).expect("playing on reloaded");
+        let mut bufs = vst3_host::audio::AudioBuffers::new(2, 2, 512, 48000.0);
+        for ch in bufs.inputs.iter_mut() {
+            ch.fill(1e-9);
+        }
+        plugin3.process_audio(&mut bufs).expect("process reloaded");
+        let pos = plugin3.transport_position().expect("position on reloaded");
+        assert_eq!(pos.samples, 512, "{pos:?}");
     }
 }

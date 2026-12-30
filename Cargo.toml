@@ -22,8 +22,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 cpal = { path = "third_party/cpal", features = ["jack", "pulseaudio"] }
 rosc = "0.11"
 midir = "0.11"
+midi_clock_sync = "0.1"
 vst = { path = "third_party/vst" }
-vst3-host = "0.12"
+vst3-host = "0.13.1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync"] }
 spaph-types = { path = "crates/spaph-types" }
 spaph-plugin = { path = "crates/spaph-plugin" }

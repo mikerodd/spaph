@@ -14,6 +14,7 @@ asio = ["cpal/asio"]
 spaph-types = { workspace = true }
 spaph-plugin = { workspace = true }
 spaph-backing = { workspace = true }
+midi_clock_sync = { workspace = true }
 cpal = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

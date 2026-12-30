@@ -22,6 +22,7 @@ pub(crate) const COMMANDS: &[(&str, CommandHandler)] = &[
     ("scene", run_scene),
     ("session", run_session),
     ("backing", backing_command),
+    ("transport", run_transport),
 ];
 
 /// The handler for a top-level command, if it is one.

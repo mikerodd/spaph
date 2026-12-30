@@ -27,6 +27,7 @@ mod plugins;
 mod presets;
 mod scenes;
 mod sessions;
+mod transport;
 mod views;
 
 use self::audio::*;
@@ -38,7 +39,8 @@ use self::plugins::*;
 use self::presets::*;
 use self::scenes::*;
 use self::sessions::*;
-use self::views::{backing_view_json, meters_json, status_json};
+use self::transport::*;
+use self::views::{backing_view_json, meters_json, status_json, transport_view_json};
 
 /// Run a fallible operation on the console thread from a Tokio worker,
 /// preserving the operation's own error type.
@@ -112,6 +114,7 @@ pub(super) fn spawn_meter_events() {
         let mut tick_count: u64 = 0;
         let mut prev_backing_state = String::new();
         let mut prev_backing_file: Option<String> = None;
+        let mut prev_transport: Option<(String, f64)> = None;
         loop {
             tick.tick().await;
             if !events::has_listeners() {
@@ -133,6 +136,21 @@ pub(super) fn spawn_meter_events() {
             }
             prev_backing_file = backing.file.clone();
             prev_backing_state = backing.state.clone();
+            // Host transport: push state changes made from the console, OSC
+            // or scripts (the API handlers emit on their own), and periodic
+            // position updates while playing, like the backing track above.
+            let transport = spaph_app::transport_status();
+            if transport.state == "Playing" && tick_count.is_multiple_of(5) {
+                events::transport_changed(transport_view_json(&transport));
+            }
+            // State or tempo changes from the console/OSC/scripts (a bpm
+            // change while stopped emits nothing from the handlers).
+            if let Some((prev_state, prev_bpm)) = &prev_transport
+                && (*prev_state != transport.state || *prev_bpm != transport.bpm)
+            {
+                events::transport_changed(transport_view_json(&transport));
+            }
+            prev_transport = Some((transport.state.clone(), transport.bpm));
             let data = meters_json();
             let empty = data.as_object().is_none_or(|m| m.is_empty());
             if empty && was_empty {
@@ -237,6 +255,10 @@ pub(super) fn protected_routes() -> Router<WebState> {
         .route("/backing/seek", post(post_backing_seek))
         .route("/backing/gain", post(post_backing_gain))
         .route("/backing/unload", post(post_backing_unload))
+        .route("/transport", get(get_transport))
+        .route("/transport/play", post(post_transport_play))
+        .route("/transport/pause", post(post_transport_pause))
+        .route("/transport/stop", post(post_transport_stop))
         .route("/status", get(get_status))
         .route("/events", get(ws_events))
         .layer(from_fn(require_auth))

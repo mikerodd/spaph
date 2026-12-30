@@ -17,6 +17,7 @@ mod scripts;
 mod session;
 mod sessions;
 mod state;
+mod transport;
 
 pub use audio::{
     AudioBackendView, AudioSettingsView, audio_output_name, audio_outputs, audio_settings,
@@ -77,4 +78,8 @@ pub use state::{
     App, PerformanceState, SceneState, app, config, config_dir, config_file, config_path, exe_dir,
     manager, midi_router, performance, plugin_index_path, scene, set_config, set_working_dir,
     state_dir, working_dir,
+};
+pub use transport::{
+    TransportStatusView, transport_pause, transport_play, transport_set_bpm, transport_status,
+    transport_stop,
 };

@@ -2003,6 +2003,42 @@ fn backing_seek_and_gain_reject_non_numbers() {
     );
 }
 
+#[test]
+fn transport_usage_error_for_unknown_verb() {
+    let (code, _, err) = run_script_text("transportusage", "transport bogus\n");
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("usage: transport [play | pause | stop | bpm <bpm>]"),
+        "{err}"
+    );
+}
+
+#[test]
+fn transport_play_pause_stop_and_bpm() {
+    let (code, out, err) = run_script_text(
+        "transportseq",
+        "transport bpm 140\ntransport play\ntransport pause\ntransport stop\ntransport\n",
+    );
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        out.contains("transport: Stopped | 140 bpm | beat 0.000"),
+        "{out}"
+    );
+    assert!(out.contains("transport: Playing | 140 bpm"), "{out}");
+    assert!(out.contains("transport: Paused | 140 bpm"), "{out}");
+}
+
+#[test]
+fn transport_bpm_rejects_out_of_range_and_non_numbers() {
+    let (code, _, err) = run_script_text("transportbpm0", "transport bpm 0\n");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("bpm must be between 20 and 300"), "{err}");
+
+    let (code, _, err) = run_script_text("transportbpmx", "transport bpm fast\n");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("not a number: fast"), "{err}");
+}
+
 fn run_script_text(name: &str, text: &str) -> (Option<i32>, String, String) {
     let dir = scratch(name);
     std::fs::write(dir.join("s.spaph"), text).unwrap();

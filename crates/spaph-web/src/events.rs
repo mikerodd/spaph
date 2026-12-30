@@ -58,6 +58,10 @@ pub(super) fn backing_changed(status: Value) {
     emit("backing.changed", status);
 }
 
+pub(super) fn transport_changed(status: Value) {
+    emit("transport.changed", status);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

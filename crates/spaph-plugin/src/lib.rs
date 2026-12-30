@@ -36,6 +36,25 @@ pub trait EditorSession {
     fn close(self: Box<Self>);
 }
 
+/// Host transport context, handed to a plugin before the block it processes.
+///
+/// The audio loop advances the transport by the current block's frames before
+/// every call, so the positions describe the end of the block being processed
+/// (equivalently, the start of the next one); they are `0` after a stop.
+/// `version` increments on every transport command (play, pause, stop, tempo
+/// change); implementations that apply the context eagerly compare it against
+/// the last applied version to skip redundant work. A plugin attached (or
+/// re-attached) mid-play must seek to these positions on its first apply,
+/// wherever its own playhead happens to be.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TransportContext {
+    pub playing: bool,
+    pub bpm: f64,
+    pub position_samples: u64,
+    pub position_beats: f64,
+    pub version: u64,
+}
+
 /// A loaded plugin instance.
 pub trait PluginInstance: Send {
     fn info(&self) -> &PluginInfo;
@@ -66,6 +85,11 @@ pub trait PluginInstance: Send {
             self.handle_midi(e);
         }
     }
+    /// Apply the host transport context (playing state, tempo, position).
+    ///
+    /// The default does nothing: formats without a transport context (VST2)
+    /// still receive MIDI clock bytes through `handle_midi_events`.
+    fn set_transport(&mut self, _ctx: TransportContext) {}
     fn num_presets(&self) -> usize {
         self.info().presets.len()
     }

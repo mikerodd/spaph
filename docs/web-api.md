@@ -202,6 +202,24 @@ Load behavior:
   `auto_connect.warnings` reports skipped or failed connections.
 - The CLI equivalent is `plugin load <path> auto`.
 
+### Transport
+
+| Method | Path | Request | `data` |
+|---|---|---|---|
+| GET | `/api/v1/transport` | - | `{ "state": "Stopped", "bpm": 120, "position_beats": 0, "position_samples": 0 }` |
+| POST | `/api/v1/transport/play` | - | updated transport |
+| POST | `/api/v1/transport/pause` | - | updated transport |
+| POST | `/api/v1/transport/stop` | - | updated transport |
+
+The host transport drives synced plugins: VST3 plugins receive it as their
+process-context transport (playing, tempo, position); VST2 graph plugins
+also receive MIDI clock bytes (Start/Continue/Stop, 24 ppqn) (the VST3 host
+drops realtime bytes, so VST3 relies on the context). Only plugins attached
+to the audio graph receive transport — load with `plugin load <path> auto`
+or connect audio first; a merely loaded plugin is never processed. Tempo is
+set from the console with `transport bpm <bpm>` (20-300). Changes emit
+`transport.changed`; the position is also pushed periodically while playing.
+
 ### Engines (VNC)
 
 | Method | Path | Request | `data` |
@@ -251,7 +269,8 @@ Favorites are keyed by `plugin_id` (fallback to path+class_id for old entries). 
 | GET | `/api/v1/events` | WebSocket upgrade, broadcasts event messages |
 
 Current events: `plugin.loaded`, `plugin.unloaded`, `plugin.changed`, `defaults.changed`,
-`status.changed` (full status snapshot after any state mutation), and `meters`
+`status.changed` (full status snapshot after any state mutation), `transport.changed`
+(updated host transport snapshot), and `meters`
 (level readings keyed by plugin id, pushed at ~20 Hz while a client is connected):
 
 ```json

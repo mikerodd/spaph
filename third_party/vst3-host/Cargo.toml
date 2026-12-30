@@ -13,12 +13,14 @@
 edition = "2021"
 rust-version = "1.85"
 name = "vst3-host"
-version = "0.12.0"
+version = "0.13.1"
 authors = ["Helge Sverre <helge.sverre@gmail.com>"]
 build = false
 exclude = [
     "tests/*",
     "examples/*",
+    "benches/*",
+    "*.log",
     ".github/*",
     ".gitignore",
     ".cargo/*",
@@ -61,10 +63,11 @@ default = [
     "process-isolation",
 ]
 egui-widgets = [
-    "egui",
-    "raw-window-handle",
+    "native-embed",
+    "dep:egui",
 ]
 midi-input = ["dep:midir"]
+native-embed = ["dep:raw-window-handle"]
 process-isolation = []
 
 [lib]
@@ -178,4 +181,11 @@ features = [
     "windef",
     "libloaderapi",
     "processthreadsapi",
+    "memoryapi",
+    "handleapi",
+    "winnt",
+    "synchapi",
+    "winbase",
+    "ole2",
+    "winerror",
 ]

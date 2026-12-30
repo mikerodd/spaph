@@ -62,6 +62,10 @@ function shellApp() {
       countInLeft: null, countInTimer: null, seekPos: null, volumePos: null, busy: false,
       notifiedProblem: null, loaded: false,
     },
+    transport: {
+      status: { state: 'Stopped', bpm: 120, position_beats: 0, position_samples: 0 },
+      busy: false,
+    },
 
     async init() {
       const params = new URLSearchParams(location.search);
@@ -125,6 +129,7 @@ function shellApp() {
           this.loadScenes(),
           this.loadPlugins(),
           this.loadBacking(),
+          this.loadTransport(),
         ]);
         this.needsPairing = false;
       } catch (e) {
@@ -197,6 +202,27 @@ function shellApp() {
     setAutoConnect(value) {
       this.autoConnect = value;
       localStorage.setItem('spaph.autoConnect', value ? '1' : '0');
+    },
+
+    // ---- host transport ---------------------------------------------------
+    async loadTransport() {
+      try {
+        this.transport.status = await shellApi('/api/v1/transport');
+      } catch (e) {
+        if (e.status !== 401) this.notify('error', e.message);
+      }
+    },
+    async transportPost(action) {
+      this.transport.busy = true;
+      try {
+        const data = await shellApi('/api/v1/transport/' + action, { method: 'POST' });
+        if (data) this.transport.status = data;
+        return data;
+      } catch (e) {
+        this.notify('error', e.message);
+      } finally {
+        this.transport.busy = false;
+      }
     },
 
     // ---- backing tracks (playalong) --------------------------------------
@@ -1338,6 +1364,8 @@ function shellApp() {
         } else if (msg.type === 'backing.changed') {
           this.backing.status = { ...this.backing.status, ...msg.data };
           if (msg.data?.state !== 'Playing') this.backing.seekPos = null;
+        } else if (msg.type === 'transport.changed') {
+          this.transport.status = { ...this.transport.status, ...msg.data };
         } else if (msg.type === 'plugin.changed') {
           const current = this.loaded.find(x => x.id === msg.data?.id);
           if (current) Object.assign(current, msg.data);
