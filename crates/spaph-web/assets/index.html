@@ -223,6 +223,48 @@
       color: var(--text); background: #141a22;
       border: 1px solid var(--line); border-radius: 8px;
     }
+    /* Left edge drawer: panel anchored ABOVE the footer message bar
+       (body bottom padding 12px + safe-area, footer 12px pad + 32px line = 56px),
+       z-index below message-stack (30) and modals (50). Small handle tab sits
+       in the bottom quarter of the left edge and rides the panel's right edge. */
+    .drawer {
+      position: fixed; left: 0; bottom: calc(56px + env(safe-area-inset-bottom)); z-index: 25;
+      width: min(340px, 88vw);
+      max-height: 62dvh;
+      transform: translateX(-105%);
+      transition: transform .25s ease, visibility 0s linear .25s;
+      visibility: hidden;
+      display: flex; flex-direction: column;
+      border: 1px solid var(--line); border-left: 0;
+      border-radius: 0 16px 16px 0;
+      background: linear-gradient(180deg, var(--panel-2), var(--panel));
+      box-shadow: 18px 0 50px rgba(0, 0, 0, .45);
+    }
+    .drawer.open {
+      transform: translateX(0); visibility: visible;
+      transition: transform .25s ease, visibility 0s;
+    }
+    .drawer-handle {
+      position: fixed; left: 0; z-index: 26;
+      bottom: calc(56px + env(safe-area-inset-bottom) + 6dvh);
+      width: 30px; height: 96px;
+      display: flex; align-items: center; justify-content: center; gap: 3px;
+      background: var(--panel-2); color: var(--muted);
+      border: 1px solid var(--line); border-left: 0; border-radius: 0 12px 12px 0;
+      box-shadow: 8px 0 24px rgba(0, 0, 0, .35);
+      cursor: pointer; font: inherit; font-size: .78rem;
+      transition: left .25s ease;
+    }
+    .drawer-handle.open { left: min(340px, 88vw); }
+    .drawer-handle .chev { color: var(--accent); flex: none; font-size: 28px; line-height: 1; }
+    .drawer-body {
+      overflow-y: auto; min-height: 0; overscroll-behavior: contain;
+      padding: 4px 14px calc(14px + env(safe-area-inset-bottom));
+    }
+    .drawer .btn svg { width: 16px; height: 16px; display: block; margin: 0 auto; }
+    @media (prefers-reduced-motion: reduce) {
+      .drawer, .drawer-handle { transition: none; }
+    }
     .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
     .dot.ok { background: var(--ok); }
     .dot.warn { background: var(--warn); }
@@ -665,8 +707,8 @@
                   :disabled="transport.busy || transport.status.state !== 'Playing'">Pause</button>
           <button class="btn" type="button" @click="transportPost('stop')"
                   :disabled="transport.busy || transport.status.state === 'Stopped'">Stop</button>
-          <span class="note" style="margin:0"
-                x-text="transport.status.state + ' · ' + transport.status.bpm + ' bpm · ' + transport.status.time_signature_numerator + '/' + transport.status.time_signature_denominator + ' · beat ' + Number(transport.status.position_beats || 0).toFixed(1)"></span>
+          <span class="note" style="margin:0; flex:1; text-align:center"
+                x-text="transport.status.state + ' · ' + transport.status.bpm + ' bpm · ' + transport.status.time_signature_numerator + '/' + transport.status.time_signature_denominator"></span>
         </div>
         <div class="row transport-controls" style="align-items:center">
           <input class="fader" style="flex:1" type="range" min="40" max="180" step="1"
@@ -1073,6 +1115,113 @@
         </template>
       </div>
     </footer>
+  </div>
+
+  <!-- Left edge drawer: transport + playalong quick controls, anchored
+       above the footer message bar; small handle tab in the bottom
+       quarter of the left edge -->
+  <button class="drawer-handle" type="button" :class="{ open: drawerOpen }"
+          x-show="!needsPairing" @click="drawerOpen = !drawerOpen"
+          :aria-expanded="drawerOpen" aria-controls="drawerBody"
+          aria-label="Toggle transport and playback drawer">
+    <span class="chev" aria-hidden="true" x-text="drawerOpen ? '◂' : '▸'"></span>
+  </button>
+  <div class="drawer" :class="{ open: drawerOpen }" x-show="!needsPairing">
+    <div class="drawer-body" id="drawerBody">
+      <h3 class="section-title">Transport</h3>
+      <div class="row" style="margin-top:0; align-items:center">
+        <button class="btn" type="button" @click="transportPost('play')" aria-label="Play" title="Play"
+                :disabled="transport.busy || transport.status.state === 'Playing'"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z" fill="currentColor"/></svg></button>
+        <button class="btn" type="button" @click="transportPost('pause')" aria-label="Pause" title="Pause"
+                :disabled="transport.busy || transport.status.state !== 'Playing'"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2.5" width="3.4" height="11" fill="currentColor"/><rect x="9.6" y="2.5" width="3.4" height="11" fill="currentColor"/></svg></button>
+        <button class="btn" type="button" @click="transportPost('stop')" aria-label="Stop" title="Stop"
+                :disabled="transport.busy || transport.status.state === 'Stopped'"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor"/></svg></button>
+        <span class="note" style="margin:0; flex:1; text-align:center"
+              x-text="transport.status.state + ' · ' + transport.status.bpm + ' bpm · ' + transport.status.time_signature_numerator + '/' + transport.status.time_signature_denominator"></span>
+      </div>
+      <div class="row transport-controls" style="align-items:center">
+        <input class="fader" style="flex:1" type="range" min="40" max="180" step="1"
+               :value="transportBpm()" @input="transportBpmInput($event.target.value)"
+               @change="transportSetBpm($event.target.value)"
+               :disabled="transport.busy" aria-label="Transport tempo in BPM (drawer)">
+        <span class="fader-db" x-text="Math.round(transportBpm()) + ' bpm'"></span>
+      </div>
+      <div class="row transport-controls" style="align-items:center">
+        <span class="note" style="margin:0">Time signature</span>
+        <select :value="transport.status.time_signature_numerator"
+                @change="transportSetTimeSignature(Number($event.target.value), transport.status.time_signature_denominator)"
+                :disabled="transport.busy" aria-label="Time signature numerator (drawer)">
+          <template x-for="n in transport.timeNumerators" :key="n">
+            <option :value="n" x-text="n"></option>
+          </template>
+          <template x-if="!transport.timeNumerators.includes(transport.status.time_signature_numerator)">
+            <option :value="transport.status.time_signature_numerator"
+                    x-text="transport.status.time_signature_numerator + ' (console)'"></option>
+          </template>
+        </select>
+        <span class="note" style="margin:0">/</span>
+        <select :value="transport.status.time_signature_denominator"
+                @change="transportSetTimeSignature(transport.status.time_signature_numerator, Number($event.target.value))"
+                :disabled="transport.busy" aria-label="Time signature denominator (drawer)">
+          <template x-for="d in transport.timeDenominators" :key="d">
+            <option :value="d" x-text="d"></option>
+          </template>
+          <template x-if="!transport.timeDenominators.includes(transport.status.time_signature_denominator)">
+            <option :value="transport.status.time_signature_denominator"
+                    x-text="transport.status.time_signature_denominator + ' (console)'"></option>
+          </template>
+        </select>
+      </div>
+
+      <h3 class="section-title">Play along</h3>
+      <template x-if="sessionBackingEntry()">
+        <div>
+          <div class="row" style="margin-top:0">
+            <select class="backing-track-select" @change="backingComboChange($event.target.value)"
+                    :disabled="backing.busy" aria-label="Playalong track (drawer)">
+              <template x-for="item in sessionBackingEntry().play_along" :key="item.file">
+                <option :value="item.file" :disabled="!item.exists"
+                        :selected="item.file === backingComboValue()"
+                        x-text="backingFileLabel(item.file) + (!item.exists ? ' (missing)' : '')"></option>
+              </template>
+            </select>
+          </div>
+          <div class="row" style="align-items:center">
+            <button class="btn small" type="button" @click="backingPlayPause()"
+                    :disabled="!backingCanPlay() || backing.busy"
+                    :aria-label="backing.countInLeft != null ? 'Cancel count-in' : (backing.status.state === 'Playing' ? 'Pause playalong' : 'Play playalong')"
+                    :title="backing.countInLeft != null ? 'Cancel' : (backing.status.state === 'Playing' ? 'Pause' : 'Play')">
+              <template x-if="backing.countInLeft != null"><span x-text="'Starts in ' + Math.ceil(backing.countInLeft) + 's …'"></span></template>
+              <template x-if="backing.countInLeft == null && backing.status.state === 'Playing'"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2.5" width="3.4" height="11" fill="currentColor"/><rect x="9.6" y="2.5" width="3.4" height="11" fill="currentColor"/></svg></template>
+              <template x-if="backing.countInLeft == null && backing.status.state !== 'Playing'"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z" fill="currentColor"/></svg></template>
+            </button>
+            <button class="btn small" type="button" @click="backingStop()" aria-label="Stop playalong" title="Stop"
+                    :disabled="!backing.status.file || backing.busy"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor"/></svg></button>
+            <span class="badge" :class="{ ok: backing.status.state === 'Playing' }"
+                  x-text="backing.countInLeft != null ? 'count-in' : backing.status.state"></span>
+          </div>
+          <div class="row" style="align-items:center">
+            <input class="fader backing-progress" style="flex:1" type="range" min="0" step="0.1"
+                   :max="backing.status.duration_secs || 0"
+                   :value="backingProgress()"
+                   @input="backingSeekInput($event.target.value)"
+                   @change="backingSeekCommit($event.target.value)"
+                   :disabled="!backing.status.file || !backing.status.duration_secs"
+                   aria-label="Playalong position (drawer)">
+            <span class="fader-db" x-text="fmtTime(backingProgress())"></span>
+          </div>
+          <div class="row" style="align-items:center">
+            <input class="fader" style="flex:1" type="range" min="-60" max="6" step="0.5"
+                   :value="backingVolume()" @input="backingVolumeInput($event.target.value)"
+                   @change="backingSetGain($event.target.value)"
+                   :disabled="backing.busy" aria-label="Playalong volume (drawer)">
+            <span class="fader-db"
+                  x-text="(Number(backingVolume()) >= 0 ? '+' : '') + Number(backingVolume()).toFixed(1) + ' dB'"></span>
+          </div>
+        </div>
+      </template>
+      <template x-if="!sessionBackingEntry()"><p class="note">No playalong track in the loaded session.</p></template>
+    </div>
   </div>
 
   <!-- Audio routing -->

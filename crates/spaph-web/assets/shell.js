@@ -62,6 +62,7 @@ function shellApp() {
       countInLeft: null, countInTimer: null, seekPos: null, volumePos: null, busy: false,
       notifiedProblem: null, loaded: false,
     },
+    drawerOpen: false,
     transport: {
       status: { state: 'Stopped', bpm: 120, time_signature_numerator: 4, time_signature_denominator: 4, position_beats: 0, position_samples: 0 },
       busy: false,
