@@ -1,4 +1,5 @@
 # spaph — agent notes
+Last verified: 2026-12-30
 
 ## Build & test
 
@@ -11,17 +12,12 @@
 
 ## Layout
 
-- `crates/spaph-cli` — binary + console/OSC entrypoints and adapters; `main.rs` is a thin entry point, the console lives in `app.rs`/`console.rs`.
-- `crates/spaph-web` — axum HTTP/JSON/WS adapter, authentication, events and the static web client (`assets/`).
-- `crates/spaph-config` — `spaph.json` parse + overrides; `resolve_script`/`resolve_backing_dir` (relative to config dir).
-- `crates/spaph-app` — application layer: `PluginManager` (pool/armed/scene logic, aliases), sessions, scenes, rigs, scripts, presets and shared DTOs. `spaph-core` was folded into this crate.
-- `crates/spaph-plugin` — `PluginInstance` trait. `crates/spaph-vst2`, `spaph-vst3` — format hosts.
-- `crates/spaph-audio` — graph/attach/detach/links; features `asio`, `pipewire`.
-- `crates/spaph-midi` — midir wrapper (enumerate/open ports, timeouts).
-- `crates/spaph-midi-router` — virtual MIDI buses (`midi1`..), bus→port bindings, bus→plugin routes and their worker threads, filters/transpose, MIDI stats hooks. Sole owner of route state; `spaph-cli` calls `midi_router()`.
-- `crates/spaph-backing`, `spaph-osc`, `spaph-types`.
-- `third_party/` — vst, vst3-host (vendored), cpal. Do not edit unless fixing vendored code; vst3-host unload fix is upstream's responsibility.
-- `config/`, `presets/`, `sessions/`, `scenes/`, `scripts/`, `packaging/`, `docs/`.
+## Layout (non-obvious)
+- `spaph-cli` — entry point thin; console logic in `app.rs`/`console.rs`
+- `spaph-app` — PluginManager, sessions, scenes (spaph-core folded here)
+- `spaph-midi-router` — sole owner of route state; cli calls `midi_router()`
+- `third_party/` — vendored vst, vst3-host, cpal. Do not edit unless fixing vendored code. Vendored `vst3-host` is 0.13.1 + local patches in `module_loader/mod.rs` (retained factory reference + Linux lease retention — JUCE factories segfault on a second `setHostContext`/`GetPluginFactory` after destruction); re-check patches (`diff` vs pristine crate) before replacing the vendored tree on version bumps.
+
 
 ## Conventions & gotchas
 
@@ -38,4 +34,8 @@
 - OSC `/spaph/command` runs on console thread; `quit` ignored over OSC; `midi listen` skipped in scripts/OSC.
 - `midi list` enumeration runs in a worker thread with 2s timeout (WinMM/WinRT hang with zero ports) — keep that guard.
 - Tests: `persodoc/tests/run-tests.sh` (13 cases, scene/session). Linux only; uses snd-virmidi for MIDI rig tests.
+- Host transport (`transport play|pause|stop|bpm`, engine in `spaph-audio`) reaches only graph-attached (armed/linked) plugins — load-only plugins are never processed. VST3 syncs via process context (playing/tempo/position/bar origin); MIDI clock bytes are effective only for VST2 (vendored host drops realtime bytes for VST3). Fresh VST3 instances start stopped — tempo-synced plugins need `transport play`.
+- Service VST3 editor run loops lock-free via `ControlLink::service_run_loop`, and skip servicing while the editor window is fully obscured (`window_occluded()`): JUCE callbacks block when obscured and, under the plugin lock, stall audio + console. `plugin hide` never stalls; occlusion must not either.
+- Web entry documents are served `Cache-Control: no-cache` (iPad home-screen shortcuts otherwise pin a stale shell). Alpine `x-for` must not key by device name — PipeWire returns duplicates (`"unknown"` ×2), which breaks rendering; key by index.
+- `cargo fmt --all` also reformats vendored `third_party/` (excluded from the workspace and carrying upstream fmt drift); xtask's per-package fmt is the gate — revert vendored fmt-only diffs instead of committing them.
 - Do not commit or push without explicit user go-ahead. Never touch VNC/tvnserver. Never echo credentials.
