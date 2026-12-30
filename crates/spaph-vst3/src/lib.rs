@@ -580,7 +580,15 @@ mod tests {
     /// The installed TICK metronome follows the host transport through its
     /// VST3 process context (playing flag, tempo, position). Skipped where
     /// the plugin is not installed, so plugin-less test machines stay green.
+    ///
+    /// Ignored by default: TICK is open-source but buggy — its processing
+    /// intermittently never returns (observed spinning at 100% CPU for
+    /// 16+ minutes), which hangs the whole `cargo test --workspace` run.
+    /// Don't use it in the default suite; run manually with
+    /// `cargo test -p spaph-vst3 --lib -- --ignored tick_follows` when
+    /// investigating transport context.
     #[test]
+    #[ignore = "TICK.vst3 processing intermittently hangs (100% CPU spin); run manually with --ignored"]
     fn tick_follows_host_transport_via_process_context() {
         use super::{PluginFormat, SpaphPluginInfo, Vst3Instance};
         use spaph_plugin::{PluginInstance as _, TransportContext};
