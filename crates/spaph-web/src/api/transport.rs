@@ -33,3 +33,29 @@ pub(super) async fn post_transport_pause() -> impl IntoResponse {
 pub(super) async fn post_transport_stop() -> impl IntoResponse {
     transport_result(run_transport_op(spaph_app::transport_stop).await).into_response()
 }
+
+#[derive(Deserialize)]
+pub(super) struct TransportBpmReq {
+    bpm: f64,
+}
+
+#[derive(Deserialize)]
+pub(super) struct TransportTimeReq {
+    numerator: i32,
+    denominator: i32,
+}
+
+pub(super) async fn post_transport_bpm(Json(req): Json<TransportBpmReq>) -> impl IntoResponse {
+    transport_result(run_transport_op(move || spaph_app::transport_set_bpm(req.bpm)).await)
+        .into_response()
+}
+
+pub(super) async fn post_transport_time(Json(req): Json<TransportTimeReq>) -> impl IntoResponse {
+    transport_result(
+        run_transport_op(move || {
+            spaph_app::transport_set_time_signature(req.numerator, req.denominator)
+        })
+        .await,
+    )
+    .into_response()
+}

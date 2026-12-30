@@ -80,6 +80,6 @@ pub use state::{
     state_dir, working_dir,
 };
 pub use transport::{
-    TransportStatusView, transport_pause, transport_play, transport_set_bpm, transport_status,
-    transport_stop,
+    TransportStatusView, transport_pause, transport_play, transport_set_bpm,
+    transport_set_time_signature, transport_status, transport_stop,
 };

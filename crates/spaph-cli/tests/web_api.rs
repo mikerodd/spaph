@@ -1996,6 +1996,8 @@ async fn transport_endpoints_contract() {
     assert_eq!(v["ok"], true, "{v}");
     assert_eq!(v["data"]["state"], "Stopped", "{v}");
     assert_eq!(v["data"]["bpm"].as_f64(), Some(120.0), "{v}");
+    assert_eq!(v["data"]["time_signature_numerator"], 4, "{v}");
+    assert_eq!(v["data"]["time_signature_denominator"], 4, "{v}");
     assert_eq!(v["data"]["position_beats"].as_f64(), Some(0.0), "{v}");
 
     let post = |path: &'static str| {
@@ -2023,6 +2025,72 @@ async fn transport_endpoints_contract() {
     let v: Value = post("transport/stop").await;
     assert_eq!(v["data"]["state"], "Stopped", "{v}");
     assert_eq!(v["data"]["position_beats"].as_f64(), Some(0.0), "{v}");
+
+    // Tempo and time-signature setters (the web UI slider/combos).
+    let post_json = |path: &'static str, body: Value| {
+        let client = client.clone();
+        let base = base.to_string();
+        async move {
+            client
+                .post(format!("{base}/{path}"))
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        }
+    };
+
+    let v: Value = post_json("transport/bpm", json!({ "bpm": 140 })).await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["data"]["bpm"].as_f64(), Some(140.0), "{v}");
+
+    let v: Value = post_json(
+        "transport/time",
+        json!({ "numerator": 3, "denominator": 4 }),
+    )
+    .await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["data"]["time_signature_numerator"], 3, "{v}");
+    assert_eq!(v["data"]["time_signature_denominator"], 4, "{v}");
+
+    // Both setters are reflected by GET (same state the UI reloads).
+    let v: Value = client
+        .get(format!("{base}/transport"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(v["data"]["bpm"].as_f64(), Some(140.0), "{v}");
+    assert_eq!(v["data"]["time_signature_numerator"], 3, "{v}");
+
+    // Out-of-range values are rejected and leave the state unchanged.
+    let v: Value = post_json("transport/bpm", json!({ "bpm": 0 })).await;
+    assert_eq!(v["ok"], false, "{v}");
+
+    let v: Value = post_json(
+        "transport/time",
+        json!({ "numerator": 4, "denominator": 3 }),
+    )
+    .await;
+    assert_eq!(v["ok"], false, "{v}");
+
+    // The rejected setters left the previously applied state unchanged.
+    let v: Value = client
+        .get(format!("{base}/transport"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(v["data"]["bpm"].as_f64(), Some(140.0), "{v}");
+    assert_eq!(v["data"]["time_signature_numerator"], 3, "{v}");
+    assert_eq!(v["data"]["time_signature_denominator"], 4, "{v}");
 }
 
 /// Wait for a `backing.changed` WS event whose `data.file` equals `want`.

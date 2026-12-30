@@ -63,8 +63,11 @@ function shellApp() {
       notifiedProblem: null, loaded: false,
     },
     transport: {
-      status: { state: 'Stopped', bpm: 120, position_beats: 0, position_samples: 0 },
+      status: { state: 'Stopped', bpm: 120, time_signature_numerator: 4, time_signature_denominator: 4, position_beats: 0, position_samples: 0 },
       busy: false,
+      bpmPos: null,
+      timeNumerators: Array.from({ length: 15 }, (_, i) => i + 2),
+      timeDenominators: [2, 4, 8, 16],
     },
 
     async init() {
@@ -212,10 +215,12 @@ function shellApp() {
         if (e.status !== 401) this.notify('error', e.message);
       }
     },
-    async transportPost(action) {
+    async transportPost(action, payload = null) {
       this.transport.busy = true;
       try {
-        const data = await shellApi('/api/v1/transport/' + action, { method: 'POST' });
+        const opts = { method: 'POST' };
+        if (payload) opts.body = JSON.stringify(payload);
+        const data = await shellApi('/api/v1/transport/' + action, opts);
         if (data) this.transport.status = data;
         return data;
       } catch (e) {
@@ -223,6 +228,23 @@ function shellApp() {
       } finally {
         this.transport.busy = false;
       }
+    },
+    // The tempo slider keeps a local value while dragging: periodic
+    // transport.changed pushes would otherwise snap it back mid-drag
+    // (same pattern as the playalong volume slider).
+    transportBpm() {
+      return this.transport.bpmPos ?? this.transport.status.bpm;
+    },
+    transportBpmInput(value) {
+      this.transport.bpmPos = Number(value);
+    },
+    async transportSetBpm(value) {
+      this.transport.bpmPos = Number(value);
+      await this.transportPost('bpm', { bpm: Number(value) });
+      this.transport.bpmPos = null;
+    },
+    async transportSetTimeSignature(numerator, denominator) {
+      await this.transportPost('time', { numerator, denominator });
     },
 
     // ---- backing tracks (playalong) --------------------------------------

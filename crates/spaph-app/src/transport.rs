@@ -12,6 +12,8 @@ pub struct TransportStatusView {
     /// `Stopped`, `Playing` or `Paused`.
     pub state: String,
     pub bpm: f64,
+    pub time_signature_numerator: i32,
+    pub time_signature_denominator: i32,
     pub position_beats: f64,
     pub position_samples: u64,
 }
@@ -20,6 +22,8 @@ fn view(snapshot: spaph_audio::TransportSnapshot) -> TransportStatusView {
     TransportStatusView {
         state: snapshot.state.as_str().to_string(),
         bpm: snapshot.bpm,
+        time_signature_numerator: snapshot.time_signature_numerator,
+        time_signature_denominator: snapshot.time_signature_denominator,
         position_beats: snapshot.position_beats,
         position_samples: snapshot.position_samples,
     }
@@ -60,6 +64,28 @@ pub fn transport_set_bpm(bpm: f64) -> AppResult<TransportStatusView> {
     Ok(view(spaph_audio::transport_set_bpm(bpm)))
 }
 
+/// Set the transport time signature. The numerator must be positive and the
+/// denominator one of 1, 2, 4, 8, 16 or 32 (the VST3 set).
+pub fn transport_set_time_signature(
+    numerator: i32,
+    denominator: i32,
+) -> AppResult<TransportStatusView> {
+    if numerator <= 0 {
+        return Err(AppError::invalid(format!(
+            "time signature numerator must be positive, got {numerator}"
+        )));
+    }
+    if !spaph_audio::is_valid_time_denominator(denominator) {
+        return Err(AppError::invalid(format!(
+            "time signature denominator must be one of 1, 2, 4, 8, 16, 32, got {denominator}"
+        )));
+    }
+    Ok(view(spaph_audio::transport_set_time_signature(
+        numerator,
+        denominator,
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +116,32 @@ mod tests {
         assert_eq!(view.state, transport_status().state);
         // Restore the default for other tests.
         transport_set_bpm(spaph_audio::TRANSPORT_BPM_DEFAULT).unwrap();
+    }
+
+    #[test]
+    fn time_signature_validated_and_reported() {
+        let _serial = SERIAL.lock().unwrap();
+        for (num, den) in [(0, 4), (-3, 4), (4, 0), (4, 3), (4, 64)] {
+            let err =
+                transport_set_time_signature(num, den).expect_err("signature must be rejected");
+            assert!(matches!(err, AppError::Invalid(_)), "{num}/{den}: {err:?}");
+            assert!(
+                err.to_string().contains("time signature"),
+                "{num}/{den}: {err}"
+            );
+        }
+        let view = transport_set_time_signature(3, 4).expect("3/4 is valid");
+        assert_eq!(view.time_signature_numerator, 3);
+        assert_eq!(view.time_signature_denominator, 4);
+        let status = transport_status();
+        assert_eq!(status.time_signature_numerator, 3);
+        assert_eq!(status.time_signature_denominator, 4);
+        // Restore the default for other tests.
+        transport_set_time_signature(
+            spaph_audio::TRANSPORT_TIME_NUMERATOR_DEFAULT,
+            spaph_audio::TRANSPORT_TIME_DENOMINATOR_DEFAULT,
+        )
+        .unwrap();
     }
 
     #[test]

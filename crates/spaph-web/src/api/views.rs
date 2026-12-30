@@ -68,6 +68,8 @@ pub(super) fn transport_view_json(v: &spaph_app::TransportStatusView) -> Value {
     json!({
         "state": v.state,
         "bpm": v.bpm,
+        "time_signature_numerator": v.time_signature_numerator,
+        "time_signature_denominator": v.time_signature_denominator,
         "position_beats": v.position_beats,
         "position_samples": v.position_samples,
     })

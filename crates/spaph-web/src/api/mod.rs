@@ -114,7 +114,7 @@ pub(super) fn spawn_meter_events() {
         let mut tick_count: u64 = 0;
         let mut prev_backing_state = String::new();
         let mut prev_backing_file: Option<String> = None;
-        let mut prev_transport: Option<(String, f64)> = None;
+        let mut prev_transport: Option<(String, f64, i32, i32)> = None;
         loop {
             tick.tick().await;
             if !events::has_listeners() {
@@ -143,14 +143,23 @@ pub(super) fn spawn_meter_events() {
             if transport.state == "Playing" && tick_count.is_multiple_of(5) {
                 events::transport_changed(transport_view_json(&transport));
             }
-            // State or tempo changes from the console/OSC/scripts (a bpm
-            // change while stopped emits nothing from the handlers).
-            if let Some((prev_state, prev_bpm)) = &prev_transport
-                && (*prev_state != transport.state || *prev_bpm != transport.bpm)
+            // State, tempo or time-signature changes from the
+            // console/OSC/scripts (a bpm change while stopped emits
+            // nothing from the handlers).
+            if let Some((prev_state, prev_bpm, prev_num, prev_den)) = &prev_transport
+                && (*prev_state != transport.state
+                    || *prev_bpm != transport.bpm
+                    || *prev_num != transport.time_signature_numerator
+                    || *prev_den != transport.time_signature_denominator)
             {
                 events::transport_changed(transport_view_json(&transport));
             }
-            prev_transport = Some((transport.state.clone(), transport.bpm));
+            prev_transport = Some((
+                transport.state.clone(),
+                transport.bpm,
+                transport.time_signature_numerator,
+                transport.time_signature_denominator,
+            ));
             let data = meters_json();
             let empty = data.as_object().is_none_or(|m| m.is_empty());
             if empty && was_empty {
@@ -259,6 +268,8 @@ pub(super) fn protected_routes() -> Router<WebState> {
         .route("/transport/play", post(post_transport_play))
         .route("/transport/pause", post(post_transport_pause))
         .route("/transport/stop", post(post_transport_stop))
+        .route("/transport/bpm", post(post_transport_bpm))
+        .route("/transport/time", post(post_transport_time))
         .route("/status", get(get_status))
         .route("/events", get(ws_events))
         .layer(from_fn(require_auth))

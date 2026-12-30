@@ -206,18 +206,23 @@ Load behavior:
 
 | Method | Path | Request | `data` |
 |---|---|---|---|
-| GET | `/api/v1/transport` | - | `{ "state": "Stopped", "bpm": 120, "position_beats": 0, "position_samples": 0 }` |
+| GET | `/api/v1/transport` | - | `{ "state": "Stopped", "bpm": 120, "time_signature_numerator": 4, "time_signature_denominator": 4, "position_beats": 0, "position_samples": 0 }` |
 | POST | `/api/v1/transport/play` | - | updated transport |
 | POST | `/api/v1/transport/pause` | - | updated transport |
 | POST | `/api/v1/transport/stop` | - | updated transport |
+| POST | `/api/v1/transport/bpm` | `{ "bpm": 140 }` | updated transport |
+| POST | `/api/v1/transport/time` | `{ "numerator": 3, "denominator": 4 }` | updated transport |
 
 The host transport drives synced plugins: VST3 plugins receive it as their
 process-context transport (playing, tempo, position); VST2 graph plugins
 also receive MIDI clock bytes (Start/Continue/Stop, 24 ppqn) (the VST3 host
 drops realtime bytes, so VST3 relies on the context). Only plugins attached
 to the audio graph receive transport — load with `plugin load <path> auto`
-or connect audio first; a merely loaded plugin is never processed. Tempo is
-set from the console with `transport bpm <bpm>` (20-300). Changes emit
+or connect audio first; a merely loaded plugin is never processed. Tempo
+(20-300 BPM) and time signature (denominator 1, 2, 4, 8, 16 or 32) are set
+from the console (`transport bpm <bpm>`, `transport time <n>/<d>`) or the
+endpoints above; the web UI slider/combos cover 40-180 BPM and numerators
+2-16 with denominators 2, 4, 8, 16. Changes emit
 `transport.changed`; the position is also pushed periodically while playing.
 
 ### Engines (VNC)

@@ -27,6 +27,22 @@ pub const TRANSPORT_BPM_MIN: f64 = 20.0;
 pub const TRANSPORT_BPM_MAX: f64 = 300.0;
 /// Transport tempo before any `transport bpm` command.
 pub const TRANSPORT_BPM_DEFAULT: f64 = 120.0;
+/// Time-signature numerator before any `transport time` command.
+pub const TRANSPORT_TIME_NUMERATOR_DEFAULT: i32 = 4;
+/// Time-signature denominator before any `transport time` command.
+pub const TRANSPORT_TIME_DENOMINATOR_DEFAULT: i32 = 4;
+
+/// Whether `denominator` is a usable time-signature denominator (the VST3
+/// set: whole through thirty-second notes). Mirrors
+/// `vst3_host::transport::TimeSignature::is_valid_denominator`.
+pub fn is_valid_time_denominator(denominator: i32) -> bool {
+    matches!(denominator, 1 | 2 | 4 | 8 | 16 | 32)
+}
+
+/// Whether `(numerator, denominator)` is a usable time signature.
+pub fn is_valid_time_signature(numerator: i32, denominator: i32) -> bool {
+    numerator > 0 && is_valid_time_denominator(denominator)
+}
 
 /// Transport state, named like the backing player's states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +68,8 @@ impl TransportState {
 pub struct TransportSnapshot {
     pub state: TransportState,
     pub bpm: f64,
+    pub time_signature_numerator: i32,
+    pub time_signature_denominator: i32,
     pub position_beats: f64,
     pub position_samples: u64,
     /// Increments on every accepted command; see `TransportContext::version`.
@@ -66,6 +84,8 @@ pub struct TransportSnapshot {
 pub struct ClockEngine {
     inner: midi_clock_sync::Transport,
     pending: Option<u8>,
+    time_signature_numerator: i32,
+    time_signature_denominator: i32,
     version: u64,
 }
 
@@ -74,6 +94,8 @@ impl ClockEngine {
         Self {
             inner: midi_clock_sync::Transport::new(bpm, sample_rate),
             pending: None,
+            time_signature_numerator: TRANSPORT_TIME_NUMERATOR_DEFAULT,
+            time_signature_denominator: TRANSPORT_TIME_DENOMINATOR_DEFAULT,
             version: 0,
         }
     }
@@ -94,6 +116,8 @@ impl ClockEngine {
                 Engine::Stopped => TransportState::Stopped,
             },
             bpm: self.inner.bpm,
+            time_signature_numerator: self.time_signature_numerator,
+            time_signature_denominator: self.time_signature_denominator,
             position_beats: self.inner.current_beats(),
             position_samples: self.inner.sample_pos,
             version: self.version,
@@ -151,6 +175,21 @@ impl ClockEngine {
             && bpm != self.inner.bpm
         {
             self.inner.bpm = bpm;
+            self.version += 1;
+        }
+    }
+
+    /// Set the time signature. Invalid signatures are ignored (callers
+    /// validate and report them); setting the current signature is a no-op.
+    /// Unlike tempo, the signature also re-derives bar positions in plugins,
+    /// so a change bumps `version` even while paused or stopped.
+    pub fn set_time_signature(&mut self, numerator: i32, denominator: i32) {
+        if is_valid_time_signature(numerator, denominator)
+            && (numerator != self.time_signature_numerator
+                || denominator != self.time_signature_denominator)
+        {
+            self.time_signature_numerator = numerator;
+            self.time_signature_denominator = denominator;
             self.version += 1;
         }
     }
@@ -223,6 +262,14 @@ pub fn transport_stop() -> TransportSnapshot {
 pub fn transport_set_bpm(bpm: f64) -> TransportSnapshot {
     let mut engine = lock_engine();
     engine.set_bpm(bpm);
+    engine.snapshot()
+}
+
+/// Set the transport time signature; returns the new snapshot. Invalid
+/// signatures leave the current one unchanged.
+pub fn transport_set_time_signature(numerator: i32, denominator: i32) -> TransportSnapshot {
+    let mut engine = lock_engine();
+    engine.set_time_signature(numerator, denominator);
     engine.snapshot()
 }
 
@@ -406,6 +453,44 @@ mod tests {
             engine.set_bpm(bpm);
             assert_eq!(engine.snapshot().bpm, 120.0, "bpm {bpm}");
             assert_eq!(engine.snapshot().version, version, "bpm {bpm}");
+        }
+    }
+
+    #[test]
+    fn time_signature_defaults_to_4_4_and_changes_bump_version_once() {
+        let mut engine = ClockEngine::new(120.0, SR);
+        let snap = engine.snapshot();
+        assert_eq!(snap.time_signature_numerator, 4);
+        assert_eq!(snap.time_signature_denominator, 4);
+        // Re-setting the current signature is a no-op.
+        engine.set_time_signature(4, 4);
+        assert_eq!(engine.snapshot().version, 0);
+        // A change applies and bumps the version exactly once.
+        engine.set_time_signature(3, 4);
+        let snap = engine.snapshot();
+        assert_eq!(snap.time_signature_numerator, 3);
+        assert_eq!(snap.time_signature_denominator, 4);
+        assert_eq!(snap.version, 1);
+        engine.set_time_signature(3, 4);
+        assert_eq!(engine.snapshot().version, 1);
+        // Every power-of-two denominator up to 32 is accepted.
+        for den in [1, 2, 8, 16, 32] {
+            engine.set_time_signature(7, den);
+            assert_eq!(engine.snapshot().time_signature_denominator, den);
+        }
+    }
+
+    #[test]
+    fn invalid_time_signatures_are_ignored() {
+        let mut engine = playing_engine();
+        engine.set_time_signature(6, 8);
+        let version = engine.snapshot().version;
+        for (num, den) in [(0, 4), (-3, 4), (4, 0), (4, 3), (4, 64), (4, -4)] {
+            engine.set_time_signature(num, den);
+            let snap = engine.snapshot();
+            assert_eq!(snap.time_signature_numerator, 6, "{num}/{den}");
+            assert_eq!(snap.time_signature_denominator, 8, "{num}/{den}");
+            assert_eq!(snap.version, version, "{num}/{den}");
         }
     }
 

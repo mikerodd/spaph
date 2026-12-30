@@ -379,16 +379,27 @@ impl SpaphPluginInstance for Vst3Instance {
         }
         self.transport_version = ctx.version;
         tracing::debug!(
-            "apply transport to {}: playing={} bpm={} pos={} ver={}",
+            "apply transport to {}: playing={} bpm={} time={}/{} pos={} ver={}",
             self.info.name,
             ctx.playing,
             ctx.bpm,
+            ctx.time_signature_numerator,
+            ctx.time_signature_denominator,
             ctx.position_samples,
             ctx.version
         );
         let mut plugin = self.plugin.lock().unwrap();
         if let Err(e) = plugin.set_tempo(ctx.bpm) {
             tracing::warn!("VST3 set_tempo({}) failed: {e}", ctx.bpm);
+        }
+        if let Err(e) =
+            plugin.set_time_signature(ctx.time_signature_numerator, ctx.time_signature_denominator)
+        {
+            tracing::warn!(
+                "VST3 set_time_signature({}/{}) failed: {e}",
+                ctx.time_signature_numerator,
+                ctx.time_signature_denominator
+            );
         }
         // Seek on first apply and whenever the transport rewinds to zero;
         // pause/resume and tempo changes leave the host playhead exactly
@@ -403,10 +414,23 @@ impl SpaphPluginInstance for Vst3Instance {
             }
             // Bar origin for hosts that derive beat-in-bar from
             // `barPositionMusic` (JUCE PlayHead's ppq-of-last-bar-start;
-            // TICK accents beat 1 from it). Quarter-note position of the
-            // bar containing the seek target, at the host's fixed 4/4; the
-            // vendored host advances it across bars while playing.
-            let bar = (ctx.position_beats / 4.0).floor() * 4.0;
+            // TICK accents beat 1 from it). On a seek, anchor it to the
+            // song-start bar grid under the context's time signature; the
+            // vendored host then advances it bar by bar while playing.
+            // A signature-only change mid-play does not seek: the vendored
+            // host keeps the current bar origin and applies the new bar
+            // length from there, so beat-1 accents shift from the change
+            // point rather than re-anchoring to the song-start grid.
+            let time_signature = vst3_host::plugin::TimeSignature {
+                numerator: ctx.time_signature_numerator,
+                denominator: ctx.time_signature_denominator,
+            };
+            let quarter_notes_per_bar = if time_signature.is_valid() {
+                time_signature.quarter_notes_per_bar()
+            } else {
+                4.0
+            };
+            let bar = (ctx.position_beats / quarter_notes_per_bar).floor() * quarter_notes_per_bar;
             if let Err(e) = plugin.set_bar_position(Some(bar)) {
                 tracing::warn!("VST3 set_bar_position({bar}) failed: {e}");
             }
@@ -608,6 +632,8 @@ mod tests {
                 TransportContext {
                     playing,
                     bpm,
+                    time_signature_numerator: 4,
+                    time_signature_denominator: 4,
                     position_samples,
                     position_beats,
                     version,
@@ -680,6 +706,31 @@ mod tests {
         assert!(
             (pos.quarter_notes - (4.0 + one_block_beats_120)).abs() < 1e-6,
             "{pos:?}"
+        );
+
+        // A time-signature change applies to the plugin's transport state
+        // without seeking: quarter-note position is unchanged, only the
+        // bar derivation moves.
+        inst.set_transport(TransportContext {
+            playing: false,
+            bpm: 120.0,
+            time_signature_numerator: 3,
+            time_signature_denominator: 4,
+            position_samples: 96000 + 512,
+            position_beats: 4.0 + one_block_beats_120,
+            version: 7,
+        });
+        let ts = inst
+            .plugin
+            .lock()
+            .unwrap()
+            .transport_state()
+            .expect("transport state")
+            .time_signature;
+        assert_eq!(
+            ts,
+            Some(vst3_host::plugin::TimeSignature::new(3, 4).unwrap()),
+            "time signature must reach the plugin"
         );
 
         // Regression: a second concurrent load and a reload after dropping

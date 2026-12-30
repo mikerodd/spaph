@@ -42,14 +42,22 @@ pub trait EditorSession {
 /// every call, so the positions describe the end of the block being processed
 /// (equivalently, the start of the next one); they are `0` after a stop.
 /// `version` increments on every transport command (play, pause, stop, tempo
-/// change); implementations that apply the context eagerly compare it against
-/// the last applied version to skip redundant work. A plugin attached (or
-/// re-attached) mid-play must seek to these positions on its first apply,
-/// wherever its own playhead happens to be.
+/// or time-signature change); implementations that apply the context eagerly
+/// compare it against the last applied version to skip redundant work. A
+/// plugin attached (or re-attached) mid-play must seek to these positions on
+/// its first apply, wherever its own playhead happens to be.
+///
+/// `position_beats` counts quarter notes, so a time-signature change moves
+/// bar lines without moving the playhead: bar position is derived from the
+/// signature (bar length = `4 * numerator / denominator` quarter notes).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TransportContext {
     pub playing: bool,
     pub bpm: f64,
+    /// Time-signature numerator (beats per bar); strictly positive.
+    pub time_signature_numerator: i32,
+    /// Time-signature denominator (note value per beat): 1, 2, 4, 8, 16 or 32.
+    pub time_signature_denominator: i32,
     pub position_samples: u64,
     pub position_beats: f64,
     pub version: u64,

@@ -218,6 +218,11 @@
       color: var(--text); background: var(--panel);
       border: 1px solid var(--line); border-radius: 8px;
     }
+    .transport-controls select {
+      min-height: 40px; padding: 0 8px; font: inherit;
+      color: var(--text); background: #141a22;
+      border: 1px solid var(--line); border-radius: 8px;
+    }
     .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
     .dot.ok { background: var(--ok); }
     .dot.warn { background: var(--warn); }
@@ -653,7 +658,7 @@
         </div>
 
         <h3 class="section-title">Transport</h3>
-        <div class="row">
+        <div class="row" style="align-items:center">
           <button class="btn" type="button" @click="transportPost('play')"
                   :disabled="transport.busy || transport.status.state === 'Playing'">Play</button>
           <button class="btn" type="button" @click="transportPost('pause')"
@@ -661,9 +666,41 @@
           <button class="btn" type="button" @click="transportPost('stop')"
                   :disabled="transport.busy || transport.status.state === 'Stopped'">Stop</button>
           <span class="note" style="margin:0"
-                x-text="transport.status.state + ' · ' + transport.status.bpm + ' bpm · beat ' + Number(transport.status.position_beats || 0).toFixed(1)"></span>
+                x-text="transport.status.state + ' · ' + transport.status.bpm + ' bpm · ' + transport.status.time_signature_numerator + '/' + transport.status.time_signature_denominator + ' · beat ' + Number(transport.status.position_beats || 0).toFixed(1)"></span>
         </div>
-        <p class="note">Host transport for synced plugins (VST3 transport context and MIDI clock). Tempo is set with <code>transport bpm</code> in the console.</p>
+        <div class="row transport-controls" style="align-items:center">
+          <input class="fader" style="flex:1" type="range" min="40" max="180" step="1"
+                 :value="transportBpm()" @input="transportBpmInput($event.target.value)"
+                 @change="transportSetBpm($event.target.value)"
+                 :disabled="transport.busy" aria-label="Transport tempo in BPM">
+          <span class="fader-db" x-text="Math.round(transportBpm()) + ' bpm'"></span>
+        </div>
+        <div class="row transport-controls" style="align-items:center">
+          <span class="note" style="margin:0">Time signature</span>
+          <select :value="transport.status.time_signature_numerator"
+                  @change="transportSetTimeSignature(Number($event.target.value), transport.status.time_signature_denominator)"
+                  :disabled="transport.busy" aria-label="Time signature numerator">
+            <template x-for="n in transport.timeNumerators" :key="n">
+              <option :value="n" x-text="n"></option>
+            </template>
+            <template x-if="!transport.timeNumerators.includes(transport.status.time_signature_numerator)">
+              <option :value="transport.status.time_signature_numerator"
+                      x-text="transport.status.time_signature_numerator + ' (console)'"></option>
+            </template>
+          </select>
+          <span class="note" style="margin:0">/</span>
+          <select :value="transport.status.time_signature_denominator"
+                  @change="transportSetTimeSignature(transport.status.time_signature_numerator, Number($event.target.value))"
+                  :disabled="transport.busy" aria-label="Time signature denominator">
+            <template x-for="d in transport.timeDenominators" :key="d">
+              <option :value="d" x-text="d"></option>
+            </template>
+            <template x-if="!transport.timeDenominators.includes(transport.status.time_signature_denominator)">
+              <option :value="transport.status.time_signature_denominator"
+                      x-text="transport.status.time_signature_denominator + ' (console)'"></option>
+            </template>
+          </select>
+        </div>
       </section>
 
       <!-- Plugins tab: armed plugins; the available list lives in a modal. -->

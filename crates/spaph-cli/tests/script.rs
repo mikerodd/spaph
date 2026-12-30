@@ -2008,7 +2008,7 @@ fn transport_usage_error_for_unknown_verb() {
     let (code, _, err) = run_script_text("transportusage", "transport bogus\n");
     assert_eq!(code, Some(1));
     assert!(
-        err.contains("usage: transport [play | pause | stop | bpm <bpm>]"),
+        err.contains("usage: transport [play | pause | stop | bpm <bpm> | time <n>/<d>]"),
         "{err}"
     );
 }
@@ -2021,7 +2021,7 @@ fn transport_play_pause_stop_and_bpm() {
     );
     assert_eq!(code, Some(0), "{err}");
     assert!(
-        out.contains("transport: Stopped | 140 bpm | beat 0.000"),
+        out.contains("transport: Stopped | 140 bpm | 4/4 | beat 0.000"),
         "{out}"
     );
     assert!(out.contains("transport: Playing | 140 bpm"), "{out}");
@@ -2037,6 +2037,52 @@ fn transport_bpm_rejects_out_of_range_and_non_numbers() {
     let (code, _, err) = run_script_text("transportbpmx", "transport bpm fast\n");
     assert_eq!(code, Some(1));
     assert!(err.contains("not a number: fast"), "{err}");
+}
+
+#[test]
+fn transport_time_sets_signature_and_reports_it() {
+    let (code, out, err) = run_script_text(
+        "transporttime",
+        "transport time 3/4\ntransport time 6/8\ntransport\n",
+    );
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("| 3/4 |"), "{out}");
+    assert!(out.contains("| 6/8 |"), "{out}");
+    // The bare status command keeps reporting the signature that was set.
+    assert!(
+        out.contains("transport: Stopped | 120 bpm | 6/8 | beat 0.000"),
+        "{out}"
+    );
+}
+
+#[test]
+fn transport_time_rejects_bad_signatures() {
+    for (name, script, needle) in [
+        (
+            "transporttime0",
+            "transport time 0/4\n",
+            "numerator must be positive",
+        ),
+        (
+            "transporttime3",
+            "transport time 4/3\n",
+            "denominator must be one of 1, 2, 4, 8, 16, 32",
+        ),
+        (
+            "transporttimex",
+            "transport time fast\n",
+            "expected <numerator>/<denominator>: fast",
+        ),
+        (
+            "transporttime1",
+            "transport time 4\n",
+            "expected <numerator>/<denominator>: 4",
+        ),
+    ] {
+        let (code, _, err) = run_script_text(name, script);
+        assert_eq!(code, Some(1), "{script}");
+        assert!(err.contains(needle), "{script}: {err}");
+    }
 }
 
 fn run_script_text(name: &str, text: &str) -> (Option<i32>, String, String) {

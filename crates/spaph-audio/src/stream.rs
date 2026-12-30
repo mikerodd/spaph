@@ -209,6 +209,8 @@ pub fn start_stream() -> Result<()> {
         let transport_ctx = spaph_plugin::TransportContext {
             playing: transport.state == crate::transport::TransportState::Playing,
             bpm: transport.bpm,
+            time_signature_numerator: transport.time_signature_numerator,
+            time_signature_denominator: transport.time_signature_denominator,
             position_samples: transport.position_samples,
             position_beats: transport.position_beats,
             version: transport.version,
