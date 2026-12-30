@@ -103,6 +103,43 @@ async fn no_cache_entry(
     response
 }
 
+/// Bind the web listener, retrying briefly on `AddrInUse`.
+///
+/// A restart relaunches spaph immediately after the old process exits;
+/// its accepted sockets can still be in TIME_WAIT (notably on Windows),
+/// so the first bind attempts can fail even though the port is about to
+/// free up. Without the retry the web thread simply exits and the
+/// restarted instance runs without a web UI. Other errors (e.g.
+/// permission) are returned immediately.
+async fn bind_with_retry(addr: SocketAddr, port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut warned = false;
+    loop {
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(listener) => return Ok(listener),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AddrInUse
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                // First failure at warn so a lingering port is visible at
+                // the default log level; later retries stay debug.
+                if warned {
+                    tracing::debug!("web: port {} unavailable ({}); retrying", port, e);
+                } else {
+                    warned = true;
+                    tracing::warn!(
+                        "web: port {} unavailable ({}); retrying for up to 60s",
+                        port,
+                        e
+                    );
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 async fn serve(port: u16) -> std::io::Result<()> {
     let state = WebState {
         events: events::sender(),
@@ -127,7 +164,7 @@ async fn serve(port: u16) -> std::io::Result<()> {
 
     api::spawn_meter_events();
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listener = bind_with_retry(addr, port).await?;
     axum::serve(listener, app).await
 }
 

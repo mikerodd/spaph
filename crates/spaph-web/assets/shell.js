@@ -192,7 +192,10 @@ function shellApp() {
       // server. Only reload after a failure has been observed (the process
       // went down) and a later poll succeeds again (the new instance is up).
       let sawDown = false;
-      const deadline = Date.now() + 30000;
+      // Generous: shutdown (up to its 6s timeout) plus a full cold start
+      // (audio backend init + startup script/plugin loads) exceeds 30s on
+      // slower rigs, notably Windows/ASIO.
+      const deadline = Date.now() + 120000;
       while (Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 500));
         try {
@@ -204,7 +207,7 @@ function shellApp() {
         } catch (e) { sawDown = true; }
       }
       this.restarting = false;
-      this.notify('error', 'spaph did not come back within 30 seconds');
+      this.notify('error', 'spaph did not come back within 2 minutes');
     },
 
     // ---- devices and defaults --------------------------------------------
