@@ -24,6 +24,8 @@ function shellApp() {
     vnc: { connected: false, connecting: false, password: '', mode: 'cursor' },
     loading: false,
     restarting: false,
+    knobDrag: null,
+    knobPending: {},
     needsPairing: false,
     pairCode: '',
     connected: false,
@@ -288,6 +290,95 @@ function shellApp() {
     },
     async transportSetTimeSignature(numerator, denominator) {
       await this.transportPost('time', { numerator, denominator });
+    },
+
+    // ---- rotary knobs (drawer) --------------------------------------------
+    // Generic knob engine over the same shadow/commit handler pairs the
+    // faders use: `input` fires continuously while dragging, `commit` on
+    // release (mirrors @input/@change on the range inputs). Drag vertically
+    // (150px = full range, Shift = fine/slow), mouse wheel, or arrow keys.
+    knobSpec(kind) {
+      if (kind === 'bpm') return { min: 40, max: 180, step: 1, disabled: this.transport.busy,
+        get: () => Number(this.transportBpm()),
+        input: v => this.transportBpmInput(v), commit: v => this.transportSetBpm(v) };
+      if (kind === 'volume') return { min: -60, max: 6, step: 0.5, disabled: this.backing.busy,
+        get: () => Number(this.backingVolume()),
+        input: v => this.backingVolumeInput(v), commit: v => this.backingSetGain(v) };
+      return { min: 0, max: Number(this.backing.status.duration_secs) || 0, step: 0.1,
+        disabled: !this.backing.status.file || !this.backing.status.duration_secs,
+        get: () => Number(this.backingProgress()) || 0,
+        input: v => this.backingSeekInput(v), commit: v => this.backingSeekCommit(v) };
+    },
+    knobFraction(kind) {
+      const s = this.knobSpec(kind);
+      if (!(s.max > s.min)) return 0;
+      const t = (s.get() - s.min) / (s.max - s.min);
+      return Math.min(1, Math.max(0, t));
+    },
+    knobRotation(kind) { return -135 + 270 * this.knobFraction(kind); },
+    knobClamp(s, v) {
+      const stepped = Math.round(v / s.step) * s.step;
+      return Math.min(s.max, Math.max(s.min, Math.round(stepped * 1000) / 1000));
+    },
+    knobDown(e, kind) {
+      const s = this.knobSpec(kind);
+      if (s.disabled || s.max <= s.min) return;
+      this.knobDrag = { kind, startY: e.clientY, startVal: s.get(), fine: e.shiftKey };
+      e.currentTarget?.focus?.();
+      try { e.currentTarget?.setPointerCapture?.(e.pointerId); } catch (err) { /* inactive pointer: drag still tracks via element handlers */ }
+      e.preventDefault();
+    },
+    knobMove(e) {
+      if (!this.knobDrag) return;
+      const s = this.knobSpec(this.knobDrag.kind);
+      // Fine mode is latched at pointer-down: toggling Shift mid-drag would
+      // rescale the distance already travelled and jump the value.
+      const travel = this.knobDrag.fine ? 600 : 150;
+      const v = this.knobDrag.startVal + ((this.knobDrag.startY - e.clientY) / travel) * (s.max - s.min);
+      s.input(this.knobClamp(s, v));
+    },
+    knobCommit(kind, v, force = false) {
+      // Wheel/keyboard commits are fire-and-forget; drop further ticks while
+      // one is in flight so they cannot recompute from stale status (the
+      // commit handlers clear their shadow value synchronously). Pending is
+      // per-kind (token-compared so a forced commit is not cleared early by
+      // the commit it superseded). Drag release passes force=true: the
+      // dragged shadow must always reach the server.
+      if (this.knobPending[kind] && !force) return;
+      const token = {};
+      this.knobPending[kind] = token;
+      Promise.resolve(this.knobSpec(kind).commit(v)).finally(() => {
+        if (this.knobPending[kind] === token) delete this.knobPending[kind];
+      });
+    },
+    knobUp(e) {
+      if (!this.knobDrag) return;
+      const s = this.knobSpec(this.knobDrag.kind);
+      const kind = this.knobDrag.kind;
+      this.knobDrag = null;
+      this.knobCommit(kind, s.get(), true);
+    },
+    knobWheel(e, kind) {
+      const s = this.knobSpec(kind);
+      if (s.disabled || s.max <= s.min || this.knobPending[kind]) return;
+      const dir = e.deltaY < 0 ? 1 : -1;
+      const v = this.knobClamp(s, s.get() + dir * s.step * (e.shiftKey ? 1 : 4));
+      s.input(v);
+      this.knobCommit(kind, v);
+    },
+    knobKey(e, kind) {
+      const s = this.knobSpec(kind);
+      if (s.disabled || s.max <= s.min || this.knobPending[kind]) return;
+      let v = null;
+      if (['ArrowUp', 'ArrowRight', 'PageUp'].includes(e.key)) v = s.get() + s.step * (e.shiftKey ? 10 : 1) * (e.key === 'PageUp' ? 10 : 1);
+      else if (['ArrowDown', 'ArrowLeft', 'PageDown'].includes(e.key)) v = s.get() - s.step * (e.shiftKey ? 10 : 1) * (e.key === 'PageDown' ? 10 : 1);
+      else if (e.key === 'Home') v = s.min;
+      else if (e.key === 'End') v = s.max;
+      if (v == null) return;
+      e.preventDefault();
+      v = this.knobClamp(s, v);
+      s.input(v);
+      this.knobCommit(kind, v);
     },
 
     // ---- backing tracks (playalong) --------------------------------------

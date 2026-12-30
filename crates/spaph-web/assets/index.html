@@ -261,7 +261,7 @@
       overflow-y: auto; min-height: 0; overscroll-behavior: contain;
       padding: 4px 14px calc(14px + env(safe-area-inset-bottom));
     }
-    .drawer .btn svg { width: 16px; height: 16px; display: block; margin: 0 auto; }
+    .btn svg { width: 16px; height: 16px; display: block; margin: 0 auto; }
     @media (prefers-reduced-motion: reduce) {
       .drawer, .drawer-handle { transition: none; }
     }
@@ -552,6 +552,37 @@
       color: var(--muted); font-size: .72rem;
       font-variant-numeric: tabular-nums;
     }
+    /* Rotary knobs (drawer tempo/position/volume): 44px hit area; the
+       indicator sweeps -135deg..+135deg and --pct draws the value arc. */
+    .knob {
+      --rot: 0deg; --pct: 0;
+      position: relative; flex: none;
+      width: 44px; height: 44px; border-radius: 50%;
+      border: 1px solid var(--line);
+      background: radial-gradient(circle at 35% 30%, #2e3a4a, #141a22 72%);
+      box-shadow: 0 2px 6px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.09);
+      cursor: ns-resize; touch-action: none; outline: none;
+    }
+    .knob::before {
+      content: ""; position: absolute; inset: -5px; border-radius: 50%;
+      background: conic-gradient(from 225deg, var(--accent) calc(var(--pct) * 270deg), rgba(255,255,255,.10) 0deg);
+      -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+              mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+    }
+    .knob i {
+      position: absolute; left: 50%; bottom: 50%;
+      width: 3px; height: 13px; border-radius: 2px; background: var(--accent);
+      transform-origin: 50% 100%;
+      transform: translateX(-50%) rotate(var(--rot));
+    }
+    .knob::after {
+      content: ""; position: absolute; left: 50%; top: 50%;
+      width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%;
+      background: #0d1117; border: 1px solid var(--line);
+    }
+    .knob:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(240,163,58,.45); }
+    .knob.disabled { opacity: .45; pointer-events: none; }
+    .knob-sep { margin-left: auto; }
     @media (min-width: 561px) {
       .pc-actions { border-left: 1px solid var(--line); padding-left: 10px; }
     }
@@ -701,12 +732,12 @@
 
         <h3 class="section-title">Transport</h3>
         <div class="row" style="align-items:center">
-          <button class="btn" type="button" @click="transportPost('play')"
-                  :disabled="transport.busy || transport.status.state === 'Playing'">Play</button>
-          <button class="btn" type="button" @click="transportPost('pause')"
-                  :disabled="transport.busy || transport.status.state !== 'Playing'">Pause</button>
-          <button class="btn" type="button" @click="transportPost('stop')"
-                  :disabled="transport.busy || transport.status.state === 'Stopped'">Stop</button>
+          <button class="btn" type="button" @click="transportPost('play')" aria-label="Play" title="Play"
+                  :disabled="transport.busy || transport.status.state === 'Playing'"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z" fill="currentColor"/></svg></button>
+          <button class="btn" type="button" @click="transportPost('pause')" aria-label="Pause" title="Pause"
+                  :disabled="transport.busy || transport.status.state !== 'Playing'"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2.5" width="3.4" height="11" fill="currentColor"/><rect x="9.6" y="2.5" width="3.4" height="11" fill="currentColor"/></svg></button>
+          <button class="btn" type="button" @click="transportPost('stop')" aria-label="Stop" title="Stop"
+                  :disabled="transport.busy || transport.status.state === 'Stopped'"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor"/></svg></button>
           <span class="note" style="margin:0; flex:1; text-align:center"
                 x-text="transport.status.state + ' · ' + transport.status.bpm + ' bpm · ' + transport.status.time_signature_numerator + '/' + transport.status.time_signature_denominator"></span>
         </div>
@@ -1143,14 +1174,15 @@
                 :disabled="transport.busy || transport.status.state !== 'Playing'"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2.5" width="3.4" height="11" fill="currentColor"/><rect x="9.6" y="2.5" width="3.4" height="11" fill="currentColor"/></svg></button>
         <button class="btn" type="button" @click="transportPost('stop')" aria-label="Stop" title="Stop"
                 :disabled="transport.busy || transport.status.state === 'Stopped'"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor"/></svg></button>
-        <span class="note" style="margin:0; flex:1; text-align:center"
-              x-text="transport.status.state + ' · ' + transport.status.bpm + ' bpm · ' + transport.status.time_signature_numerator + '/' + transport.status.time_signature_denominator"></span>
-      </div>
-      <div class="row transport-controls" style="align-items:center">
-        <input class="fader" style="flex:1" type="range" min="40" max="180" step="1"
-               :value="transportBpm()" @input="transportBpmInput($event.target.value)"
-               @change="transportSetBpm($event.target.value)"
-               :disabled="transport.busy" aria-label="Transport tempo in BPM (drawer)">
+        <div class="knob" role="slider" :tabindex="transport.busy ? -1 : 0"
+             aria-label="Transport tempo in BPM (drawer)"
+             :aria-valuemin="40" :aria-valuemax="180" :aria-valuenow="Math.round(transportBpm())"
+             :aria-disabled="transport.busy" :class="{ disabled: transport.busy }"
+             :style="'--rot:' + knobRotation('bpm') + 'deg;--pct:' + knobFraction('bpm')"
+             title="Drag, scroll, or use arrow keys"
+             @pointerdown="knobDown($event, 'bpm')" @pointermove="knobMove($event)"
+             @pointerup="knobUp($event)" @pointercancel="knobUp($event)"
+             @wheel.prevent="knobWheel($event, 'bpm')" @keydown="knobKey($event, 'bpm')"><i></i></div>
         <span class="fader-db" x-text="Math.round(transportBpm()) + ' bpm'"></span>
       </div>
       <div class="row transport-controls" style="align-items:center">
@@ -1194,7 +1226,7 @@
             </select>
           </div>
           <div class="row" style="align-items:center">
-            <button class="btn small" type="button" @click="backingPlayPause()"
+            <button class="btn" type="button" @click="backingPlayPause()"
                     :disabled="!backingCanPlay() || backing.busy"
                     :aria-label="backing.countInLeft != null ? 'Cancel count-in' : (backing.status.state === 'Playing' ? 'Pause playalong' : 'Play playalong')"
                     :title="backing.countInLeft != null ? 'Cancel' : (backing.status.state === 'Playing' ? 'Pause' : 'Play')">
@@ -1202,26 +1234,33 @@
               <template x-if="backing.countInLeft == null && backing.status.state === 'Playing'"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2.5" width="3.4" height="11" fill="currentColor"/><rect x="9.6" y="2.5" width="3.4" height="11" fill="currentColor"/></svg></template>
               <template x-if="backing.countInLeft == null && backing.status.state !== 'Playing'"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z" fill="currentColor"/></svg></template>
             </button>
-            <button class="btn small" type="button" @click="backingStop()" aria-label="Stop playalong" title="Stop"
+            <button class="btn" type="button" @click="backingStop()" aria-label="Stop playalong" title="Stop"
                     :disabled="!backing.status.file || backing.busy"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor"/></svg></button>
             <span class="badge" :class="{ ok: backing.status.state === 'Playing' }"
                   x-text="backing.countInLeft != null ? 'count-in' : backing.status.state"></span>
           </div>
           <div class="row" style="align-items:center">
-            <input class="fader backing-progress" style="flex:1" type="range" min="0" step="0.1"
-                   :max="backing.status.duration_secs || 0"
-                   :value="backingProgress()"
-                   @input="backingSeekInput($event.target.value)"
-                   @change="backingSeekCommit($event.target.value)"
-                   :disabled="!backing.status.file || !backing.status.duration_secs"
-                   aria-label="Playalong position (drawer)">
-            <span class="fader-db" x-text="fmtTime(backingProgress())"></span>
-          </div>
-          <div class="row" style="align-items:center">
-            <input class="fader" style="flex:1" type="range" min="-60" max="6" step="0.5"
-                   :value="backingVolume()" @input="backingVolumeInput($event.target.value)"
-                   @change="backingSetGain($event.target.value)"
-                   :disabled="backing.busy" aria-label="Playalong volume (drawer)">
+            <div class="knob" role="slider" :tabindex="!backing.status.file || !backing.status.duration_secs ? -1 : 0"
+                 aria-label="Playalong position (drawer)"
+                 :aria-valuemin="0" :aria-valuemax="backing.status.duration_secs || 0"
+                 :aria-valuenow="Math.round(backingProgress() || 0)"
+                 :aria-disabled="!backing.status.file || !backing.status.duration_secs"
+                 :class="{ disabled: !backing.status.file || !backing.status.duration_secs }"
+                 :style="'--rot:' + knobRotation('position') + 'deg;--pct:' + knobFraction('position')"
+                 title="Position — drag (Shift = fine), scroll, or use arrow keys"
+                 @pointerdown="knobDown($event, 'position')" @pointermove="knobMove($event)"
+                 @pointerup="knobUp($event)" @pointercancel="knobUp($event)"
+                 @wheel.prevent="knobWheel($event, 'position')" @keydown="knobKey($event, 'position')"><i></i></div>
+            <span class="fader-db" style="text-align:left; width:auto" x-text="fmtTime(backingProgress())"></span>
+            <div class="knob knob-sep" role="slider" :tabindex="backing.busy ? -1 : 0"
+                 aria-label="Playalong volume (drawer)"
+                 :aria-valuemin="-60" :aria-valuemax="6" :aria-valuenow="Number(backingVolume()).toFixed(1)"
+                 :aria-disabled="backing.busy" :class="{ disabled: backing.busy }"
+                 :style="'--rot:' + knobRotation('volume') + 'deg;--pct:' + knobFraction('volume')"
+                 title="Volume — drag, scroll, or use arrow keys"
+                 @pointerdown="knobDown($event, 'volume')" @pointermove="knobMove($event)"
+                 @pointerup="knobUp($event)" @pointercancel="knobUp($event)"
+                 @wheel.prevent="knobWheel($event, 'volume')" @keydown="knobKey($event, 'volume')"><i></i></div>
             <span class="fader-db"
                   x-text="(Number(backingVolume()) >= 0 ? '+' : '') + Number(backingVolume()).toFixed(1) + ' dB'"></span>
           </div>
