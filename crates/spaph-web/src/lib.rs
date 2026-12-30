@@ -82,6 +82,23 @@ fn conflict<E: ToString>(e: E) -> (StatusCode, Json<Value>) {
     err(StatusCode::CONFLICT, "CONFLICT", e)
 }
 
+/// Entry documents must revalidate: browser and home-screen-shortcut caches
+/// otherwise pin a stale shell (index + shell.js) across updates.
+async fn no_cache_entry(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let path = req.uri().path().to_string();
+    let mut response = next.run(req).await;
+    if matches!(path.as_str(), "/" | "/index.html" | "/shell.js") {
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-cache"),
+        );
+    }
+    response
+}
+
 async fn serve(port: u16) -> std::io::Result<()> {
     let state = WebState {
         events: events::sender(),
@@ -100,7 +117,8 @@ async fn serve(port: u16) -> std::io::Result<()> {
         .with_state(state)
         .fallback_service(
             tower_http::services::ServeDir::new(web).append_index_html_on_directories(true),
-        );
+        )
+        .layer(from_fn(no_cache_entry));
     let app = auth::cors_layer(app);
 
     api::spawn_meter_events();

@@ -1090,14 +1090,16 @@ async fn serves_web_client_static_files() {
     let _child = spawn_web(&dir, 18192).await;
     let client = reqwest::Client::new();
 
-    let html = client
-        .get("http://127.0.0.1:18192/")
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
+    let html_resp = client.get("http://127.0.0.1:18192/").send().await.unwrap();
+    // Entry documents revalidate so tablet/shortcut caches cannot pin a
+    // stale shell across updates.
+    let html_cache = html_resp
+        .headers()
+        .get("cache-control")
+        .map(|v| v.to_str().unwrap_or_default().to_string())
+        .unwrap_or_default();
+    assert!(html_cache.contains("no-cache"), "{html_cache}");
+    let html = html_resp.text().await.unwrap();
     assert!(html.contains("<title>spaph</title>"));
     assert!(html.contains("alpine.min.js"));
 
@@ -1142,14 +1144,18 @@ async fn serves_web_client_static_files() {
         .unwrap();
     assert!(aux.contains("components.registration"));
 
-    let shell = client
+    let shell_resp = client
         .get("http://127.0.0.1:18192/shell.js")
         .send()
         .await
-        .unwrap()
-        .text()
-        .await
         .unwrap();
+    let shell_cache = shell_resp
+        .headers()
+        .get("cache-control")
+        .map(|v| v.to_str().unwrap_or_default().to_string())
+        .unwrap_or_default();
+    assert!(shell_cache.contains("no-cache"), "{shell_cache}");
+    let shell = shell_resp.text().await.unwrap();
     assert!(shell.contains("function shellApp"));
     assert!(shell.contains("/api/v1/status"));
     assert!(shell.contains("/api/v1/transport"));
