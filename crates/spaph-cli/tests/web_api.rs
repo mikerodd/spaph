@@ -93,6 +93,7 @@ async fn spawn_web(dir: &PathBuf, port: u16) -> ChildGuard {
         .arg("--osc-port")
         .arg((port + 1000).to_string())
         .env("SPAPH_WEB_DIR", web_dir())
+        .env_remove("SPAPH_SUPERVISED")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -978,6 +979,49 @@ async fn pairing_sets_a_working_session_cookie() {
         .await
         .unwrap();
     assert_eq!(v["ok"], true);
+}
+
+#[tokio::test]
+async fn restart_requires_auth_and_supervisor() {
+    let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = setup_temp("restart");
+    write_config(&dir);
+    write_index(&dir);
+    let _child = spawn_web(&dir, 18295).await;
+
+    // Unauthenticated: refused before anything else.
+    let anon = reqwest::Client::new();
+    let response = anon
+        .post("http://127.0.0.1:18295/api/v1/system/restart")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // The test binary is spawned without SPAPH_SUPERVISED: no launcher would
+    // relaunch spaph, so /status reports supervised:false and restart is
+    // refused even for an authenticated client.
+    let client = authed_client(&dir);
+    let v: Value = client
+        .get("http://127.0.0.1:18295/api/v1/status")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["supervised"], false);
+
+    let res = client
+        .post("http://127.0.0.1:18295/api/v1/system/restart")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::CONFLICT);
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["error"]["code"], "CONFLICT");
 }
 
 #[tokio::test]

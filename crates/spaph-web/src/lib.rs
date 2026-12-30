@@ -36,6 +36,10 @@ pub trait WebConsole: Send + Sync + 'static {
     fn load_session(&self, entry: spaph_app::SessionEntry) -> spaph_app::AppResult<()>;
     /// Apply a rig script, restoring the rig snapshot on failure.
     fn apply_rig(&self, rig: spaph_app::ScriptInfo) -> spaph_app::AppResult<()>;
+    /// Ask the console thread to restart the process (supervised: exit code 75
+    /// so the launcher relaunches spaph). Blocks until the console thread has
+    /// executed the request — call from blocking context, not an async worker.
+    fn request_restart(&self) -> Result<(), String>;
 }
 
 static CONSOLE: OnceLock<Arc<dyn WebConsole>> = OnceLock::new();

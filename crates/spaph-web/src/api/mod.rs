@@ -27,6 +27,7 @@ mod plugins;
 mod presets;
 mod scenes;
 mod sessions;
+mod system;
 mod transport;
 mod views;
 
@@ -39,6 +40,7 @@ use self::plugins::*;
 use self::presets::*;
 use self::scenes::*;
 use self::sessions::*;
+use self::system::post_system_restart;
 use self::transport::*;
 use self::views::{backing_view_json, meters_json, status_json, transport_view_json};
 
@@ -271,6 +273,7 @@ pub(super) fn protected_routes() -> Router<WebState> {
         .route("/transport/bpm", post(post_transport_bpm))
         .route("/transport/time", post(post_transport_time))
         .route("/status", get(get_status))
+        .route("/system/restart", post(post_system_restart))
         .route("/events", get(ws_events))
         .layer(from_fn(require_auth))
 }

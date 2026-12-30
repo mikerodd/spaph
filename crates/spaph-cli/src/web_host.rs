@@ -49,6 +49,12 @@ impl WebConsole for ConsoleWebHost {
             .map_err(AppError::internal)?
     }
 
+    fn request_restart(&self) -> Result<(), String> {
+        crate::console::run_on_console_thread(move || {
+            crate::state::runtime().request_restart();
+        })
+    }
+
     fn apply_rig(&self, rig: ScriptInfo) -> AppResult<()> {
         crate::console::run_on_console_thread(move || crate::rig::apply_rig(&rig))
             .map_err(AppError::internal)?

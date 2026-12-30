@@ -139,6 +139,10 @@ pub(crate) struct RuntimeState {
     #[cfg(windows)]
     saved_console_mode: OnceLock<u32>,
     editors: Mutex<HashMap<u32, OpenEditor>>,
+    /// Set by the web restart endpoint (on the console thread); the console
+    /// loop then ends the shell like `quit`, and `run_main` exits with
+    /// `RESTART_EXIT_CODE` so a supervising launcher relaunches spaph.
+    restart_requested: AtomicBool,
     #[cfg(feature = "web")]
     console_jobs: ConsoleJobs,
 }
@@ -164,6 +168,7 @@ impl RuntimeState {
             #[cfg(windows)]
             saved_console_mode: OnceLock::new(),
             editors: Mutex::new(HashMap::new()),
+            restart_requested: AtomicBool::new(false),
             #[cfg(feature = "web")]
             console_jobs,
         }
@@ -221,6 +226,17 @@ impl RuntimeState {
     #[cfg(windows)]
     pub(crate) fn saved_console_mode(&self) -> Option<u32> {
         self.saved_console_mode.get().copied()
+    }
+
+    // Only the web host (feature = "web") requests a restart; without the
+    // feature nothing sets the flag and this would be dead code.
+    #[cfg(feature = "web")]
+    pub(crate) fn request_restart(&self) {
+        self.restart_requested.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn restart_requested(&self) -> bool {
+        self.restart_requested.load(Ordering::Relaxed)
     }
 
     #[cfg(feature = "web")]

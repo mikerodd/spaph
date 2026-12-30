@@ -138,10 +138,22 @@ pub(super) fn session_entry_json(session: &spaph_app::SessionEntry) -> Value {
     })
 }
 
+/// Whether a supervising launcher started this process (`SPAPH_SUPERVISED=1`,
+/// set by `start.sh`/`start.bat`). Only then can a restart exit code relaunch
+/// spaph; a directly launched instance would just stay down.
+pub(super) fn supervised() -> bool {
+    use std::sync::OnceLock;
+    static SUPERVISED: OnceLock<bool> = OnceLock::new();
+    *SUPERVISED.get_or_init(|| {
+        std::env::var_os("SPAPH_SUPERVISED").is_some_and(|v| !v.is_empty() && v != "0")
+    })
+}
+
 pub(super) fn status_json() -> Value {
     let perf = spaph_app::performance();
     json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "supervised": supervised(),
         "rig": perf.rig().as_ref().map(script_json),
         "scene": perf.scene().as_ref().map(scene_json),
         "session": perf.session().as_ref().map(session_entry_json),

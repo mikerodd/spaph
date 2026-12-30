@@ -591,7 +591,14 @@ pub(crate) fn run_main() {
         web_host::spawn_web(cli.web_port);
     }
     run_shell(cfg.osc.port.unwrap_or(9000));
-    shutdown(0);
+    // A web restart request exits 75 so a supervising launcher relaunches
+    // spaph; plain quit stays 0.
+    let code = if state::runtime().restart_requested() {
+        RESTART_EXIT_CODE
+    } else {
+        0
+    };
+    shutdown(code);
 }
 
 #[cfg(test)]

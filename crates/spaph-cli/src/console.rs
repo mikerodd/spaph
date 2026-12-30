@@ -145,6 +145,23 @@ pub(crate) fn close_all_editor_windows() {
     }
 }
 
+/// Join `h`, waiting at most `timeout`. The stdin reader is normally blocked
+/// in rustyline's read on the terminal or pipe, and closing stdin from this
+/// thread does not wake a blocked read — so an unbounded join hangs every
+/// shutdown that did not start from a typed line (web restart, OSC) until
+/// the outer shutdown timeout fires. The reader exits promptly when it can
+/// respond (its ack-wait polls the stop flag every 100 ms); when it cannot,
+/// leave it detached: the process exit that follows terminates it, and
+/// `restore_terminal` has already restored the terminal state.
+fn join_bounded(h: std::thread::JoinHandle<()>, timeout: std::time::Duration) -> bool {
+    spaph_app::run_with_timeout(
+        move || {
+            let _ = h.join();
+        },
+        timeout,
+    )
+}
+
 pub(crate) fn cleanup_connections() {
     tracing::debug!("shutdown: closing editor windows");
     close_all_editor_windows();
@@ -159,14 +176,21 @@ pub(crate) fn cleanup_connections() {
     }
     stdin_stop().store(true, std::sync::atomic::Ordering::Relaxed);
     close_stdin();
-    if let Some(h) = state::runtime().stdin_thread().take() {
-        let _ = h.join();
+    if let Some(h) = state::runtime().stdin_thread().take()
+        && !join_bounded(h, std::time::Duration::from_millis(500))
+    {
+        tracing::debug!("shutdown: stdin reader still blocked after 500ms; detaching it");
     }
     restore_terminal();
 }
 
 /// Seconds allowed for the whole shutdown (stop audio/MIDI/OSC, then unload plugins).
 const SHUTDOWN_TIMEOUT_SECS: u64 = 6;
+
+/// Exit code for a web-requested restart (`EX_TEMPFAIL`). The packaged
+/// launchers (`start.sh`/`start.bat`) relaunch spaph only on this code, so a
+/// plain `quit` (0) or a crash still ends the program.
+pub(crate) const RESTART_EXIT_CODE: i32 = 75;
 
 /// Stop everything and unload all plugins, then exit with `code`.
 ///
@@ -390,6 +414,12 @@ pub(crate) fn run_shell(osc_port: u16) {
         while let Ok(job) = job_rx.try_recv() {
             job();
         }
+        // A web restart request lands here as a console job that only sets the
+        // flag; ending the loop takes the same teardown path as `quit`, and
+        // `run_main` turns the flag into RESTART_EXIT_CODE.
+        if state::runtime().restart_requested() {
+            break;
+        }
         pump_editors();
     }
     // Close editor windows on this thread, which created them.
@@ -416,5 +446,24 @@ mod tests {
         assert!(!is_quit_command("master 0.5"));
         assert!(!is_quit_command("load quit.spaph"));
         assert!(!is_quit_command(""));
+    }
+    #[test]
+    fn join_bounded_waits_for_a_finished_thread() {
+        let h = std::thread::spawn(|| {});
+        assert!(join_bounded(h, std::time::Duration::from_secs(5)));
+    }
+    #[test]
+    fn join_bounded_gives_up_on_a_blocked_thread() {
+        // Simulates the stdin reader blocked in readline(): join_bounded must
+        // return false promptly instead of hanging shutdown for 6s. The
+        // detached helper thread stays asleep past the test's exit.
+        let h = std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_secs(30)));
+        let start = std::time::Instant::now();
+        assert!(!join_bounded(h, std::time::Duration::from_millis(50)));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "bounded join took {:?}",
+            start.elapsed()
+        );
     }
 }

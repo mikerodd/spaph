@@ -23,6 +23,7 @@ function shellApp() {
     gig: { screen: 'scenes', scene: null, idx: null, sheetHtml: '', warnings: [], error: '', busy: false },
     vnc: { connected: false, connecting: false, password: '', mode: 'cursor' },
     loading: false,
+    restarting: false,
     needsPairing: false,
     pairCode: '',
     connected: false,
@@ -31,7 +32,7 @@ function shellApp() {
     messages: [],
     messagesOpen: false,
     nextMessageId: 1,
-    status: { rig: null, scene: null, session: null, audio_output: null, midi_bindings: [] },
+    status: { rig: null, scene: null, session: null, audio_output: null, supervised: false, midi_bindings: [] },
     rigs: [], sessions: [], scenes: [],
     backends: [], currentBackend: '', sampleRate: null, bufferSize: null,
     audioOutputs: [], midiInputs: [],
@@ -161,6 +162,47 @@ function shellApp() {
       this.defaults.audio_output = (!s.audio_output || s.audio_output === 'default')
         ? '' : s.audio_output;
       this.notifyBackingProblems();
+    },
+
+    // ---- restart -----------------------------------------------------------
+    // Ask spaph to exit with the restart code (75); the launcher
+    // (start.sh/start.bat) is what actually relaunches it, so this only works
+    // when supervised — the button stays disabled otherwise. Poll /status
+    // (failures are expected while spaph is down) and reload once it answers;
+    // the pairing cookie is persisted server-side, so no re-pairing is needed.
+    async restartSpaph() {
+      if (this.restarting || !this.status.supervised) return;
+      const confirmed = await this.askConfirm({
+        title: 'Restart spaph?',
+        message: 'Audio will stop while spaph restarts. The startup script will rerun; anything not saved in a session or rig will be lost.',
+        confirmLabel: 'Restart',
+        danger: true,
+      });
+      if (!confirmed) return;
+      this.restarting = true;
+      try {
+        await shellApi('/api/v1/system/restart', { method: 'POST' });
+      } catch (e) {
+        // The process may already be going down; polling below decides.
+      }
+      // The dying instance keeps answering /status until it actually exits,
+      // so reloading on the first success can strand this page on a dead
+      // server. Only reload after a failure has been observed (the process
+      // went down) and a later poll succeeds again (the new instance is up).
+      let sawDown = false;
+      const deadline = Date.now() + 30000;
+      while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        try {
+          await shellApi('/api/v1/status');
+          if (sawDown) {
+            window.location.reload();
+            return;
+          }
+        } catch (e) { sawDown = true; }
+      }
+      this.restarting = false;
+      this.notify('error', 'spaph did not come back within 30 seconds');
     },
 
     // ---- devices and defaults --------------------------------------------

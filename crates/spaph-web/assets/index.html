@@ -743,6 +743,13 @@
             </template>
           </select>
         </div>
+
+        <h3 class="section-title">spaph</h3>
+        <div class="row">
+          <button class="btn danger" type="button" @click="restartSpaph()"
+                  :disabled="!status.supervised || restarting"
+                  x-text="restarting ? 'Restarting…' : 'Restart spaph'"></button>
+        </div>
       </section>
 
       <!-- Plugins tab: armed plugins; the available list lives in a modal. -->
