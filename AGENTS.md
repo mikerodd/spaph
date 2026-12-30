@@ -7,6 +7,7 @@ Last verified: 2026-12-30
 - `cargo build --release --features web` (Linux). Windows ASIO: `--features web,spaph-audio/asio` + Steinberg SDK (`CPAL_ASIO_DIR`).
 - `cargo test --workspace` (all crates). `cargo test -p spaph-cli --test osc` (OSC integration, needs no audio device).
 - `cargo test -p spaph-midi` — `list_input_ports_returns_within_bounded_time` guards the Windows hang regression.
+- Known flake: `cargo test --workspace` can hang indefinitely at 100% CPU in the `spaph-vst3` test binary when TICK.vst3 is installed (`/usr/local/lib/vst3/TICK.vst3`): `tick_follows_host_transport_via_process_context` loads the real plugin and its processing intermittently never returns (observed once at 16+ min CPU; isolated runs pass 15/15 in <1s and full reruns in <5s). If a run stalls, kill the test binary and rerun — don't chase it as a regression first; `cargo xtask check` has not reproduced it.
 - `cargo xtask check` — the CI gate locally (per-package `fmt --check`, `clippy -- -D warnings`, `check-arch`, workspace + web tests). Run it before committing; plain local clippy without `-D warnings` misses lint failures that only CI sees.
 - CI: `.github/workflows/build.yml` (Linux, Linux-PipeWire, Windows-ASIO, Linux-ARM64). Windows job pins ASIO SDK 2.3.3 (commit 2afd6a2); branch copies may still use unpinned URL — verify before relying on branch CI.
 
